@@ -5,6 +5,8 @@ is touched."""
 
 from __future__ import annotations
 
+import json
+import logging
 import tempfile
 import time
 from collections.abc import Iterator
@@ -30,6 +32,7 @@ pytestmark = [
     pytest.mark.skipif(not CHROME_DEFAULT.is_file(), reason="Chrome is not installed"),
     pytest.mark.usefixtures("warm_chrome"),
 ]
+LOG = logging.getLogger(__name__)
 FILL = "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;"
 GONE = "<script>addEventListener('hashchange',()=>{document.title='navigated'})</script>"
 LINK_PAGE = (
@@ -45,12 +48,25 @@ COMPOSER_PAGE = (
     f'aria-label="Message body" style="{FILL}font:40px sans-serif">Hello there</div>'
 )
 
+INPUT = "font:20px sans-serif;width:320px;padding:6px"
+INPUT_PAGES = {
+    "value": (
+        f'<title>Form</title><input aria-label="Full name" value="Ada Lovelace" style="{INPUT}">'
+    ),
+    "placeholder": (
+        f'<title>Form</title><input aria-label="Full name" placeholder="Your name" style="{INPUT}">'
+    ),
+    "empty": f'<title>Form</title><input aria-label="Full name" style="{INPUT}">',
+}
+"""Gallery-style `<input>` fields as stage 1's g22/g23 type into, each focused before typing."""
+
 
 @dataclass
 class Page:
     hwnd: int
     model: WorldModel
     elements: UiaElements
+    client: UiaClient
 
 
 @pytest.fixture
@@ -65,7 +81,8 @@ def chrome(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Page]:
         )
         acquire_foreground(window.hwnd)
         client = UiaClient()
-        yield Page(window.hwnd, WorldModel(client), UiaElements(client, UiaBindings.load()))
+        elements = UiaElements(client, UiaBindings.load())
+        yield Page(window.hwnd, WorldModel(client), elements, client)
     finally:
         stop_chrome(proc, profile)
 
@@ -82,16 +99,40 @@ def _look(page: Page, role: str, name: str, max_s: float = 25.0) -> tuple[Snapsh
         time.sleep(0.3)
 
 
-def _focus(page: Page, role: str, name: str) -> ActionResult:
+@dataclass
+class Focused:
+    result: ActionResult
+    target: Element
+    hits: list[str]
+    """What the hit check saw under the point, each time: `target` or the element's role."""
+    check_ms: list[float]
+
+
+def _focus(page: Page, role: str, name: str) -> Focused:
     snapshot, target = _look(page, role, name)
 
     def patterns(element: Element) -> frozenset[str] | None:
         return page.elements.acting_patterns(snapshot.handle(element.id))
 
-    click = PhysicalAction("click", target.id, hit_check=focus_hit(target, snapshot, patterns))
-    result = PhysicalExecutor().execute(click, snapshot)
+    rule = focus_hit(target, snapshot, patterns)
+    hits: list[str] = []
+    check_ms: list[float] = []
+
+    def check(hit: tuple[int, ...]) -> str | None:
+        found = [e.role for e in snapshot.elements if e.runtime_id == hit]
+        hits.append("target" if hit == target.runtime_id else "/".join(found) or "unlisted")
+        started = time.perf_counter()
+        verdict = rule(hit)
+        check_ms.append(round((time.perf_counter() - started) * 1000, 2))
+        return verdict
+
+    result = PhysicalExecutor().execute(
+        PhysicalAction("click", target.id, hit_check=check), snapshot
+    )
     time.sleep(0.5)  # a navigation, had the click gone, renames the tab within this
-    return result
+    measured = {"target": role, "delivery": result.delivery.value, "hits": hits, "ms": check_ms}
+    LOG.info(json.dumps(measured))
+    return Focused(result, target, hits, check_ms)
 
 
 def _navigated(page: Page) -> bool:
@@ -100,7 +141,7 @@ def _navigated(page: Page) -> bool:
 
 @pytest.mark.parametrize("chrome", [LINK_PAGE, SPAN_PAGE], indirect=True)
 def test_a_focus_on_a_document_whose_centre_acts_sends_nothing(chrome: Page) -> None:
-    result = _focus(chrome, "Document", "Inbox")
+    result = _focus(chrome, "Document", "Inbox").result
     assert result.delivery is Delivery.NOT_DELIVERED, result.evidence
     assert result.evidence["detail"] == FOCUS_WOULD_ACTIVATE
     assert result.steps == []
@@ -109,12 +150,22 @@ def test_a_focus_on_a_document_whose_centre_acts_sends_nothing(chrome: Page) -> 
 
 @pytest.mark.parametrize("chrome", [TEXT_PAGE], indirect=True)
 def test_a_focus_on_a_documents_plain_text_is_sent(chrome: Page) -> None:
-    result = _focus(chrome, "Document", "Inbox")
+    result = _focus(chrome, "Document", "Inbox").result
     assert result.delivery is not Delivery.NOT_DELIVERED, result.evidence
     assert not _navigated(chrome)
 
 
 @pytest.mark.parametrize("chrome", [COMPOSER_PAGE], indirect=True)
 def test_a_focus_on_a_rich_composer_over_its_own_text_is_sent(chrome: Page) -> None:
-    result = _focus(chrome, "Edit", "Message body")
+    result = _focus(chrome, "Edit", "Message body").result
     assert result.delivery is not Delivery.NOT_DELIVERED, result.evidence
+
+
+@pytest.mark.parametrize("chrome", list(INPUT_PAGES.values()), ids=list(INPUT_PAGES), indirect=True)
+def test_a_focus_on_an_input_field_is_sent_and_the_field_takes_focus(chrome: Page) -> None:
+    """[V2.124]: stage 1's Edit path (g22/g23) focuses an `<input>` before typing."""
+    focused = _focus(chrome, "Edit", "Full name")
+    assert focused.result.delivery is not Delivery.NOT_DELIVERED, focused.result.evidence
+    assert focused.hits
+    assert all(h in {"target", "Text"} for h in focused.hits), focused.hits
+    assert chrome.client.focused_runtime_id() == focused.target.runtime_id
