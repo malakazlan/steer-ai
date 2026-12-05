@@ -124,15 +124,18 @@ def commit_refusal(  # noqa: PLR0911, PLR0913 - §3.3's ordered checks over its 
     prior: Sequence[Commit],
     action_commit: Commit,
     verb: str,
+    key: str | None = None,
     raised_by: WordClass | None,
     params: Mapping[str, GoalSpan],
     pending: Sent | None,
     submits_pending: bool,
 ) -> CommitToken | None:
     """§3.3, before any ask: two non-`none` kinds on one subgoal (`commit_conflict`); a raise
-    with declared commit `none` (`commit_undeclared`) by a deny word on any verb, or by a
-    control, consent or billing word on a click or a key press ([V2.17] item 1; on a state verb
-    those classes ask and the live read proves the state); a delete or pay (`not_in_step`); a
+    by any word class (deny, control, consent, billing) with declared commit `none` on a click or
+    a key press (`commit_undeclared`; on a state verb it is asked: [V2.113] (e), [V2.115] (2));
+    a send declared under a subgoal not frozen as that send, or on anything but a click or an
+    Enter press (`commit_conflict`, [V2.116] GR-05, GR-14; `key` is a press's key); a delete or
+    pay (`not_in_step`); a
     send or submit whose subgoal does not have exactly one param, the content ([V2.88] L2;
     `no_strict_shape`, a step limit, [V2.90] (1)); else one whose `pending`, the content
     field's pending-text record, is missing or holds another span or generated text
@@ -150,10 +153,14 @@ def commit_refusal(  # noqa: PLR0911, PLR0913 - §3.3's ordered checks over its 
         return "commit_conflict"
     if kinds & NOT_IN_STEP_COMMITS:  # a correct declaration is a step limit, never undeclared
         return "not_in_step"
+    if action_commit in CONTENT_COMMITS and (
+        subgoal_commit != action_commit or not _sends(verb, key)
+    ):
+        return "commit_conflict"  # [V2.116] GR-05, GR-14
     if action_commit not in CONTENT_COMMITS and submits_pending:
         return "commit_undeclared"
-    if action_commit == "none" and (raised_by == "deny" or (raised_by and verb in CLICK_OR_PRESS)):
-        return "commit_undeclared"
+    if action_commit == "none" and raised_by is not None and verb in CLICK_OR_PRESS:
+        return "commit_undeclared"  # [V2.113] (e), [V2.115] (2): a state verb goes to the ask
     if action_commit not in CONTENT_COMMITS:
         return None
     if len(params) != 1:
@@ -166,6 +173,11 @@ def commit_refusal(  # noqa: PLR0911, PLR0913 - §3.3's ordered checks over its 
     if pending.read_back is False:
         return "composer_differs"
     return None
+
+
+def _sends(verb: str, key: str | None) -> bool:
+    """[V2.116] GR-14: the only acts a send may be declared on: a click, or an Enter press."""
+    return verb == "click" or (verb == "press" and key == "Enter")
 
 
 def refusal_kind(token: RefusalToken, *, commit_on_row: bool) -> RefusalKind:

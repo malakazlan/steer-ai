@@ -357,3 +357,39 @@ def test_step_3_keeps_not_in_step_for_an_undeclared_act_on_send_text() -> None:
     world = _typed_then(UNDECLARED["click_icon_outside"])
     outcome = _run(world, step=3, goal=REPLY_GOAL)
     assert _refusals(outcome) == {"not_in_step": 1}
+
+
+# ---- [V2.113] (e), [V2.115] (2): deny raises by verb, no text pending; GR-19 count ----------
+
+DELETE_CHAT = element(52, "Button", "Delete chat", (9, 52), 1)
+DELETE_BOX = element(53, "CheckBox", "Delete my account", (9, 53), 1)
+
+
+def _with(*extra: Any) -> Observed:  # Any: elements
+    seen = _screen()
+    snap = dataclasses.replace(seen.snapshot, elements=[*seen.snapshot.elements, *extra])
+    return dataclasses.replace(seen, snapshot=snap)
+
+
+def test_a_deny_word_click_with_no_commit_is_commit_undeclared() -> None:
+    world = World(
+        [Decision(subgoals=REPLY, actions=[act("click", target=DELETE_CHAT.id, subgoal="s2")])],
+        effects=[report("content_changed")],
+        screen=_with(DELETE_CHAT),
+    )
+    outcome = _run4(world)
+    assert _sent(world) == []
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_a_deny_word_check_reaches_the_ask_and_is_counted() -> None:
+    """[V2.113] (e): a state verb with a deny raise is asked, never refused; GR-19 counts it."""
+    world = World(
+        [Decision(subgoals=REPLY, actions=[act("check", target=DELETE_BOX.id, subgoal="s2")])],
+        effects=[report("own_state")],
+        screen=_with(DELETE_BOX),
+    )
+    outcome = _run4(world)
+    assert _sent(world) == []
+    assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+    assert _step4(outcome).state_verb_deny == 1

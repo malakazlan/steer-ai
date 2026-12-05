@@ -776,6 +776,9 @@ class Step4Outcome(TaskOutcome):
     not_settled: int = 0
     """[V2.105] CR-06: content_present claims not judged because the listing was not a stable,
     settled full read (`not_settled`, no strike)."""
+    state_verb_deny: int = 0
+    """[V2.113] (e), [V2.116] GR-19: state-verb actions with a deny-word raise and no commit
+    declared that passed every refusal toward the ask (asked in 4c.4c2, counted now)."""
     unnamed_targets: int = 0
     """[V2.93] Q2, packet 4c.4 D8: R2 or R3 actions refused because their target has no name (no
     action key): decides later whether an automation id can serve as identity."""

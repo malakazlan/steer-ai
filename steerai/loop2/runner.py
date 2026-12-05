@@ -417,6 +417,7 @@ class _Step4Counts:
     partial_matches: int = 0
     not_settled: int = 0
     unnamed_targets: int = 0
+    state_verb_deny: int = 0
 
 
 @dataclass(frozen=True)
@@ -837,6 +838,7 @@ class _Run:
             partial_matches=self.step4.partial_matches,
             not_settled=self.step4.not_settled,
             unnamed_targets=self.step4.unnamed_targets,
+            state_verb_deny=self.step4.state_verb_deny,
             commit_guards=tuple(self.commit_guards.items()),
         )
 
@@ -2053,11 +2055,8 @@ class _Run:
                 prior=[d.action.commit for d in self.dispatched if d.action.subgoal == subgoal.id],
                 action_commit=action.commit,
                 verb=action.verb,
-                raised_by=(
-                    "deny"  # every class raises a click or a key press alike ([V2.17] item 1)
-                    if RISKS.index(verdict.deny) >= _R2 and action.verb in CLICK_OR_PRESS
-                    else None
-                ),
+                key=action.key,
+                raised_by="deny" if RISKS.index(verdict.deny) >= _R2 else None,  # [V2.115] (2)
                 params=subgoal.params,
                 pending=self.send_record(subgoal),
                 submits_pending=guard is not None,
@@ -2069,6 +2068,9 @@ class _Run:
                 handle = self._handle_of(element)
                 self._refuse(token, subgoal=action.subgoal, handle=handle, kind=kind)
                 return None
+            denied = RISKS.index(verdict.deny) >= _R2 and action.commit == "none"
+            if denied and action.verb not in CLICK_OR_PRESS:
+                self.step4.state_verb_deny += 1  # [V2.116] GR-19: asked in 4c.4c2
         if verdict.refusal is not None:  # after the commit refusal (step 4 runs it first)
             self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
             return None
