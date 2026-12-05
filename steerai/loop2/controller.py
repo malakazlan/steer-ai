@@ -1025,7 +1025,9 @@ def decision_shape(  # noqa: PLR0913 - the decision and its keyword-only context
         "attempt": attempt,
         "rejections": list(tokens),
         "subgoals": [
-            {"closes": s.closes, "params": len(s.params)} for s in decision.subgoals or []
+            {"closes": s.closes, "params": len(s.params)}
+            | ({} if s.commit == "none" else {"commit": s.commit})  # [V2.109] (1): if declared
+            for s in decision.subgoals or []
         ],
         "actions": [
             {

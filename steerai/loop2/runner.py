@@ -125,8 +125,8 @@ from steerai.loop2.loop import (
 )
 from steerai.loop2.query import (
     QUARANTINE_VERBS,
+    CommitGuard,
     CommitScope,
-    CommitText,
     EnterOutcome,
     FieldState,
     SearchFacts,
@@ -297,8 +297,6 @@ _R2: Final = RISKS.index("R2")
 Identity = tuple[str, str, str]
 """[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
 _ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
-CommitGuard = CommitText | Literal["quarantine", "target_name"]
-"""[V2.106], [V2.108]: why a send-text guard refused an action (`_Run.commit_guards`)."""
 """[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
 
 
@@ -448,6 +446,9 @@ class _Turn:
     at: int = 0
     """[V2.67] D: the position in the batch of the action being handled."""
     ratings: dict[int, tuple[Risk, RiskWhy | None]] = field(default_factory=dict)
+    facts: dict[int, dict[str, object]] = field(default_factory=dict)
+    """[V2.109] (1): each rated action's commit facts, written only where they apply: `submit`
+    (the action is a submit of a field's text) and `commit_text` (a send-text guard matched)."""
     """[V2.67] D: each rated action's tier and the rule that set it, by batch position."""
     traced: bool = False
     """[V2.67] D: this turn's record went to the trace port (or was dropped): once only."""
@@ -680,11 +681,11 @@ class _Run:
         """[V2.64] Two: counted at each non-field click (`_pre_task_draft`)."""
         """[V2.35]: model calls made on a growing or young observation (`_decide`)."""
         self.refusal_counts: dict[RefusalWord, int] = {}
+        """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
         self.commit_guards: dict[CommitGuard, int] = {}
         """[V2.106], [V2.108]: each `not_in_step` a send-text guard gave, by its rule; internal
         (the model sees `not_in_step`), on step 4's outcome only (a `TaskOutcome` field moves
         the pinned step 3 outcome)."""
-        """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
         self.submit_parents: dict[ParentKind, int] = dict.fromkeys(PARENT_KINDS, 0)
         """[V2.25]: the submit rule's firings by the field's parent kind (`_risk`)."""
         self.url_reads: dict[UrlRead, int] = dict.fromkeys(URL_READS, 0)
@@ -1967,6 +1968,8 @@ class _Run:
             commits=self._commits(),
         )
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
+        if verdict.submit:  # [V2.109] (1): only where it applies
+            self.turn.facts.setdefault(self.turn.at, {})["submit"] = True
         if verdict.submit_parent is not None:  # [V2.25]: counted where it fires, once an action
             self.submit_parents[verdict.submit_parent] += 1
         if verdict.refusal is not None:
@@ -1974,6 +1977,7 @@ class _Run:
             return None
         guard = verdict.commit_text or self._send_guard(action, element, verdict.risk)
         if guard is not None:
+            self.turn.facts.setdefault(self.turn.at, {})["commit_text"] = guard
             # [V2.106], [V2.108]: a send's text never leaves by another route, in either step:
             # refused as a step limit (the token controller-15 explains); why, counted apart
             self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
@@ -1991,12 +1995,15 @@ class _Run:
         text is pending anywhere (a field kept but unseen included), only a type, a focus, a
         scroll or a wait goes out, whatever the target, anywhere in the scope Document; (2) the
         target-name rule: an activation of an element whose name holds every word of a send
-        param, with or without pending text."""
+        param, with or without pending text. Pending text typed with no span (free text) cannot
+        be told apart from a send's, so while the task declares a send it is quarantined too."""
         if RISKS.index(risk) >= _R2 or action.verb in QUARANTINE_VERBS:
             return None
         scope = self._commits()
         if any(is_send_text(p.typed.span, scope) for p in self.pending):
             return "quarantine"
+        if scope.sends and any(p.typed.span is None for p in self.pending):
+            return "free_text"  # #530 re-review: text with no span may be a send's (errs safe)
         if names_send(element.name, scope):
             return "target_name"
         return None
@@ -2563,7 +2570,7 @@ class _Run:
                 growing=seen.growing,
                 young=seen.young,
                 focus=focus_state(seen.snapshot, seen.focus),
-                decision=_rated(turn.shape, turn.ratings),
+                decision=_rated(turn.shape, turn.ratings, turn.facts),
                 refusals=tuple(turn.refusals),
                 acts=tuple(turn.acts),
                 repair=turn.repair,
@@ -2676,14 +2683,22 @@ def refusal_of(tokens: Sequence[str]) -> tuple[RefusalKind, str]:
 
 
 def _rated(
-    shape: Mapping[str, Any] | None, ratings: Mapping[int, tuple[Risk, RiskWhy | None]]
+    shape: Mapping[str, Any] | None,
+    ratings: Mapping[int, tuple[Risk, RiskWhy | None]],
+    facts: Mapping[int, Mapping[str, object]],
 ) -> dict[str, Any] | None:  # Any: JSON values (`decision_shape`)
     """[V2.67] D: the decision's shape with each action's rated tier and the rule that set it;
-    None for an action the batch never rated (it ended first, or it was refused before)."""
+    None for an action the batch never rated (it ended first, or it was refused before).
+    [V2.109] (1): an action's commit facts only where they apply."""
     if shape is None:
         return None
     actions = [
-        {**a, "risk": ratings.get(i, (None, None))[0], "why": ratings.get(i, (None, None))[1]}
+        {
+            **a,
+            "risk": ratings.get(i, (None, None))[0],
+            "why": ratings.get(i, (None, None))[1],
+            **facts.get(i, {}),
+        }
         for i, a in enumerate(shape["actions"])
     ]
     return {**shape, "actions": actions}

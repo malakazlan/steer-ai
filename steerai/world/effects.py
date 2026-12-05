@@ -659,6 +659,10 @@ def _tokens(text: str) -> list[str]:
     return re.findall(r"\w+", unicodedata.normalize("NFKC", text).casefold())
 
 
+words_of_text = _tokens
+"""The observer's token rule, public: NFKC, case-folded, whole words (#530)."""
+
+
 def _contains(haystack: str, needle: Sequence[str]) -> bool:
     words = _tokens(haystack)
     n = len(needle)

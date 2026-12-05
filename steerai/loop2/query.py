@@ -19,8 +19,8 @@ from steerai.world.effects import (
     EffectReport,
     Observed,
     ValueFact,
-    _tokens,  # the observer's own token rule: one definition of a word (#334 review)
     top_document,
+    words_of_text,
 )
 from steerai.world.model import normalise_name
 
@@ -115,6 +115,11 @@ CommitText = Literal["subgoal", "span", "span_shared"]
 """[V2.106], [V2.108]: why a submit of a field's pending text is a commit's: the submit's own
 subgoal declares any commit (`subgoal`), or the text's span is a send's (`span`), and a subgoal
 with no commit has a param sharing it too (`span_shared`, counted on its own)."""
+GuardRule = Literal["quarantine", "free_text", "target_name"]
+CommitGuard = CommitText | GuardRule
+"""[V2.106], [V2.108]: why a send-text guard refused an action: a submit of a commit's text
+(`CommitText`), the quarantine of a send's pending text, of free text while a send is declared,
+or the target-name rule."""
 QUARANTINE_VERBS: Final = frozenset({"type", "focus", "scroll", "wait"})
 """[V2.108] (1): the only acts allowed while a send's text is pending; also the acts the
 target-name rule never reads (they activate nothing)."""
@@ -183,8 +188,8 @@ def commit_text(
 def names_send(name: str, scope: CommitScope) -> bool:
     """[V2.108] (2): a target whose name holds every word of a send param (the observer's
     folded whole tokens): activating it may send that text ("ok 👍" still sends "ok")."""
-    held = set(_tokens(name))
-    return any((words := set(_tokens(s.text))) and words <= held for s in scope.sends)
+    held = set(words_of_text(name))
+    return any((words := set(words_of_text(s.text))) and words <= held for s in scope.sends)
 
 
 def classify(*, field: SearchFacts, goal_span: bool, commit: Commit, deny_word: bool) -> Risk:

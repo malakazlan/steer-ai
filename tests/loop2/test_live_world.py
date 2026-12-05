@@ -723,6 +723,7 @@ def test_the_run_header_names_the_model_effort_prompt_trace_and_price() -> None:
         "probe_deadline_ms": "1050",
         "probe_key_ime": "closed_only",  # [V2.59]: an open IME is probed before stage 2
         "hook_monitor": "in_process",  # [V2.60]: the helper only with `--hook-helper`
+        "turn_facts": "1",  # [V2.109] (1): the trace was written with the commit facts
     }
 
 

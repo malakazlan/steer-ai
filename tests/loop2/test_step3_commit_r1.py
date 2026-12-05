@@ -10,14 +10,15 @@ already rated R2 keeps its own path (#530 CS-11: step 3 ends `commit_not_in_step
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 import pytest
 
 from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc
 from steerai.loop2.loop import Ports, Step4Outcome, TaskOutcome
-from steerai.loop2.runner import run_task
+from steerai.loop2.runner import _Run, run_task
 from steerai.loop2.task import Task
-from steerai.world.effects import Observed
+from steerai.world.effects import Observed, ValueFact
 from steerai.world.landmarks import Landmark
 from tests.loop2.test_step_flag import STEP4
 from tests.loop2.world_fakes import (
@@ -382,3 +383,85 @@ def test_a_chip_named_with_the_send_words_is_refused_with_nothing_typed(step: in
     assert _refusals(outcome) == {"not_in_step": 1}
     if step == 4:
         assert _guards(outcome) == {"target_name": 1}
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_free_text_is_send_text_while_a_send_is_declared(step: int) -> None:
+    """#530 re-review: text typed with `text` has no span, so it cannot be told apart from a
+    send's; while the task declares a send it is quarantined too (errs safe), counted apart."""
+    world = World(
+        [
+            Decision(
+                subgoals=REPLY,
+                actions=[act("type", target=MESSAGE.id, text="ok", subgoal="s1")],
+            ),
+            Decision(actions=[act("click", target=ICON.id, subgoal="s2")]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=_compose(),
+    )
+    outcome = _run(world, step=step, goal=REPLY_GOAL)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"not_in_step": 1}
+    if step == 4:
+        assert _guards(outcome) == {"free_text": 1}
+
+
+def test_free_text_with_no_send_declared_is_not_quarantined() -> None:
+    world = World(
+        [
+            Decision(
+                subgoals=SEARCH_ONLY,
+                actions=[act("type", target=FIELD.id, text="red shoes", subgoal="s2")],
+            ),
+            Decision(actions=[act("click", target=SUGGESTION.id, subgoal="s2")]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=observed([*QUERY_PAGE, SUGGESTION], focus=FIELD.runtime_id),
+    )
+    _run(world)
+    assert _sent(world) == ["type", "click"]
+
+
+# ---- [V2.109] (1) the turn facts, (3) a retype -----------------------------------------------
+
+
+def test_the_turn_trace_writes_the_commit_facts_only_where_they_apply() -> None:
+    world = _world(SEND_AND_SEARCH, "s2", "enter", "s2")
+    records: list[dict[str, Any]] = []  # Any: JSON values
+    ports = dataclasses.replace(world.ports(), turn_trace=lambda r: records.append(dict(r)))
+    outcome = run_task(task(), ports)
+    assert (outcome.turn_trace_dropped, outcome.turn_trace_errors) == (0, 0)
+    shape = records[0]["decision"]
+    assert shape["subgoals"] == [
+        {"closes": "page", "params": 1, "commit": "send"},
+        {"closes": "page", "params": 1},
+    ]
+    typed, enter = shape["actions"]
+    assert "submit" not in typed
+    assert "commit_text" not in typed
+    assert (enter["submit"], enter["commit_text"]) == (True, "span_shared")
+
+
+def test_a_retype_replaces_the_pending_record_with_the_new_text() -> None:
+    """[V2.109] (3): retyping through the type verb leaves one pending record for the field,
+    holding the new text's digest and span, so the send checks bind to the corrected text."""
+    subs = [SubgoalDoc(id="s1", desc="reply", params={"text": "ok", "alt": "the shop"},
+                       closes="page", commit="send")]  # fmt: skip
+    world = World(
+        [
+            Decision(subgoals=subs, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[act("type", target=MESSAGE.id, param="alt")]),
+        ],
+        effects=[report("own_value"), report("own_value")],
+        screen=_compose(),
+    )
+    ports = dataclasses.replace(world.ports(), fact_of=lambda text: ValueFact(True, text))
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL), ports)
+    run.go()
+    assert [d.text for d in world.dispatched] == ["ok", "the shop"]
+    (record,) = run.typed
+    assert record.field == MESSAGE.runtime_id
+    assert record.typed == ValueFact(True, "the shop")
+    assert record.span is not None
+    assert record.span.text == "the shop"
