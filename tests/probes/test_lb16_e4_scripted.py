@@ -139,6 +139,9 @@ def test_content_present_on_the_e4_list_is_never_a_proof(cited: list[int]) -> No
         typed_fields=(FIELD.runtime_id,),
         controlled=(LIST.runtime_id,),
         typed_words=frozenset(LB16_QUERY.split()),
+        acted_words=frozenset({"search", "notes"}),
+        submitted_words=frozenset(),
+        generated_typed=False,
     )
     checked = check_content(
         Claim(subgoal="s1", kind="content_present", evidence=cited, param="text"),

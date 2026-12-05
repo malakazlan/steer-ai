@@ -3,7 +3,7 @@ and amendment 1), refreshed to the later rulings: the baseline and its rebase ([
 [V2.73]), task-wide echo guards ([V2.38]), every param on one observation with one element per
 param ([V2.39], [V2.40]), the scope ([V2.73] (1)), the own name only ([V2.88] L10) and the
 step 3 field-owned function applied to every field typed in the task ([V2.90] (2)) and the
-typed-words-only rule ([V2.91]). Red on the step 4 stub."""
+input-words rule ([V2.91] as replaced by [V2.100])."""
 
 from __future__ import annotations
 
@@ -28,7 +28,9 @@ BASELINE = snapshot(PAGE)
 RESULT = element(10, "Text", "Red shoes in stock", (9, 10), 1)
 
 
-BASE = SubgoalFacts(params={"text": TEXT}, commit="none", baseline=BASELINE)
+UNRELATED_TYPING = frozenset({"kettle"})
+"""What a test that types into a field but is not about typed words says Steer typed: words no
+fixture's param holds, so the typed-words rules stay out of its way."""
 
 
 def facts(
@@ -38,19 +40,30 @@ def facts(
     typed_fields: tuple[RuntimeId, ...] = (),
     revealed_roots: tuple[RuntimeId, ...] = (),
     controlled: tuple[RuntimeId, ...] = (),
-    typed_params: frozenset[str] = frozenset(),
-    typed_words: frozenset[str] = frozenset(),
+    typed_words: frozenset[str] | None = None,
+    acted_words: frozenset[str] = frozenset(),
+    submitted_words: frozenset[str] = frozenset(),
+    generated_typed: bool = False,
 ) -> SubgoalFacts:
-    return dataclasses.replace(
-        BASE,
-        params=BASE.params if params is None else params,
+    """The echo-guard facts have no default in `SubgoalFacts` (CP-14); this helper supplies
+    them: with a typed field and no words given, `UNRELATED_TYPING`."""
+    if typed_words is None:
+        typed_words = UNRELATED_TYPING if typed_fields else frozenset()
+    return SubgoalFacts(
+        params={"text": TEXT} if params is None else params,
+        commit="none",
         baseline=baseline,
         typed_fields=typed_fields,
         revealed_roots=revealed_roots,
         controlled=controlled,
-        typed_params=typed_params,
         typed_words=typed_words,
+        acted_words=acted_words,
+        submitted_words=submitted_words,
+        generated_typed=generated_typed,
     )
+
+
+BASE = facts()
 
 
 def claim(*ids: int, param: str | None = "text") -> Claim:
@@ -514,7 +527,6 @@ def test_a_no_results_line_echoing_the_typed_words_never_proves_content_present(
     until 4b; any mark on it names #511 and [V2.91]."""
     subgoal = facts(
         typed_fields=(FIELD.runtime_id,),
-        typed_params=frozenset({"text"}),
         typed_words=frozenset({"red", "shoes"}),
     )
     result = check(claim(NO_RESULTS.id), [NO_RESULTS], subgoal)
@@ -530,19 +542,26 @@ def test_a_real_result_holding_only_typed_words_is_typed_words_only() -> None:
     assert "typed_words_only" in result.tokens
 
 
-def test_a_param_mixing_typed_and_untyped_words_is_proven_by_an_element_holding_all() -> None:
+def test_a_param_with_one_typed_word_is_never_proven() -> None:
+    """[V2.100] (2), replacing [V2.91] points 1 and 2: provable only if NONE of the param's
+    words matches an input word; an echo can hold the untyped word too."""
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red"}))
     result = check(claim(RESULT.id), [RESULT], subgoal)
+    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert result.withheld == "typed_words"
+
+
+def test_a_param_disjoint_from_every_input_word_is_still_proven() -> None:
+    """[V2.100]: the rule errs only in the safe direction; disjoint content still closes."""
+    subgoal = facts(
+        typed_fields=(FIELD.runtime_id,),
+        typed_words=frozenset({"kettle"}),
+        acted_words=frozenset({"go", "search"}),
+        submitted_words=frozenset({"kettle"}),
+    )
+    result = check(claim(RESULT.id), [RESULT], subgoal)
     assert result.proof is not None
-    assert "typed_words_only" not in result.tokens
-
-
-def test_an_echo_of_the_typed_words_only_does_not_prove_a_mixed_param() -> None:
-    echo = element(181, "Text", "No results for red", (9, 181), 1)
-    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red"}))
-    result = check(claim(echo.id), [echo], subgoal)
-    assert result.proof is None
-    assert "words_missing" in result.tokens
+    assert result.withheld is None
 
 
 def test_the_option_rule_comes_before_the_field_owned_rules() -> None:
@@ -558,7 +577,7 @@ def test_the_option_rule_comes_before_the_field_owned_rules() -> None:
         parent_id=160,
         caps=("selectable",),
     )
-    subgoal = facts(typed_fields=(typed.runtime_id,), typed_params=frozenset({"text"}))
+    subgoal = facts(typed_fields=(typed.runtime_id,))
     tokens = check(claim(option.id), [box, typed, option], subgoal).tokens
     assert tokens[0] == "option_evidence"
 
@@ -574,7 +593,7 @@ def test_a_selectable_list_item_is_option_evidence_for_typed_text() -> None:
         parent_id=73,
         caps=("selectable",),
     )
-    subgoal = facts(typed_fields=(FORM_FIELD.runtime_id,), typed_params=frozenset({"text"}))
+    subgoal = facts(typed_fields=(FORM_FIELD.runtime_id,))
     shown = [FORM, INNER, FORM_FIELD, FORM_LIST, option]
     assert "option_evidence" in check(claim(option.id), shown, subgoal).tokens
 
@@ -590,13 +609,14 @@ def test_a_selected_list_item_is_option_evidence_for_typed_text() -> None:
         parent_id=73,
         caps=("selected",),
     )
-    subgoal = facts(typed_fields=(FORM_FIELD.runtime_id,), typed_params=frozenset({"text"}))
+    subgoal = facts(typed_fields=(FORM_FIELD.runtime_id,))
     shown = [FORM, INNER, FORM_FIELD, FORM_LIST, option]
     assert "option_evidence" in check(claim(option.id), shown, subgoal).tokens
 
 
-def test_a_list_option_is_evidence_for_words_steer_never_typed() -> None:
-    """Steer typed other text in the task (the field-owned rules are on), never these words."""
+def test_a_list_option_is_never_evidence_even_for_words_steer_never_typed() -> None:
+    """[V2.100] (3): a selectable option never proves content_present, whatever its words (a
+    choice offered, not content shown); it replaces the typed-text option rule (CP-05)."""
     option = Element(
         id=77,
         depth=2,
@@ -607,9 +627,12 @@ def test_a_list_option_is_evidence_for_words_steer_never_typed() -> None:
         parent_id=73,
         caps=("selectable",),
     )
-    subgoal = facts(typed_fields=(FORM_FIELD.runtime_id,), typed_params=frozenset())
+    subgoal = facts(typed_fields=(FORM_FIELD.runtime_id,))
     shown = [FORM, INNER, FORM_FIELD, FORM_LIST, option]
-    assert check(claim(option.id), shown, subgoal).proof is not None
+    result = check(claim(option.id), shown, subgoal)
+    assert result.proof is None
+    assert "option_evidence" in result.tokens
+    assert "option_evidence" in check(claim(option.id), shown).tokens, "nothing typed at all"
 
 
 def test_a_revealed_list_that_is_not_field_owned_passes_with_under_revealed() -> None:
@@ -666,7 +689,7 @@ def test_a_proof_or_another_rejection_records_nothing_withheld() -> None:
 def test_once_generated_text_was_typed_every_param_is_typed_words_only() -> None:
     """[V2.94] (2): the generated words are never kept, so the check fails closed on one
     boolean; a param holding a word Steer never typed is held back too."""
-    subgoal = dataclasses.replace(facts(typed_words=frozenset({"red"})), generated_typed=True)
+    subgoal = facts(typed_words=frozenset({"kettle"}), generated_typed=True)
     result = check(claim(RESULT.id), [RESULT], subgoal)
     assert result.proof is None
     assert result.tokens == ("typed_words_only",)
@@ -674,16 +697,41 @@ def test_once_generated_text_was_typed_every_param_is_typed_words_only() -> None
 
 
 def test_generated_text_and_a_param_of_typed_words_counts_as_typed_words() -> None:
-    """[V2.91] held it back whatever the generated rule says, so the generated count, the tasks
+    """[V2.100] (2) held it back whatever the generated rule says, so the generated count, the tasks
     where that rule blocked a proof, does not take it."""
-    subgoal = dataclasses.replace(
-        facts(typed_words=frozenset({"red", "shoes"})), generated_typed=True
-    )
+    subgoal = facts(typed_words=frozenset({"red", "shoes"}), generated_typed=True)
     assert check(claim(RESULT.id), [RESULT], subgoal).withheld == "typed_words"
 
 
-def test_with_no_generated_text_the_flag_is_off_by_default() -> None:
-    assert BASE.generated_typed is False
+@pytest.mark.parametrize(
+    "missing", ["typed_fields", "typed_words", "acted_words", "submitted_words", "generated_typed"]
+)
+def test_the_echo_guard_facts_have_no_default(missing: str) -> None:
+    """CP-14: a caller that forgets them never gets 'nothing was typed'; they are keyword-only
+    and required."""
+    given: dict[str, object] = {
+        "typed_fields": (),
+        "typed_words": frozenset(),
+        "acted_words": frozenset(),
+        "submitted_words": frozenset(),
+        "generated_typed": False,
+    }
+    del given[missing]
+    with pytest.raises(TypeError):
+        SubgoalFacts({"text": TEXT}, "none", BASELINE, **given)  # type: ignore[arg-type]  # a required fact left out on purpose
+    field = next(f for f in dataclasses.fields(SubgoalFacts) if f.name == missing)
+    assert field.kw_only is True
+    assert field.default is dataclasses.MISSING
+    assert field.default_factory is dataclasses.MISSING
+
+
+def test_a_typed_field_with_no_typed_words_known_fails_closed() -> None:
+    """CP-14: a field was typed but its words are not known, so any param could be words Steer
+    typed: every param is treated as typed words only, as [V2.94] (2) does for unknown words."""
+    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset())
+    result = check(claim(RESULT.id), [RESULT], subgoal)
+    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert result.withheld == "typed_words_unread"
 
 
 def test_one_param_of_two_holding_only_typed_words_holds_the_whole_subgoal_back() -> None:
@@ -706,3 +754,219 @@ def test_an_empty_param_is_too_short() -> None:
     blank = GoalSpan(text="...", start=0, end=3)
     subgoal = facts(params={"blank": blank})
     assert "too_short" in check(claim(RESULT.id, param="blank"), [RESULT], subgoal).tokens
+
+
+# ---- review pins (#519: CP-01, CP-02, CP-19 to CP-33) ------------------------------------------
+
+
+@pytest.mark.parametrize("nested", [False, True], ids=["top", "nested"])
+def test_a_cited_document_is_never_evidence(nested: bool) -> None:
+    """CP-01, §7.1: a Document's name is the page or tab title, a window fact, never evidence;
+    rejected as `outside_scope` (outside the page's content, as the tab name is)."""
+    if nested:
+        frame = element(190, "Document", "Red shoes", (9, 190), 1)
+        result = check(claim(frame.id), [frame])
+    else:
+        page = element(191, "Document", "Red shoes", (8, 191), None)
+        result = check_content(
+            claim(page.id), snapshot([page]), facts(), scope_document=page.runtime_id
+        )
+    assert result.proof is None
+    assert "outside_scope" in result.tokens
+
+
+def test_a_landmark_map_without_the_cited_element_fails_closed() -> None:
+    """CP-02, [V2.13], [V2.23]: an element missing from the map was not observed."""
+    shown = [*PAGE, RESULT]
+    marks = {e.runtime_id: None for e in shown if e is not RESULT}
+    result = check_content(
+        claim(RESULT.id),
+        snapshot(shown),
+        facts(typed_fields=(FIELD.runtime_id,)),
+        scope_document=DOC.runtime_id,
+        landmarks=marks,
+    )
+    assert result.proof is None
+    assert "landmarks_unread" in result.tokens
+
+
+def test_a_landmark_map_without_the_typed_field_fails_closed() -> None:
+    shown = [*PAGE, RESULT]
+    marks = {e.runtime_id: None for e in shown if e is not FIELD}
+    result = check_content(
+        claim(RESULT.id),
+        snapshot(shown),
+        facts(typed_fields=(FIELD.runtime_id,)),
+        scope_document=DOC.runtime_id,
+        landmarks=marks,
+    )
+    assert result.proof is None
+    assert "landmarks_unread" in result.tokens
+
+
+def test_a_typed_field_gone_from_the_page_needs_no_landmark() -> None:
+    """The field is not on `after` (the results replaced it): nothing of it can own anything."""
+    shown = [DOC, RESULT]
+    result = check_content(
+        claim(RESULT.id),
+        snapshot(shown),
+        facts(typed_fields=(FIELD.runtime_id,)),
+        scope_document=DOC.runtime_id,
+        landmarks={e.runtime_id: None for e in shown},
+    )
+    assert result.proof is not None
+
+
+@pytest.mark.parametrize("role", ["Hyperlink", "Button", "Heading", "Text"])
+def test_no_results_for_the_typed_words_never_proves_in_any_role(role: str) -> None:
+    """CP-21: #511's echo as a link, a button or a heading."""
+    echo = element(182, role, "No results for red shoes", (9, 182), 1)
+    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
+    result = check(claim(echo.id), [echo], subgoal)
+    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+
+
+@pytest.mark.parametrize("role", ["ToolTip", "Menu"])
+def test_a_cited_tooltip_or_menu_itself_is_under_suggestions(role: str) -> None:
+    """CP-19, §7.1: the element itself, not only its ancestors."""
+    owner = element(183, role, "Red shoes", (9, 183), 1)
+    result = check(claim(owner.id), [owner])
+    assert result.proof is None
+    assert "under_suggestions" in result.tokens
+
+
+def test_words_typed_into_two_fields_together_cover_the_param() -> None:
+    """CP-22: the typed words are task-wide, whichever field took each."""
+    other = element(184, "Edit", "Colour", (9, 184), 1)
+    subgoal = facts(
+        typed_fields=(FIELD.runtime_id, other.runtime_id), typed_words=frozenset({"red", "shoes"})
+    )
+    assert check(claim(RESULT.id), [other, RESULT], subgoal).tokens == ("typed_words_only",)
+
+
+def _fullwidth(text: str) -> str:
+    """ASCII letters as their fullwidth forms (U+FF21 on), which NFKC folds back."""
+    return "".join(chr(ord(c) + 0xFEE0) if c.isalpha() else c for c in text)
+
+
+def test_typed_words_are_folded_as_the_word_rule_reads_them() -> None:
+    """CP-23: uppercase and fullwidth typed text is the same word."""
+    subgoal = facts(
+        typed_fields=(FIELD.runtime_id,), typed_words=frozenset({_fullwidth("RED"), "Shoes"})
+    )
+    assert check(claim(RESULT.id), [RESULT], subgoal).tokens == ("typed_words_only",)
+
+
+def test_a_fullwidth_uppercase_echo_holds_the_words() -> None:
+    """CP-23: the element's name is folded too, so the echo is caught by the word rule."""
+    echo = element(185, "Text", _fullwidth("RED SHOES"), (9, 185), 1)
+    assert check(claim(echo.id), [echo]).proof is not None
+    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
+    assert check(claim(echo.id), [echo], subgoal).tokens == ("typed_words_only",)
+
+
+def test_an_element_under_the_typed_field_is_inside_field() -> None:
+    """CP-28: a token chip inside the field."""
+    chip = element(186, "Button", "Red shoes", (9, 186), FIELD.id)
+    result = check(claim(chip.id), [chip], facts(typed_fields=(FIELD.runtime_id,)))
+    assert result.proof is None
+    assert "inside_field" in result.tokens
+
+
+def test_only_a_content_present_claim_is_checked() -> None:
+    """CP-30: another kind reaching this check is a caller's bug, never a proof."""
+    wrong = Claim(subgoal="s1", kind="navigated", evidence=[RESULT.id], param="text")
+    with pytest.raises(ValueError, match="content_present"):
+        check(wrong, [RESULT])
+
+
+def test_exactly_four_ids_are_accepted() -> None:
+    """CP-33: the bound is inclusive."""
+    four = [element(200 + i, "Text", "Red shoes", (9, 200 + i), 1) for i in range(4)]
+    assert check(claim(*(e.id for e in four)), four).proof is not None
+
+
+def test_an_id_cited_twice_counts_once() -> None:
+    """CP-33: a repeated id is one element, so it never proves two params."""
+    assert check(claim(RESULT.id, RESULT.id), [RESULT]).proof is not None
+    result = check(claim(BOTH.id, BOTH.id), [BOTH], PAIR)
+    assert result.proof is None
+    assert "evidence_reused" in result.tokens
+
+
+def test_a_live_preview_of_the_typed_words_never_proves_at_the_standard_tier() -> None:
+    """CP-27: a preview that appeared while typing, before the submitting action, holds only
+    the typed words: typed words only."""
+    preview = element(187, "Text", "red shoes", (9, 187), 1)
+    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
+    result = check(claim(preview.id), [preview], subgoal)
+    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+
+
+# ---- [V2.100]: no word of the param is an input word (#520, CP-03 to CP-06) -------------------
+
+
+def test_a_related_search_link_holding_the_typed_words_never_proves() -> None:
+    """CP-03: typed 'running shoes'; the page links a related search holding them and 'red'."""
+    link = element(210, "Hyperlink", "Related searches: red running shoes", (9, 210), 1)
+    span = GoalSpan.of("find red running shoes", 5, 22)
+    subgoal = facts(
+        params={"text": span},
+        typed_fields=(FIELD.runtime_id,),
+        typed_words=frozenset({"running", "shoes"}),
+    )
+    result = check(claim(link.id), [link], subgoal)
+    assert (result.proof, result.withheld) == (None, "typed_words")
+
+
+def test_a_portalled_suggestion_list_with_no_owner_never_proves() -> None:
+    """CP-04: typed 'red'; the suggestions render under the Document, outside every ownership
+    rule, completing the query."""
+    portal = element(211, "List", "", (9, 211), 1)
+    hint = element(212, "Text", "red shoes", (9, 212), 211)
+    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red"}))
+    result = check(claim(hint.id), [portal, hint], subgoal)
+    assert (result.proof, result.withheld) == (None, "typed_words")
+
+
+def test_a_typed_prefix_blocks_the_word_it_begins() -> None:
+    """[V2.100] (2): Steer types 'run', a suggestion shows 'running shoes'."""
+    span = GoalSpan.of("find running shoes", 5, 18)
+    shown = element(213, "Text", "Running shoes in stock", (9, 213), 1)
+    subgoal = facts(
+        params={"text": span}, typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"run"})
+    )
+    result = check(claim(shown.id), [shown], subgoal)
+    assert (result.proof, result.withheld) == (None, "typed_words")
+
+
+def test_a_param_word_that_is_a_prefix_of_an_input_word_is_blocked_too() -> None:
+    """[V2.100] (2): either word a prefix of the other."""
+    subgoal = facts(acted_words=frozenset({"reddish"}))
+    result = check(claim(RESULT.id), [RESULT], subgoal)
+    assert (result.proof, result.withheld) == (None, "acted_words")
+
+
+def test_a_selectable_option_completing_the_typed_query_never_proves() -> None:
+    """CP-05: typed 'red'; a selectable option completes it to 'red shoes'. The option is
+    refused by [V2.100] (3) whatever was typed."""
+    option = Element(id=214, depth=1, role="ListItem", name="red shoes", box=(0, 2140, 100, 2148),
+                     runtime_id=(9, 214), parent_id=1, caps=("selectable",))  # fmt: skip
+    result = check(claim(option.id), [option], facts(typed_fields=(FIELD.runtime_id,)))
+    assert result.proof is None
+    assert "option_evidence" in result.tokens
+
+
+def test_a_facet_echo_set_by_a_click_never_proves() -> None:
+    """CP-06: nothing typed; a click on the 'Red' facet makes the page echo it beside the
+    category. The acted element's name is an input word ([V2.100] (1))."""
+    facet = element(215, "Text", "0 results for red in Shoes", (9, 215), 1)
+    result = check(claim(facet.id), [facet], facts(acted_words=frozenset({"red"})))
+    assert (result.proof, result.withheld) == (None, "acted_words")
+
+
+def test_a_prefilled_query_submitted_by_steer_never_proves() -> None:
+    """[V2.100] (1): the field already held 'red shoes' and Steer only pressed Enter; the value
+    at the moment it was submitted is input, read in memory only."""
+    result = check(claim(RESULT.id), [RESULT], facts(submitted_words=frozenset({"red", "shoes"})))
+    assert (result.proof, result.withheld) == (None, "submitted_words")
