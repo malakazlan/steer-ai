@@ -45,9 +45,16 @@ from steerai.loop2.history import (
     render,
 )
 from steerai.loop2.listing import ListingTurn
-from steerai.loop2.query import SearchFacts, classify, search_landmark_of
+from steerai.loop2.query import (
+    CommitScope,
+    CommitText,
+    SearchFacts,
+    classify,
+    commit_text,
+    search_landmark_of,
+)
 from steerai.loop2.record import V2Record
-from steerai.loop2.task import Commit, Subgoal
+from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.orchestrator.contracts import RISKS, GateDecision, Risk
 from steerai.orchestrator.gate import Ask, DenyFacts, deny_tier_of, group_name
 from steerai.orchestrator.ledger import Admission
@@ -732,6 +739,11 @@ class Step4Outcome(TaskOutcome):
     not_settled: int = 0
     """[V2.105] CR-06: content_present claims not judged because the listing was not a stable,
     settled full read (`not_settled`, no strike)."""
+    commit_guards: tuple[tuple[str, int], ...] = ()
+    """[V2.106], [V2.108]: actions refused `not_in_step` by a send-text guard, by its rule:
+    `subgoal`, `span`, `span_shared` (a submit of a commit's text), `quarantine` (any act but a
+    type, focus, scroll or wait while a send's text is pending), `free_text` (the same while
+    text with no span is pending and a send is declared), `target_name`."""
 
 
 def type_refusal(
@@ -772,6 +784,12 @@ class PendingText:
     search: SearchFacts
     goal_span: bool
     """The typed text was a goal span (by param)."""
+    span: GoalSpan | None = None
+    """[V2.106]: the request span the text was typed from (its param's); None for generated
+    text."""
+    seen: bool = True
+    """#530 CS-04: False for a field kept pending but missing from a read that cannot prove it
+    gone (`now` is then None): where it sits is unknown, so a submit rule cannot place it."""
 
 
 COMMIT_RISK: Final[Mapping[Commit, Risk]] = {
@@ -866,6 +884,7 @@ RiskWhy = Literal[
     "enter_field",
     "enter_other",
     "submit_rule",
+    "commit_text",
 ]
 """[V2.67] D: the rule of `action_risk` that set the final tier (the first to reach it, in
 rule order): the declared commit, the state verbs' R1 floor, v1's deny, control, consent
@@ -897,6 +916,15 @@ class RiskVerdict:
     fired), decided by the same call; the watch holds it as a submit."""
     why: RiskWhy | None = None
     """[V2.67] D: the rule that set `risk`; None at R0 with nothing raised."""
+    commit_text: CommitText | None = None
+    """[V2.106], [V2.108]: the action declares no commit, was rated below R2 by every other rule,
+    and may submit a field's pending text that is a commit's (`query.commit_text`): raised to
+    R2 (`commit_text`), never a query; the runner refuses it. An action the other rules already
+    rated R2 is left as it was."""
+
+
+_COMMIT_TEXT_ORDER: Final[tuple[CommitText, ...]] = ("subgoal", "span", "span_shared")
+"""With several fields, the strongest reason is kept: `span_shared`, then `span`, `subgoal`."""
 
 
 @dataclass
@@ -916,13 +944,14 @@ def _highest(*tiers: Risk) -> Risk:
     return max(tiers, key=_ORDER.__getitem__)
 
 
-def action_risk(
+def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, keyword-only
     action: ActionDoc,
     element: Element,
     *,
     goal: str,
     observed: Observed,
     pending: Sequence[PendingText] = (),
+    commits: CommitScope | None = None,
 ) -> RiskVerdict:
     """§7.2, §8.2: raise-only, so no model field lowers it. The tier is the max of:
 
@@ -938,7 +967,9 @@ def action_risk(
       a target that is not a field or a state-set role, while a field typed under this subgoal
       is non-empty, sitting under that field's parent container or sharing its nearest
       landmark, is classified like the Enter. No Document or Main exception ([V2.25] (b)). A
-      missing fact (an unread value or landmark map, a broken parent chain) fails closed to R2.
+      missing fact (an unread value or landmark map, a broken parent chain) fails closed to R2;
+    - [V2.106], [V2.108]: an action declaring no commit, rated below R2 by the rules above, that
+      may submit a commit's pending text (`_commit_text_of` over `commits`) is raised to R2.
 
     Reasons ([V2.25]): `generated_text` on any action at R2 or above that types free text or
     while a field holds generated text; `text_changed` on a caution submit of text that changed
@@ -972,6 +1003,13 @@ def action_risk(
         _submit(tally, action, element, observed, states, denied=denied)
     if _ORDER[tally.risk] >= _ORDER["R2"] and _generated(action, states):
         tally.reasons.add("generated_text")
+    flagged: CommitText | None = None
+    if commits is not None and _ORDER[tally.risk] < _ORDER["R2"]:
+        flagged = _commit_text_of(
+            action, element, kind=kind, observed=observed, pending=pending, commits=commits
+        )
+        if flagged is not None:
+            tally.raise_to("R2", "commit_text")
     return RiskVerdict(
         tally.risk,
         frozenset(tally.reasons),
@@ -980,7 +1018,47 @@ def action_risk(
         trigger=kind in TRIGGER_CLASSES,
         submit=kind == "enter_field" or tally.submit_parent is not None,
         why=tally.why,
+        commit_text=flagged,
     )
+
+
+def _commit_text_of(  # noqa: PLR0913 - the action, its target and the read facts
+    action: ActionDoc,
+    element: Element,
+    *,
+    kind: ActionClass,
+    observed: Observed,
+    pending: Sequence[PendingText],
+    commits: CommitScope,
+) -> CommitText | None:
+    """[V2.106], [V2.108]: the strongest reason the action may submit a commit's pending text.
+    The texts it may submit: for an Enter on a field, its own field and every pending field in
+    that field's [V2.22] scope (#530 CS-01: implicit form submission sends the whole form); for
+    the submit rule, every pending field in the target's scope; for both, a field kept pending
+    but missing from the read (CS-04: its place is unknown, so it may be in scope). None: no
+    such text, or the action declares a commit itself (the other rules decide it)."""
+    if action.commit != "none":
+        return None
+    submits = kind in {"enter_field", "enter_other"} or (
+        kind in _SUBMIT_RULE and element.role not in NOT_A_SUBMIT
+    )
+    if not submits:
+        return None
+    shown = {e.runtime_id for e in observed.snapshot.elements}
+    best: CommitText | None = None
+    for held in pending:
+        if held.seen and held.field not in shown:
+            continue
+        elsewhere = held.seen and held.field != element.runtime_id
+        if elsewhere and beside(observed, held.field, element) is False:
+            continue
+        found = commit_text(span=held.span, subgoal=action.subgoal, scope=commits)
+        if found is None:
+            continue
+        why = found[1]
+        if best is None or _COMMIT_TEXT_ORDER.index(why) > _COMMIT_TEXT_ORDER.index(best):
+            best = why
+    return best
 
 
 def _parent_unread(element: Element, observed: Observed) -> bool:

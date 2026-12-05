@@ -38,6 +38,7 @@ from steerai.loop2.history import (
 )
 from steerai.loop2.loop import PORT_DETAILS, RiskWhy, TokenUsage, WatchKind
 from steerai.loop2.owned import OwnedToken
+from steerai.loop2.query import CommitText, GuardRule
 from steerai.loop2.task import Commit
 from steerai.loop2.verify import CheckToken, ProofToken
 from steerai.orchestrator.contracts import RISKS
@@ -221,6 +222,11 @@ def _words(*literals: object) -> frozenset[str]:
 
 
 EVENT: Final[Event] = "turn"
+TURN_FACTS: Final = "1"
+"""[V2.109] (1): the run header's `turn_facts` marker: the trace was written with the commit facts
+(a subgoal's declared `commit`, an action's `submit` and `commit_text`), each only where it
+applies, so in a marked trace an absent key means not declared or not applicable. An unmarked
+trace is undecided for the send-text question, always (`commit_scan`)."""
 MAX_NUMBER: Final = 2**31 - 1
 """#444: the largest number a turn record may hold (counts, positions, tokens, seconds); a
 number is never negative."""
@@ -240,6 +246,7 @@ KEY_TOKENS: Final[Mapping[str, frozenset[str]]] = {
     "commit": _words(Commit),
     "risk": frozenset(RISKS),
     "why": _words(RiskWhy),
+    "commit_text": _words(CommitText, GuardRule),
     "verb": _words(Verb),
     "key": _words(Key),
     "kind": _words(ClaimKind, WatchKind),
@@ -268,6 +275,8 @@ KEYS: Final = frozenset(
         "refusal", "detail", "acts", "result", "repair", "repair_tokens",
         # each action's declared commit, its rated tier and the rule that set it
         "commit", "risk", "why",
+        # [V2.109] (1): written only where they apply (a subgoal's `commit` too)
+        "submit", "commit_text",
         # the decision's shape (`decision_shape`)
         "attempt", "rejections", "subgoals", "closes", "params", "actions", "verb",
         "in_step", "param", "text", "key", "claims", "kind", "evidence", "ask", "stop",

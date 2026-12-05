@@ -55,6 +55,7 @@ from steerai.loop2.listing import LISTING_CAP
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
 from steerai.loop2.task import Step, Task
+from steerai.loop2.turn_trace import TURN_FACTS
 from steerai.loop2.world_ports import KILL_POLL_S, WorldPorts, WorldTimes, kill_sleep
 from steerai.orchestrator.loop import IDLE_S, WAIT_POLL_S
 from steerai.orchestrator.trace import Trace
@@ -1042,6 +1043,7 @@ class LiveWorld:
             "probe_deadline_ms": str(round(self._probe_deadline_s * 1000)),
             "probe_key_ime": "closed_only",  # [V2.59]: verified with the IME closed only
             "hook_monitor": "helper" if self._config.hook_helper else "in_process",  # [V2.60]
+            "turn_facts": TURN_FACTS,  # [V2.109] (1): written with the commit facts
         }
         if price is not None:
             record["price_source"] = price.source

@@ -18,7 +18,8 @@ from steerai.loop2.claims import Checked, SubgoalFacts, check_content
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc
 from steerai.loop2.history import ClaimResult, Proven
 from steerai.loop2.loop import Ports, RiskVerdict, Step4Outcome, TaskOutcome, action_risk
-from steerai.loop2.runner import run_task, spans_shared
+from steerai.loop2.query import spans_shared
+from steerai.loop2.runner import run_task
 from steerai.loop2.task import GoalSpan, Task
 from steerai.world.effects import Observed, ValueFact
 from tests.loop2.test_navigated import before, page

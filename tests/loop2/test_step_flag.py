@@ -213,7 +213,7 @@ def _applied(rules: str, substitutions: tuple[tuple[str, str], ...]) -> str:
 def test_the_step_4_rules_differ_from_step_3_by_exactly_the_listed_substitutions() -> None:
     """The diff pin: step 4's wording is step 3's with the 4b substitutions and nothing else
     (their text is pinned in `test_step4_pins.py`); the repair legend is unchanged."""
-    assert len(controller.S4_SUBSTITUTIONS) == 5
+    assert len(controller.S4_SUBSTITUTIONS) == 6  # [V2.108]: type the text of a send last
     assert len(controller.AUDIT_S4_SUBSTITUTIONS) == 1
     s4 = _applied(controller.SYSTEM_RULES, controller.S4_SUBSTITUTIONS)
     assert controller.SYSTEM_RULES_S4 == s4 != controller.SYSTEM_RULES

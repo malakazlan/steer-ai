@@ -12,7 +12,8 @@ import dataclasses
 import pytest
 
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc
-from steerai.loop2.runner import _Run, run_task, spans_shared
+from steerai.loop2.query import spans_shared
+from steerai.loop2.runner import _Run, run_task
 from steerai.loop2.task import GoalSpan, Subgoal
 from steerai.world.effects import Observed, ValueFact
 from tests.loop2.test_auto_proof_every_observation import RESULTS, START

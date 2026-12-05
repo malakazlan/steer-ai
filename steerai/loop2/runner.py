@@ -124,13 +124,21 @@ from steerai.loop2.loop import (
     watch_kind,
 )
 from steerai.loop2.query import (
+    QUARANTINE_VERBS,
+    CommitGuard,
+    CommitScope,
     EnterOutcome,
     FieldState,
     SearchFacts,
     field_state,
+    folded,
+    is_send_text,
+    names_send,
     query_outcome,
     search_facts,
     search_landmark_of,
+    send_spans,
+    spans_shared,
     top_document_replaced,
 )
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
@@ -309,6 +317,9 @@ class _Typed:
     words: frozenset[str] = frozenset()
     """[V2.103] Q4: the typed text's words, in memory only: what a submit of this field sent
     when its value digest still equals `typed`."""
+    span: GoalSpan | None = None
+    """[V2.106]: the request span typed (its param's), from the type's own param; None for
+    generated text. A submit of it is decided by span, never by the subgoal label."""
 
 
 @dataclass(frozen=True)
@@ -436,6 +447,9 @@ class _Turn:
     """[V2.67] D: the position in the batch of the action being handled."""
     ratings: dict[int, tuple[Risk, RiskWhy | None]] = field(default_factory=dict)
     """[V2.67] D: each rated action's tier and the rule that set it, by batch position."""
+    facts: dict[int, dict[str, object]] = field(default_factory=dict)
+    """[V2.109] (1): each rated action's commit facts, written only where they apply: `submit`
+    (the action is a submit of a field's text) and `commit_text` (a send-text guard matched)."""
     traced: bool = False
     """[V2.67] D: this turn's record went to the trace port (or was dropped): once only."""
     watches: list[WatchFacts] = field(default_factory=list)
@@ -668,6 +682,10 @@ class _Run:
         """[V2.35]: model calls made on a growing or young observation (`_decide`)."""
         self.refusal_counts: dict[RefusalWord, int] = {}
         """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
+        self.commit_guards: dict[CommitGuard, int] = {}
+        """[V2.106], [V2.108]: each `not_in_step` a send-text guard gave, by its rule; internal
+        (the model sees `not_in_step`), on step 4's outcome only (a `TaskOutcome` field moves
+        the pinned step 3 outcome)."""
         self.submit_parents: dict[ParentKind, int] = dict.fromkeys(PARENT_KINDS, 0)
         """[V2.25]: the submit rule's firings by the field's parent kind (`_risk`)."""
         self.url_reads: dict[UrlRead, int] = dict.fromkeys(URL_READS, 0)
@@ -777,6 +795,7 @@ class _Run:
             claims_ended=self.step4.claims_ended,
             partial_matches=self.step4.partial_matches,
             not_settled=self.step4.not_settled,
+            commit_guards=tuple(self.commit_guards.items()),
         )
 
     def _cost(self) -> float | None:
@@ -1941,15 +1960,53 @@ class _Run:
             self.turn.ratings[self.turn.at] = (risk, None if risk == "R0" else "commit_declared")
             return risk, False, False
         verdict = action_risk(
-            action, element, goal=self.task.goal, observed=observed, pending=self._pending(observed)
+            action,
+            element,
+            goal=self.task.goal,
+            observed=observed,
+            pending=self._pending(observed),
+            commits=self._commits(),
         )
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
+        if verdict.submit:  # [V2.109] (1): only where it applies
+            self.turn.facts.setdefault(self.turn.at, {})["submit"] = True
         if verdict.submit_parent is not None:  # [V2.25]: counted where it fires, once an action
             self.submit_parents[verdict.submit_parent] += 1
         if verdict.refusal is not None:
             self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
             return None
+        guard = verdict.commit_text or self._send_guard(action, element, verdict.risk)
+        if guard is not None:
+            self.turn.facts.setdefault(self.turn.at, {})["commit_text"] = guard
+            # [V2.106], [V2.108]: a send's text never leaves by another route, in either step:
+            # refused as a step limit (the token controller-15 explains); why, counted apart
+            self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
+            self._refuse("not_in_step", subgoal=action.subgoal, handle=self._handle_of(element))
+            return None
         return verdict.risk, verdict.submit, verdict.trigger  # #350: one classification
+
+    def _commits(self) -> CommitScope:
+        """[V2.106], [V2.108]: the frozen subgoals and the spans a send will transmit."""
+        return CommitScope(self.subgoals, send_spans(self.subgoals, step=self.task.step))
+
+    def _send_guard(self, action: ActionDoc, element: Element, risk: Risk) -> CommitGuard | None:
+        """[V2.108] for an action every other rule rated below R2 (an R2 or R3 one keeps its own
+        path: step 3 ends `commit_not_in_step` as before): (1) the quarantine: while a send's
+        text is pending anywhere (a field kept but unseen included), only a type, a focus, a
+        scroll or a wait goes out, whatever the target, anywhere in the scope Document; (2) the
+        target-name rule: an activation of an element whose name holds every word of a send
+        param, with or without pending text. Pending text typed with no span (free text) cannot
+        be told apart from a send's, so while the task declares a send it is quarantined too."""
+        if RISKS.index(risk) >= _R2 or action.verb in QUARANTINE_VERBS:
+            return None
+        scope = self._commits()
+        if any(is_send_text(p.typed.span, scope) for p in self.pending):
+            return "quarantine"
+        if scope.sends and any(p.typed.span is None for p in self.pending):
+            return "free_text"  # #530 re-review: text with no span may be a send's (errs safe)
+        if names_send(element.name, scope):
+            return "target_name"
+        return None
 
     def _pending(self, observed: Observed) -> list[PendingText]:
         """[V2.37] P2, [V2.38] RT-03: every field typed into in this task that may still hold the
@@ -1969,6 +2026,17 @@ class _Run:
                 if not _complete(observed):
                     kept.append(typed)  # gone is not proven on a read that may be partial
                     found.append(_Pending(typed, None, None))
+                    out.append(  # #530 CS-04: still pending, its place unknown
+                        PendingText(
+                            typed.field,
+                            typed.typed,
+                            None,
+                            typed.search,
+                            typed.goal_span,
+                            typed.span,
+                            seen=False,
+                        )
+                    )
                 continue
             field = matches[0]
             now = None if len(matches) > 1 else self._read_value(field, observed)
@@ -1977,7 +2045,9 @@ class _Run:
             kept.append(typed)
             found.append(_Pending(typed, field if len(matches) == 1 else None, now))
             out.append(
-                PendingText(field.runtime_id, typed.typed, now, typed.search, typed.goal_span)
+                PendingText(
+                    field.runtime_id, typed.typed, now, typed.search, typed.goal_span, typed.span
+                )
             )
         self.typed = kept
         self.pending = found
@@ -2107,8 +2177,8 @@ class _Run:
     def _echo(self, subgoal: Subgoal) -> bool:
         """[V2.38] RT-39: the subgoal's words are text Steer typed anywhere in the task; any
         generated text counts, since its words are not kept."""
-        words = {_folded(span.text) for span in subgoal.params.values()}
-        return any(e.words is None or _folded(e.words) in words for e in self.ever)
+        words = {folded(span.text) for span in subgoal.params.values()}
+        return any(e.words is None or folded(e.words) in words for e in self.ever)
 
     def _read_value(self, element: Element, observed: Observed) -> ValueFact | None:
         """[V2.29] Q2: never read a field whose secure flag is set or unread; one read per
@@ -2308,6 +2378,9 @@ class _Run:
             self.inputs.typed |= text_words
             self.inputs.typed_unread = self.inputs.typed_unread or not verified
             self.inputs.generated = self.inputs.generated or sent.provenance == "generated"
+        param = sent.action.param
+        subgoal = self._subgoal(sent.action.subgoal)
+        span = subgoal.params.get(param) if param is not None else None
         typed = _Typed(
             field=element.runtime_id,
             identity=_identity(element),
@@ -2316,14 +2389,11 @@ class _Run:
             search=search_facts(observed, element.runtime_id),
             goal_span=sent.provenance == "goal_span",
             words=text_words,
+            span=span,
         )
         self.typed = [t for t in self.typed if t.field != typed.field]
         self.typed.append(typed)
-        param = sent.action.param
-        subgoal = self._subgoal(sent.action.subgoal)
-        words = (
-            subgoal.params[param].text if param is not None and param in subgoal.params else None
-        )
+        words = None if span is None else span.text
         self.ever.append(_Ever(element.runtime_id, words))
         if param is None and sent.text:  # packet rev 5 item 5: masked out of the audit's view
             self.free_texts.append(sent.text)
@@ -2500,7 +2570,7 @@ class _Run:
                 growing=seen.growing,
                 young=seen.young,
                 focus=focus_state(seen.snapshot, seen.focus),
-                decision=_rated(turn.shape, turn.ratings),
+                decision=_rated(turn.shape, turn.ratings, turn.facts),
                 refusals=tuple(turn.refusals),
                 acts=tuple(turn.acts),
                 repair=turn.repair,
@@ -2613,14 +2683,22 @@ def refusal_of(tokens: Sequence[str]) -> tuple[RefusalKind, str]:
 
 
 def _rated(
-    shape: Mapping[str, Any] | None, ratings: Mapping[int, tuple[Risk, RiskWhy | None]]
+    shape: Mapping[str, Any] | None,
+    ratings: Mapping[int, tuple[Risk, RiskWhy | None]],
+    facts: Mapping[int, Mapping[str, object]],
 ) -> dict[str, Any] | None:  # Any: JSON values (`decision_shape`)
     """[V2.67] D: the decision's shape with each action's rated tier and the rule that set it;
-    None for an action the batch never rated (it ended first, or it was refused before)."""
+    None for an action the batch never rated (it ended first, or it was refused before).
+    [V2.109] (1): an action's commit facts only where they apply."""
     if shape is None:
         return None
     actions = [
-        {**a, "risk": ratings.get(i, (None, None))[0], "why": ratings.get(i, (None, None))[1]}
+        {
+            **a,
+            "risk": ratings.get(i, (None, None))[0],
+            "why": ratings.get(i, (None, None))[1],
+            **facts.get(i, {}),
+        }
         for i, a in enumerate(shape["actions"])
     ]
     return {**shape, "actions": actions}
@@ -2663,19 +2741,6 @@ def _shared_rids(observed: Observed) -> frozenset[tuple[int, ...]]:
         if rid:
             (shared if rid in seen else seen).add(rid)
     return frozenset(shared)
-
-
-def _folded(text: str) -> str:
-    """Words as the echo guard compares them: NFKC, collapsed whitespace, case-folded."""
-    return normalise_name(text).casefold()
-
-
-def spans_shared(a: GoalSpan, b: GoalSpan) -> bool:
-    """[V2.72] Two, #473 review: two params share a span when their ranges of the request
-    overlap (one contains the other included) or their words are the same, folded (the same
-    words at another place in the request)."""
-    overlap = a.start < b.end and b.start < a.end
-    return overlap or _folded(a.text) == _folded(b.text)
 
 
 def _shares_span(one: Subgoal, other: Subgoal) -> bool:
