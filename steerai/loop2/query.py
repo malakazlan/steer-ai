@@ -174,15 +174,19 @@ def commit_text(
     pending text has `span`, by an action under `subgoal`, is a commit's text when the span is
     a send's (`is_send_text`), whichever label the type or the submit used (by span, never by
     label alone), or when `subgoal` itself declares any commit. The commit kind is returned with
-    the reason; None: neither holds. Never a query, so never R1."""
+    the reason; None: neither holds. Never a query, so never R1. The act's own commit
+    declaration is read first (#530 principal): `span_shared` only under a subgoal declaring no
+    commit, so it counts the span rule's own cost."""
+    own: Commit = next((s.commit for s in scope.subgoals if s.id == subgoal), "none")
+    if own != "none":
+        return own, "subgoal"
     if is_send_text(span, scope) and span is not None:
         shared = any(
             s.commit == "none" and any(spans_shared(span, p) for p in s.params.values())
             for s in scope.subgoals
         )
         return "send", "span_shared" if shared else "span"
-    own: Commit = next((s.commit for s in scope.subgoals if s.id == subgoal), "none")
-    return None if own == "none" else (own, "subgoal")
+    return None
 
 
 def names_send(name: str, scope: CommitScope) -> bool:

@@ -14,10 +14,12 @@ from typing import Any
 
 import pytest
 
+from steerai.loop2.commit_scan import scan_turns
 from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc
 from steerai.loop2.loop import Ports, Step4Outcome, TaskOutcome
 from steerai.loop2.runner import _Run, run_task
 from steerai.loop2.task import Task
+from steerai.loop2.turn_trace import TURN_FACTS
 from steerai.world.effects import Observed, ValueFact
 from steerai.world.landmarks import Landmark
 from tests.loop2.test_step_flag import STEP4
@@ -38,9 +40,6 @@ SEND_AND_SEARCH = [
     SubgoalDoc(id="s2", desc="search", params={"text": "red shoes"}, closes="page"),
 ]
 """A send and a search sharing one span of the request."""
-SEND_ONLY = [
-    SubgoalDoc(id="s1", desc="send", params={"text": "red shoes"}, closes="page", commit="send")
-]
 SEND_AND_OTHER = [
     SubgoalDoc(id="s1", desc="send", params={"text": "red shoes"}, closes="page", commit="send"),
     SubgoalDoc(id="s2", desc="search", params={"text": "the shop"}, closes="page"),
@@ -133,7 +132,8 @@ def test_step_4_shares_the_rule_and_counts_a_shared_span(typer: str) -> None:
 
 
 def test_a_send_span_no_search_shares_is_counted_as_span() -> None:
-    world = _world(SEND_ONLY, "s1", "enter", "s1")
+    """The send's text, submitted under a search whose own span shares nothing with it."""
+    world = _world(SEND_AND_OTHER, "s1", "enter", "s2")
     outcome = _run(world, step=4)
     assert _sent(world) == ["type"]
     assert _guards(outcome) == {"span": 1}
@@ -146,6 +146,19 @@ def test_a_submit_under_a_commit_subgoal_is_never_query_class(how: str) -> None:
     outcome = _run(world)
     assert _sent(world) == ["type"]
     assert _refusals(outcome) == {"not_in_step": 1}
+
+
+def test_a_shared_span_submitted_under_the_send_label_is_counted_as_subgoal() -> None:
+    """#530 principal: the act's own subgoal declares the send, so the reason is `subgoal`,
+    never `span_shared` (no span-shared cost is counted for it)."""
+    world = _world(SEND_AND_SEARCH, "s1", "enter", "s1")
+    records: list[dict[str, Any]] = [{"event": "run_header", "turn_facts": TURN_FACTS}]
+    ports = dataclasses.replace(
+        world.ports(), step4=STEP4, turn_trace=lambda r: records.append(dict(r))
+    )
+    outcome = run_task(dataclasses.replace(task(), step=4), ports)
+    assert _guards(outcome) == {"subgoal": 1}
+    assert scan_turns(records).span_shared_refusals == 0
 
 
 def test_a_submit_under_a_commit_subgoal_label_is_counted_apart() -> None:
@@ -332,8 +345,10 @@ QUARANTINED = {
     "suggestion_click": act("click", target=SUGGESTION.id, subgoal="s2"),
     "choose_on_change": act("choose", target=SORT.id, option="Newest", subgoal="s2"),
     "icon_outside": act("click", target=ICON.id, subgoal="s2"),
-    "key_press": act("press", key="Tab", subgoal="s1"),
+    "key_tab": act("press", key="Tab", subgoal="s1"),
+    "key_backspace": act("press", key="Backspace", subgoal="s1"),
 }
+"""[V2.109] (3): every key that is not typing, Backspace included (`Key` has no Delete)."""
 
 
 @pytest.mark.parametrize("step", [3, 4])
