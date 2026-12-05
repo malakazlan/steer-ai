@@ -25,7 +25,7 @@ from tests.loop2.world_fakes import FIELD, GOAL, report
 
 TEXT = GoalSpan.of(GOAL, 20, 29)
 """`red shoes`, the one content param."""
-TYPED = Sent(field=FIELD.runtime_id, span=TEXT, read_back=True)
+TYPED = Sent(field=FIELD.runtime_id, span=TEXT, read_back=True, landmark="no_landmark")
 """The field's pending-text record holding the param, the digest read back equal."""
 
 
@@ -124,6 +124,12 @@ def test_a_kind_other_than_an_earlier_actions_is_commit_conflict() -> None:
 def test_submit_delete_and_pay_are_not_in_step(commit: Commit) -> None:
     """[V2.102] SC-25: step 4 is send only; a declared submit is a step limit too."""
     assert refusal(subgoal=commit, action=commit, raised_by="deny") == "not_in_step"
+
+
+@pytest.mark.parametrize("commit", ["delete", "pay"])
+def test_a_declared_delete_or_pay_of_the_pending_text_is_not_in_step(commit: Commit) -> None:
+    """#522 re-review: a correct declaration is a step limit, never `commit_undeclared`."""
+    assert refusal(subgoal=commit, action=commit, submits_pending=True) == "not_in_step"
 
 
 def test_a_declared_submit_of_the_pending_text_is_not_in_step() -> None:

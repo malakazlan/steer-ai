@@ -129,6 +129,8 @@ T1_REASONS: Final[tuple[ClaimToken, ...]] = (
 and the scope ladder's `Scope.reason`); a test reads them from T1's source."""
 DISPATCHED: Final[frozenset[Phase]] = frozenset({"acting", "verified"})
 """§3.3 rule 2: the record phases of a commit that was dispatched."""
+NoLandmark = Literal["no_landmark"]
+"""A field recorded with no landmark ancestor (§7.1): the strict scope is the scope Document."""
 Signal = Literal["in_delta", "new_top_document", "under_revealed"]
 MAX_EVIDENCE: Final = 4
 """The most ids one `content_present` claim may cite (§3.1 rule 2)."""
@@ -227,6 +229,10 @@ class Sent:
     read_back: bool | None
     """Whether the keyed digest read right after the verified type equals the span's (True),
     differs (False), or was unread (None)."""
+    landmark: RuntimeId | NoLandmark | None
+    """§7.1 ([V2.20]): the field's nearest landmark when the content was typed, by RuntimeId;
+    `no_landmark` when it had none; None when it was not read. The strict scope uses it whether
+    or not the field is still listed (#522 re-review)."""
 
 
 @dataclass(frozen=True)
@@ -343,8 +349,8 @@ def check_strict(  # noqa: PLR0913 - as `check_content`
 
     §3.1 rules 1 to 4 and 7 (`param_missing`, the evidence count, `id_not_listed`,
     `outside_scope`, `under_suggestions` by a Menu or ToolTip ancestor); a cited Document is
-    `outside_scope` ([V2.100]); §7.1 ([V2.20]): inside the sent field's nearest landmark when one
-    is observed (`outside_scope`, or `landmarks_unread` when the map lacks the element);
+    `outside_scope` ([V2.100]); §7.1 ([V2.20]): inside the sent field's nearest landmark as
+    recorded at type time (`outside_scope`; `landmarks_unread` when it was not recorded);
     `inside_composer` for a cited element in the sent field; `no_record` without this subgoal's
     earliest write-ahead record in phase `acting` or `verified`; `param_not_sent` unless the
     field's pending-text record holds the claim's param span with its digest read back equal
@@ -359,7 +365,7 @@ def check_strict(  # noqa: PLR0913 - as `check_content`
         return early
     scope_document, span = early
     field = None if sent is None else sent.field
-    tokens, cited = _cited(claim, after, scope_document, field, landmarks)
+    tokens, cited = _cited(claim, after, scope_document, sent, landmarks)
     record = _earliest_record(records, claim.subgoal)
     if record is None:
         tokens.append("no_record")
@@ -426,13 +432,14 @@ def _cited(
     claim: Claim,
     after: Snapshot,
     scope_document: RuntimeId,
-    field: RuntimeId | None,
+    sent: Sent | None,
     landmarks: Mapping[RuntimeId, Landmark | None] | None,
 ) -> tuple[list[ClaimToken], list[Element]]:
     """§3.1 rules 3, 4 and 7, §7.1's landmark and §3.3 rule 5 per cited id: the tokens, and the
     in-scope cited elements the template is run for."""
     by_id = {e.id: e for e in after.elements}
-    mark = _field_landmark(after, field, landmarks)
+    field = None if sent is None else sent.field
+    mark = None if sent is None else sent.landmark
     tokens: list[ClaimToken] = []
     cited: list[Element] = []
     for eid in dict.fromkeys(claim.evidence):
@@ -443,10 +450,7 @@ def _cited(
         if element.role == "Document" or not _inside(element, by_id, scope_document):
             tokens.append("outside_scope")  # a Document's name is the title, a window fact
             continue
-        if isinstance(mark, str):
-            tokens.append(mark)
-        elif mark is not None and landmarks is not None:
-            tokens.extend(_in_landmark(element, by_id, mark, landmarks))
+        tokens.extend(_in_landmark(element, after, by_id, mark, landmarks))
         if element.role in OWNING_ROLES or _under_role(element, by_id, OWNING_ROLES):
             tokens.append("under_suggestions")
         if field is not None and _inside(element, by_id, field):
@@ -455,36 +459,30 @@ def _cited(
     return tokens, cited
 
 
-def _field_landmark(
-    after: Snapshot, field: RuntimeId | None, landmarks: Mapping[RuntimeId, Landmark | None] | None
-) -> Landmark | ClaimToken | None:
-    """§7.1 ([V2.20]): the sent field's nearest landmark when one is observed. A field listed on
-    `after` but missing from the map is `landmarks_unread` ([V2.100]); no map, a field that is
-    gone, or a field with no landmark keep the scope Document."""
-    if landmarks is None or field is None:
-        return None
-    if all(e.runtime_id != field for e in after.elements):
-        return None
-    if field not in landmarks:
-        return "landmarks_unread"
-    return landmarks[field]
-
-
 def _in_landmark(
     element: Element,
-    by_id: Mapping[int, Element],
-    mark: Landmark,
-    landmarks: Mapping[RuntimeId, Landmark | None],
+    after: Snapshot,
+    by_id: dict[int, Element],
+    mark: RuntimeId | NoLandmark | None,
+    landmarks: Mapping[RuntimeId, Landmark | None] | None,
 ) -> list[ClaimToken]:
-    """The cited element sits inside `mark`, by its ancestors or by the landmark map's chain."""
-    if _inside(element, dict(by_id), mark.runtime_id):
-        return []
-    if element.runtime_id not in landmarks:
+    """§7.1 ([V2.20]), #522 re-review: the sent field's nearest landmark as recorded when the
+    content was typed, whether or not the field is still listed. Not recorded is
+    `landmarks_unread`; `no_landmark` keeps the scope Document; otherwise the cited element must
+    sit inside that landmark on `after`, by its ancestors or by the landmark map's chain, and a
+    landmark that is gone is `outside_scope`."""
+    if mark is None:
         return ["landmarks_unread"]
+    if mark == "no_landmark":
+        return []
+    if all(e.runtime_id != mark for e in after.elements):
+        return ["outside_scope"]
+    if _inside(element, by_id, mark):
+        return []
     seen: set[RuntimeId] = set()
-    found = landmarks[element.runtime_id]
-    while found is not None and found.runtime_id not in seen:
-        if found.runtime_id == mark.runtime_id:
+    found = None if landmarks is None else landmarks.get(element.runtime_id)
+    while found is not None and landmarks is not None and found.runtime_id not in seen:
+        if found.runtime_id == mark:
             return []
         seen.add(found.runtime_id)
         found = landmarks.get(found.runtime_id)

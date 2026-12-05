@@ -16,6 +16,7 @@ from steerai.loop2.claims import (
     T1_REASONS,
     Checked,
     CommitRecord,
+    NoLandmark,
     Proof,
     Sent,
     SubgoalFacts,
@@ -50,7 +51,7 @@ PAGE = [DOC, COMPOSER, SEND, CONVERSATION]
 BUBBLE = element(10, "ListItem", "ok thanks", (5, 10), 4)
 BEFORE = snapshot(PAGE)
 RECORD = CommitRecord(action_key="k-send", subgoal="s1", phase="acting", before=BEFORE)
-SENT = Sent(field=COMPOSER.runtime_id, span=CONTENT, read_back=True)
+SENT = Sent(field=COMPOSER.runtime_id, span=CONTENT, read_back=True, landmark="no_landmark")
 """The composer's pending-text record: typed from the content span, the digest read back equal."""
 SUBGOAL = SubgoalFacts(
     params={"text": CONTENT},
@@ -162,8 +163,9 @@ def test_a_missing_or_unread_record_fails_closed(record: Sent | None) -> None:
 
 def test_the_pending_text_record_carries_no_subgoal_label() -> None:
     """[V2.88] L3, [V2.72]: the label on the `type` is ignored, so the record the strict tier
-    binds to has no field for it."""
-    assert {f.name for f in dataclasses.fields(Sent)} == {"field", "span", "read_back"}
+    binds to has no field for it. It carries the field's nearest landmark as recorded when the
+    content was typed (#522 re-review), so the strict scope holds once the field is gone."""
+    assert {f.name for f in dataclasses.fields(Sent)} == {"field", "span", "read_back", "landmark"}
 
 
 def refusal(
@@ -482,24 +484,39 @@ MARKS: dict[tuple[int, ...], Landmark | None] = {
 
 
 def landmarked(
-    after: Sequence[Element], cited: Element, marks: Mapping[tuple[int, ...], Landmark | None]
+    after: Sequence[Element],
+    cited: Element,
+    marks: Mapping[tuple[int, ...], Landmark | None] | None,
+    recorded: tuple[int, ...] | NoLandmark | None = MAIN.runtime_id,
 ) -> Checked:
-    sent = dataclasses.replace(SENT, field=FIELD_IN_MAIN.runtime_id)
+    sent = dataclasses.replace(SENT, field=FIELD_IN_MAIN.runtime_id, landmark=recorded)
     record = dataclasses.replace(RECORD, before=snapshot(MARKED))
     return check(after, cited=claim(cited.id), sent=sent, records=(record,), landmarks=marks)
 
 
+PREVIEW = element(44, "Text", "ok thanks", (5, 44), 41)
+"""A new preview with the words in the chat list's (navigation) landmark."""
+PREVIEW_MARKS = {**MARKS, PREVIEW.runtime_id: Landmark("navigation", SIDE.runtime_id)}
+
+
 def test_a_preview_in_another_landmark_never_proves_the_send() -> None:
-    """SC-06: the conversation stays empty; a new preview with the words in the chat list's
-    landmark is outside the strict scope."""
-    preview = element(44, "Text", "ok thanks", (5, 44), 41)
-    marks = {**MARKS, preview.runtime_id: Landmark("navigation", SIDE.runtime_id)}
-    result = landmarked([*MARKED, preview], preview, marks)
+    """SC-06: the conversation stays empty; the preview is outside the strict scope."""
+    result = landmarked([*MARKED, PREVIEW], PREVIEW, PREVIEW_MARKS)
     assert result.proof is None
     assert "outside_scope" in result.tokens
 
 
-def test_a_bubble_inside_the_fields_landmark_is_a_proof() -> None:
+def test_a_preview_in_another_landmark_never_proves_the_send_once_the_field_is_gone() -> None:
+    """#522 re-review: the field removed from `after` and dropped from the landmark map; the
+    landmark recorded when the content was typed still bounds the scope."""
+    after = [DOC, MAIN, SIDE, THREAD, PREVIEW]
+    marks = {k: v for k, v in PREVIEW_MARKS.items() if k != FIELD_IN_MAIN.runtime_id}
+    result = landmarked(after, PREVIEW, marks)
+    assert result.proof is None
+    assert "outside_scope" in result.tokens
+
+
+def test_a_bubble_inside_the_recorded_landmark_is_a_proof() -> None:
     bubble = element(45, "ListItem", "ok thanks", (5, 45), 43)
     marks = {**MARKS, bubble.runtime_id: Landmark("main", MAIN.runtime_id)}
     result = landmarked([*MARKED, bubble], bubble, marks)
@@ -507,19 +524,41 @@ def test_a_bubble_inside_the_fields_landmark_is_a_proof() -> None:
     assert result.proof is not None
 
 
-def test_a_field_with_no_landmark_keeps_the_document_scope() -> None:
+def test_a_bubble_inside_the_recorded_landmark_proves_with_the_field_gone() -> None:
+    bubble = element(45, "ListItem", "ok thanks", (5, 45), 43)
+    after = [DOC, MAIN, SIDE, THREAD, bubble]
+    assert landmarked(after, bubble, None).proof is not None
+
+
+def test_a_recorded_landmark_that_is_gone_is_outside_scope() -> None:
+    bubble = element(45, "ListItem", "ok thanks", (5, 45), 1)
+    after = [DOC, SIDE, bubble]
+    record_before = [DOC, SIDE]
+    sent = dataclasses.replace(SENT, field=FIELD_IN_MAIN.runtime_id, landmark=MAIN.runtime_id)
+    record = dataclasses.replace(RECORD, before=snapshot(record_before))
+    result = check(after, cited=claim(bubble.id), sent=sent, records=(record,))
+    assert result.proof is None
+    assert "outside_scope" in result.tokens
+
+
+def test_a_field_recorded_with_no_landmark_keeps_the_document_scope() -> None:
     bubble = element(45, "ListItem", "ok thanks", (5, 45), 43)
     marks = dict.fromkeys([*MARKS, bubble.runtime_id], None)
-    assert landmarked([*MARKED, bubble], bubble, marks).proof is not None
+    assert landmarked([*MARKED, bubble], bubble, marks, "no_landmark").proof is not None
 
 
-def test_a_cited_element_missing_from_the_landmark_map_is_landmarks_unread() -> None:
-    """[V2.100]: a landmark map that lacks the cited element is unread, never outside or in;
-    here its ancestry does not reach the field's landmark either."""
+def test_a_landmark_never_recorded_is_landmarks_unread() -> None:
+    bubble = element(45, "ListItem", "ok thanks", (5, 45), 43)
+    result = landmarked([*MARKED, bubble], bubble, MARKS, None)
+    assert result.proof is None
+    assert "landmarks_unread" in result.tokens
+
+
+def test_a_cited_element_not_inside_the_recorded_landmark_is_outside_scope() -> None:
     loose = element(46, "Text", "ok thanks", (5, 46), 1)
     result = landmarked([*MARKED, loose], loose, MARKS)
     assert result.proof is None
-    assert "landmarks_unread" in result.tokens
+    assert "outside_scope" in result.tokens
 
 
 # ---- [V2.102] SC-08: a new window or an outside dialog since the dispatch -------------------
