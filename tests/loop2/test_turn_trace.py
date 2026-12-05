@@ -21,6 +21,7 @@ from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc
 from steerai.loop2.history import (
     DELIVERIES,
     GRAMMAR,
+    HIDDEN_DETAILS,
     POSITIONAL_GRAMMAR,
     REFUSAL_TOKENS,
     VERBS,
@@ -238,7 +239,7 @@ def test_the_refusal_allowlist_is_the_producers_own_closed_set() -> None:
 def test_the_detail_allowlist_is_the_executors_and_the_ports_own_closed_sets() -> None:
     """Not a hand list: the sets their producers are pinned to (`test_refusal_details`)."""
     assert KEY_TOKENS["detail"] is ACT_DETAILS
-    assert REFUSAL_DETAILS | PORT_DETAILS | {"unlisted"} == ACT_DETAILS
+    assert REFUSAL_DETAILS | PORT_DETAILS | HIDDEN_DETAILS | {"unlisted"} == ACT_DETAILS
     assert KEY_TOKENS["repair_tokens"] is REPAIR_TOKENS
     assert {"not_json", "schema", "id_not_listed", "param_unknown"} <= REPAIR_TOKENS
 

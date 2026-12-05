@@ -70,6 +70,7 @@ class World:
         self.values: dict[tuple[int, ...], ValueFact | None] = {}
         self.states: dict[tuple[tuple[int, ...], str], bool | None] = {}
         self.secure: dict[tuple[int, ...], bool | None] = {}
+        self.patterns: dict[tuple[int, ...], frozenset[str] | None] = {}
         self.reads: list[str] = []
         self.looks = 0
         self.broken = False
@@ -94,6 +95,10 @@ class World:
 
     def read_secure(self, element: Element) -> bool | None:
         return self.secure.get(element.runtime_id, False)
+
+    def read_patterns(self, element: Element) -> frozenset[str] | None:
+        """[V2.122]: the live patterns; plain unless a test says otherwise."""
+        return self.patterns.get(element.runtime_id, frozenset())
 
     def fact_of(self, text: str) -> ValueFact:
         return ValueFact(filled=bool(text), digest=f"d:{text}")

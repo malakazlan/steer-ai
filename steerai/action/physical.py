@@ -238,6 +238,10 @@ class PhysicalAction:
     newline: NewlineBinding | None = None
     approval: GateApproval | None = None
     postcondition: Callable[[], bool] | None = None
+    hit_check: Callable[[tuple[int, ...]], str | None] | None = None
+    """A caller's stricter hit rule for a click: given the RuntimeId under the point, already
+    inside the target, a closed refusal detail or None. None (v1's own path) accepts any element
+    inside the target; the v2 focus passes one ([V2.122] SL-02)."""
 
     def __post_init__(self) -> None:
         if self.verb not in VERBS:
@@ -252,6 +256,8 @@ class PhysicalAction:
             raise TypeError("approval must be a GateApproval from the gate, not a flag")
         if self.postcondition is not None and self.verb == "type":
             raise ValueError("type reads its value back; it takes no postcondition")
+        if self.hit_check is not None and self.verb != "click":
+            raise ValueError("hit_check goes with click")
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,17 +394,28 @@ class PhysicalExecutor:
         )
         if action.verb != "press":
             # a chord lands on the focused element, never under the pointer
-            self._hit_test(target, snapshot.hwnd)
+            self._hit_test(target, snapshot.hwnd, check=action.hit_check)
         self._check_hands_off()
         return target
 
-    def _hit_test(self, target: _Target, hwnd: int, *, moved_detail: str | None = None) -> None:
-        """The Win32 root window and the UIA element under the point must be the target's."""
+    def _hit_test(
+        self,
+        target: _Target,
+        hwnd: int,
+        *,
+        moved_detail: str | None = None,
+        check: Callable[[tuple[int, ...]], str | None] | None = None,
+    ) -> None:
+        """The Win32 root window and the UIA element under the point must be the target's; a
+        caller's `check` may refuse an element inside it (`PhysicalAction.hit_check`)."""
         inputs = self._inputs
         if inputs.root_hwnd_at(*target.point) != hwnd:
             raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, moved_detail or "covered")
         hit = inputs.runtime_id_at(*target.point)
         if hit in target.subtree:
+            refusal = None if check is None else check(hit)
+            if refusal is not None:
+                raise RefusalError(ErrorCode.GATE_BLOCKED, refusal)
             return
         if moved_detail is not None:
             raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, moved_detail)
@@ -450,7 +467,7 @@ class PhysicalExecutor:
         visible = _visible_part(live, inputs.window_rect(snapshot.hwnd), inputs.screen_rect())
         if visible is None or _aim(live, visible, target.row) != target.point:
             raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, "target_moved")
-        self._hit_test(target, snapshot.hwnd, moved_detail="target_moved")
+        self._hit_test(target, snapshot.hwnd, moved_detail="target_moved", check=action.hit_check)
         call.send("mouse.click", lambda: inputs.click_at(*target.point))
         self._last_click = (time.monotonic(), target.point)
         hit = inputs.runtime_id_at(*target.point)

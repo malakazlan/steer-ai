@@ -360,6 +360,7 @@ class Live:
         self.toggles: dict[object, int | None] = {}
         self.selected: dict[object, bool | None] = {}
         self.expanded: dict[object, int | None] = {}
+        self.patterns: dict[object, frozenset[str]] = {}
         self.fail: BaseException | None = None
         self.secure: dict[object, bool | None] = {}
         self.calls: list[tuple[str, object]] = []
@@ -389,6 +390,10 @@ class Live:
     def expand_state(self, handle: object) -> int | None:
         self._log("expand", handle)
         return self.expanded.get(handle)
+
+    def acting_patterns(self, handle: object) -> frozenset[str]:
+        self._log("patterns", handle)
+        return self.patterns.get(handle, frozenset())
 
 
 BOX = element(42, "CheckBox", "Shop", (9, 42), 1)
@@ -444,6 +449,27 @@ def test_a_name_is_compared_folded() -> None:
     live.ids["h2"] = ("Edit", "  Search ")
     live.values["h2"] = "x"
     assert _reader(live, _live_page()).read_value(FIELD) is not None
+
+
+def test_the_acting_patterns_are_read_live_on_the_resolved_element() -> None:
+    """[V2.122] SL-02: the focus hit rule's read, resolved as `act` resolves."""
+    live = Live()
+    live.ids["h3"] = ("Button", "Go")
+    live.patterns["h3"] = frozenset({"invoke"})
+    assert _reader(live, _live_page()).read_patterns(GO) == frozenset({"invoke"})
+    assert ("patterns", "h3") in live.calls
+
+
+def test_the_acting_patterns_of_a_changed_or_failed_element_are_unread() -> None:
+    live = Live()
+    live.ids["h3"] = ("Button", "Stop")  # re-rendered under another name
+    assert _reader(live, _live_page()).read_patterns(GO) is None
+    assert ("patterns", "h3") not in live.calls
+    live.ids["h3"] = ("Button", "Go")
+    live.fail = SteerError(ErrorCode.PERCEPTION_TIMEOUT, "provider gave up")
+    traced: list[str] = []
+    assert _reader(live, _live_page(), traced).read_patterns(GO) is None
+    assert traced == ["read_unread:perception_timeout"]
 
 
 @pytest.mark.parametrize("unread", [False, True])

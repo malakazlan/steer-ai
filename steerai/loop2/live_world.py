@@ -51,6 +51,7 @@ from steerai.loop2.controller import (
     PROMPT_VERSION_BY_STEP,
 )
 from steerai.loop2.decide_port import Call, Counter, DecideCalls, TaskGenerations
+from steerai.loop2.focus_hit import ACTING_PATTERN_IDS
 from steerai.loop2.listing import LISTING_CAP
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
@@ -389,6 +390,22 @@ class UiaElements:
 
     def expand_state(self, handle: Any) -> int | None:  # Any: a COM element
         return self._reads.expand_state(handle)
+
+    def acting_patterns(self, handle: Any) -> frozenset[str]:  # Any: a COM element
+        """[V2.122] SL-02: the acting patterns the element exposes now (`GetCurrentPattern`
+        non-null, as `UiaBindings.pattern` reads availability); a COM failure raises its
+        taxonomy code (`patterns_unread`), never an empty set."""
+        try:
+            return frozenset(
+                token
+                for token, pattern_id in ACTING_PATTERN_IDS
+                if handle.GetCurrentPattern(pattern_id)
+            )
+        except Exception as exc:  # a COMError has no stubs: mapped by its code, or re-raised
+            code, _extra = code_for(exc)
+            if code is None:
+                raise
+            raise SteerError(code, "patterns_unread") from exc
 
 
 class LiveWorld:
