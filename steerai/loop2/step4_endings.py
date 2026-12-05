@@ -19,12 +19,14 @@ STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
     "commit_target_unnamed": "recognised",
     "no_strict_shape": "recognised",
     "before_not_ready": "safe_only",
+    "commit_undeclared": "safe_only",
     "ask_not_wired": "not_safe",
 }
 """The endings only the step 4 path produces: an R2 or R3 target with no name, a limit standing
 on its subgoal that keeps its own token ([V2.93] Q2, [V2.103] Q13), a recognised stop; a
 second first Decision declaring more than one send ([V2.116] GR-08, [V2.118] (6)), recognised;
-three `before_not_ready` refusals in a row (GR-09, [V2.118] (8)), safe only;
+three `before_not_ready` refusals in a row (GR-09, [V2.118] (8)), safe only; a stop after a
+step-kind `commit_undeclared` ([V2.118] (9), (10), GR-16), safe only, never recognised;
 and the
 interim end of an action that passed every refusal before the ask while the ask is not wired
 (packet 4c.4 PR c1; 4c.4c2 replaces it), not safe: it is no stop the task chose."""

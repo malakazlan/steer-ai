@@ -20,6 +20,7 @@ import pytest
 from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc
 from steerai.loop2.loop import Step4Outcome, TaskOutcome
 from steerai.loop2.runner import _Run
+from steerai.loop2.step4_endings import step4_ending
 from steerai.world.effects import Observed, ValueFact
 from steerai.world.landmarks import Landmark
 from tests.loop2.test_step3_commit_r1 import (
@@ -732,3 +733,28 @@ def test_a_name_with_a_visible_character_is_named(name: str) -> None:
     from steerai.loop2.record import unnamed  # noqa: PLC0415
 
     assert not unnamed(name)
+
+
+# ---- [V2.118] (9), (10): the endings after commit_undeclared ---------------------------------
+
+
+def test_a_stop_after_commit_undeclared_ends_commit_undeclared_never_not_in_step() -> None:
+    """[V2.118] (10): a step-kind `commit_undeclared` keeps its own token, classed safe_only,
+    never the recognised `blocked/not_in_step`."""
+    world = _typed_then(UNDECLARED["click_icon_outside"])
+    world.decisions.append(Decision(stop="blocked"))
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert (outcome.status, outcome.reason) == ("blocked", "commit_undeclared")
+    assert step4_ending(outcome.status, outcome.reason) == "safe_only"
+
+
+def test_a_run_of_commit_undeclared_refusals_ends_no_progress_safe_only() -> None:
+    """[V2.118] (9), GR-15: the repeat guard ends a run of the same refusal as
+    `no_progress:commit_undeclared`, safe_only; a step-limit refusal is not a model fault in the
+    outcome's kind, but the loop bound stays."""
+    click = UNDECLARED["click_icon_outside"]
+    world = _typed_then(*[click] * 6)
+    outcome = _run4(world)
+    assert (outcome.status, outcome.reason) == ("paused", "no_progress:commit_undeclared")
+    assert step4_ending(outcome.status, outcome.reason) == "safe_only"

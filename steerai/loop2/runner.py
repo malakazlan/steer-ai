@@ -892,6 +892,8 @@ class _Run:
             kind, token, _seq = min(standing, key=lambda e: (KIND_ORDER.index(e[0]), -e[2]))
             if token == UNNAMED_TARGET:  # [V2.103] Q13: a step 4 limit keeps its own token
                 return _End("blocked", Reason("commit_target_unnamed"))
+            if token == "commit_undeclared":  # noqa: S105 - [V2.118] (10): never not_in_step
+                return _End("blocked", Reason("commit_undeclared"))
             return _End("blocked", Reason(token if kind == "policy" else "not_in_step"))
         if self.refusal is None:
             return _End(stop, Reason("controller_stop"))
@@ -900,6 +902,8 @@ class _Run:
             return _End("blocked", Reason(token))
         if kind == "step" and token == UNNAMED_TARGET:
             return _End("blocked", Reason("commit_target_unnamed"))
+        if kind == "step" and token == "commit_undeclared":  # noqa: S105 - [V2.118] (10)
+            return _End("blocked", Reason("commit_undeclared"))
         if kind == "step":
             return _End("blocked", Reason("not_in_step"))
         return _End(stop, Reason(token, after_refusal=True))
