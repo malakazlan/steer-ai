@@ -230,13 +230,24 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "content_present. input_echo: content_present never proves a param any word of "
         "which you put into the page in this task (text you typed or its start, the name of an "
         "element you acted on, a value you submitted), nor any param once you typed text not "
-        "copied from the request.",
+        "copied from the request. claims_ended: the same result three times on an unchanged "
+        "page; that subgoal takes no more claims. not_settled: the page was still loading; "
+        "claim again once it settles. A commit subgoal's content_present is checked "
+        "against what you sent: no_record, param_not_sent (no dispatched commit for it, or not "
+        "the text you typed); inside_composer, composer_not_cleared, composer_unreadable (the "
+        "field you typed in); window_changed, windows_changed, windows_unread, dialog_outside, "
+        "clock_stepped_back, evaluate_failed, anchor_vanished, scope_churn, scope_shifted, "
+        "ambiguous_landmark, unstable, anchor_transient (the reads cannot be compared); not_new, "
+        "no_match, not_replaced, duplicate_effect, count_unchanged, pending_status, "
+        "failed_status (your text did not appear as itself); extra_effect (something else "
+        "appeared or changed).",
     ),
     (
         "In this step it can be proven only when the address or title shows it; otherwise stop "
         "with blocked.",
         "It can be proven when the address or title shows it, or when listed elements that "
-        "appeared hold its params' words (content_present); otherwise stop with blocked.",
+        "appeared are named exactly as its params (content_present); otherwise stop with "
+        "blocked.",
     ),
     (
         "- Claim a subgoal only with a kind code can check: state, value, navigated. If a subgoal "
@@ -244,7 +255,8 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "- Claim a subgoal only with a kind code can check: state, value, navigated, "
         "content_present. If a subgoal can only be shown by another kind, stop with blocked.\n"
         "- content_present: name one param of the subgoal and cite 1 to 4 ids of listed elements "
-        "that appeared or changed, each holding every word of one param in its own name; each "
+        "that appeared or changed, each named exactly as one param (case and spacing aside; a "
+        "name that only holds its words, such as 'No results for' it, never counts); each "
         "param needs an element of its own. Never cite a field you typed into, a suggestion "
         "list, a list option, a menu or a tooltip. A search closes by the page or the address "
         "showing it, never by the words you typed appearing on the page.",
@@ -258,7 +270,9 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
 claim, its cite rule and its results ([V2.88] L10, [V2.90] (2)); [V2.91]'s one search line and
 the input_echo legend as [V2.100] widens it (every input word: typed text, acted names,
 submitted values), which also covers [V2.94] (2)'s generated text; [V2.100] (3)'s option
-line."""
+line. 4c.4b (packet F2, [V2.103] Q8 and Q14: still controller-s4-1, nothing ran on it): the
+loop guard's `claims_ended` and the strict tier's results, once the runner imports `claims`.
+[V2.105] CR-06 (still controller-s4-1): names equal to the param, and `not_settled`."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
 
 

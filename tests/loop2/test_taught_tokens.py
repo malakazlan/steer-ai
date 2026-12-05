@@ -5,7 +5,8 @@ constraint of the schema the prompt shows; a token with no entry fails. The repa
 not count: it is shown only after a rejection.
 
 Excluded, with a reason each (`EXCLUDED`): a step fact the model cannot avoid by a rule, and
-step 4 tokens no step 3 code produces (`loop2.consent` is not wired into the runner)."""
+step 4 tokens the runner cannot produce yet (it calls neither `consent.gate_pass` nor
+`consent.commit_refusal`)."""
 
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ from steerai.loop2.decision import (
     PARAM_NAME,
     SUBGOAL_ID,
 )
-from steerai.loop2.history import REFUSAL_TOKENS, RunnerClaim, _words
+from steerai.loop2.history import REFUSAL_TOKENS, RunnerClaim, Step4Claim, _words
 from steerai.loop2.runner import REFUSAL_KIND
 from steerai.loop2.verify import ClaimCheck
 
@@ -160,15 +161,16 @@ TAUGHT: Final[Mapping[str, Taught]] = {
 }
 
 EXCLUDED: Final[Mapping[str, str]] = {
-    "done_already": "step 4: only `loop2.consent` gives it, and the runner does not use it",
-    "commit_conflict": "step 4: only `loop2.consent` gives it, and the runner does not use it",
-    "send_not_typed": "step 4: only `loop2.consent` gives it, and the runner does not use it",
+    "done_already": "step 4: only `consent.gate_pass` gives it; the runner never calls it",
+    "commit_conflict": "step 4: only `consent.commit_refusal` gives it; the runner never calls it",
+    "send_not_typed": "step 4: only `consent.commit_refusal` gives it; the runner never calls it",
 }
-"""All three are step 4 tokens, taught when the runner wires `consent` (the tripwire below fails
-then). `done_already` is a `model` fault by [V2.74] (repeating a delivered commit is the model's
-choice), and `send_not_typed` by [V2.90] (1) (the content's record is missing or holds other
-text), so each needs its own legend line then. `no_strict_shape` is a step limit ([V2.90] (1)),
-never a model fault, so it is not listed."""
+"""All three are step 4 tokens, taught when the runner calls the gate (4c.4c; the tripwire below
+fails then). `consent.effective_commit` (4c.4b) gives none of them: two commits there are an
+internal fault, raised, never a refusal. `done_already` is a `model` fault by [V2.74]
+(repeating a delivered commit is the model's choice), and `send_not_typed` by [V2.90] (1) (the
+content's record is missing or holds other text), so each needs its own legend line then.
+`no_strict_shape` is a step limit ([V2.90] (1)), never a model fault, so it is not listed."""
 
 
 def _model_faults() -> set[str]:
@@ -196,13 +198,23 @@ def test_each_entry_is_really_in_the_prompt_or_the_schema(token: str) -> None:
         assert taught(), token
 
 
-def test_the_step_4_exclusions_hold_only_while_the_runner_does_not_use_consent() -> None:
-    """Tripwire: once the runner imports `loop2.consent`, its tokens must be taught."""
+GATE_CALLS: Final = frozenset({"gate_pass", "commit_refusal"})
+"""The consent functions that give the excluded tokens."""
+
+
+def test_the_step_4_exclusions_hold_only_while_the_runner_calls_no_gate_function() -> None:
+    """Tripwire, rewritten in 4c.4b (the runner now imports `consent.effective_commit`): once the
+    runner names `gate_pass` or `commit_refusal`, their tokens must be taught."""
+    import ast  # noqa: PLC0415
     import inspect  # noqa: PLC0415
 
     from steerai.loop2 import runner  # noqa: PLC0415
 
-    assert "consent" not in inspect.getsource(runner)
+    tree = ast.parse(inspect.getsource(runner))
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    names |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    names |= {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
+    assert not names & GATE_CALLS
 
 
 PARTLY_TAUGHT: Final[Mapping[str, str]] = {
@@ -303,26 +315,35 @@ def test_every_claim_result_the_model_can_get_is_explained_in_the_prompt() -> No
     assert unexplained == [], f"no meaning line in the prompt: {unexplained}"
 
 
-def test_the_step_4_claim_tokens_are_left_out_only_while_step_3_cannot_emit_them() -> None:
-    """Tripwire: fails once the runner uses `loop2.claims` or the strict tier's stub marks come
-    off (built in 4c.3, kept until 4c.4); the strict tokens must then be explained in the step 4
-    legend."""
-    import inspect  # noqa: PLC0415
+def _s4_legend() -> str:
+    return next(r for r in SYSTEM_RULES_S4.split("\n") if r.startswith("- claim:<subgoal>:"))
 
-    from steerai.loop2 import runner  # noqa: PLC0415
+
+def test_every_step_4_only_claim_result_is_explained_in_the_step_4_prompt() -> None:
+    """Rewritten in 4c.4b (packet F2): the runner imports `loop2.claims`, so every strict-tier
+    result and the runner's step 4 results ([V2.103] Q14) have a meaning in controller-s4-1's
+    claim legend, while the strict tier's stub marks stay on until 4c.4d."""
     from steerai.loop2._stub import PENDING  # noqa: PLC0415
 
-    source = inspect.getsource(runner)
-    assert "loop2.claims" not in source
-    assert "loop2 import claims" not in source
+    legend = _s4_legend()
+    wanted = STRICT_ONLY | _words(Step4Claim)
+    unexplained = sorted(t for t in wanted if not re.search(rf"\b{t}\b", legend))
+    assert unexplained == [], f"no meaning line in the step 4 prompt: {unexplained}"
+    assert STRICT_TIER <= STRICT_ONLY
     assert {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} <= PENDING
-    assert STRICT_ONLY, "no strict-only token left: delete STRICT_ONLY and this test"
+
+
+def test_no_step_4_only_claim_result_is_explained_in_the_step_3_prompt() -> None:
+    """Step 3's claim legend stays as pinned: it explains none of step 4's own results."""
+    legend = next(r for r in SYSTEM_RULES.split("\n") if r.startswith("- claim:<subgoal>:"))
+    step_4_only = STRICT_ONLY | _words(Step4Claim)
+    assert sorted(t for t in step_4_only if re.search(rf"\b{t}\b", legend)) == []
 
 
 def test_every_standard_tier_claim_result_is_explained_in_the_step_4_prompt() -> None:
     """Step 4b: every result `content_present` at the standard tier can give (and
     `standard_only` from `closes`) has a meaning in controller-s4-1's claim legend."""
-    legend = next(r for r in SYSTEM_RULES_S4.split("\n") if r.startswith("- claim:<subgoal>:"))
+    legend = _s4_legend()
     unexplained = sorted(t for t in STANDARD_TIER if not re.search(rf"\b{t}\b", legend))
     assert unexplained == [], f"no meaning line in the step 4 prompt: {unexplained}"
     assert {"input_echo", "too_short", "standard_only"} <= STANDARD_TIER

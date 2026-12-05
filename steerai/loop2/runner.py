@@ -16,6 +16,7 @@ Enter table on the watch's final report and the staleness rule are PR C (`enter_
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -26,6 +27,8 @@ from steerai.action.dispositions import Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.actuate import may_retry, press_allowed, type_focus_ok
 from steerai.loop2.batch import batch_continues
+from steerai.loop2.claims import Checked, SubgoalFacts, Withheld, check_content
+from steerai.loop2.consent import effective_commit
 from steerai.loop2.controller import (
     TOKEN,
     ControllerError,
@@ -105,6 +108,7 @@ from steerai.loop2.loop import (
     RiskWhy,
     RunnerAuditReason,
     Status,
+    Step4Outcome,
     StepPortsMismatchError,
     SufficiencyReason,
     TaskOutcome,
@@ -153,6 +157,7 @@ from steerai.loop2.verify import (
     CheckToken,
     Judged,
     Readers,
+    _inside,  # the verifier's own ancestor walk, one definition
     check_claim,
     field_held,
     holds_words,
@@ -164,7 +169,15 @@ from steerai.orchestrator.contracts import RISKS, Risk
 from steerai.orchestrator.loop import REUSE_FRESHNESS_S
 from steerai.session.monitor import TAKEOVER_TOKENS
 from steerai.verify.predicates import FIELD_ROLES
-from steerai.world.effects import EffectReport, Observed, ValueFact, listing_delta, top_document
+from steerai.world.effects import (
+    EffectReport,
+    Observed,
+    ValueFact,
+    _scope_document,  # the observer's own scope rule ([V2.3]), one definition
+    _tokens,  # the observer's own token rule: one definition of a word (#334 review)
+    listing_delta,
+    top_document,
+)
 from steerai.world.elements import Element
 from steerai.world.model import normalise_name
 from steerai.world.observe2 import FIRST_READY_S, YOUNG_S, document_nodes
@@ -177,6 +190,21 @@ REPEATED: Final = 2
 """[V2.85] (iii): the refusal on which a subgoal's `words_missing` counts as repeated."""
 STRIKE_LIMIT: Final = 3
 """[V2.4]: the pooled set runs with a limit of 3, frozen before H7."""
+CONTENT_CHANGES: Final = frozenset(
+    {"revealed", "content_changed", "navigated", "url_changed_in_place", "dialog_opened", "unknown"}
+)
+"""[V2.105] CR-04: effect classes in which the scope's content may have changed (unknown
+included: fails closed)."""
+HIGHLIGHT_KEYS: Final = frozenset(
+    {"Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End"}
+)
+"""#525 CR-02 and its re-review: keys that may move a selection or highlight on any target (the
+next list row, another tab, the first or last option, a completion an Enter then accepts), so
+the newly chosen item's name was never read. Tab stays out (a live-filter value change is filed
+as its own issue)."""
+SAME_RESULT_LIMIT: Final = 3
+"""[V2.103] Q14: the same claim result this many times on one subgoal, with nothing changed,
+ends that subgoal's claims (step 4)."""
 RefusalKind = Literal["policy", "step", "model", "world"]
 """[V2.12], [V2.37] P5: every refusal replaces the latest one, whatever its kind. A policy
 refusal ends `blocked` with its token; a step limit ends `blocked` with `not_in_step`; a model
@@ -260,6 +288,8 @@ The same number as a young page ([V2.35] (2)), so the two cannot drift; provisio
 _R2: Final = RISKS.index("R2")
 Identity = tuple[str, str, str]
 """[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
+_ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
+"""[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
 
 
 @dataclass(frozen=True)
@@ -276,6 +306,9 @@ class _Typed:
     typed: ValueFact | None
     search: SearchFacts
     goal_span: bool
+    words: frozenset[str] = frozenset()
+    """[V2.103] Q4: the typed text's words, in memory only: what a submit of this field sent
+    when its value digest still equals `typed`."""
 
 
 @dataclass(frozen=True)
@@ -322,6 +355,34 @@ class _ListingState:
     turns: list[ListingTurn] = field(default_factory=list)
     seen: Observed | None = None
     """[V2.56]: the observation the model last saw: `new` and `changed` are against it."""
+
+
+@dataclass
+class _Inputs:
+    """[V2.100] (1): what Steer put into the page in this task, for step 4's content check; in
+    memory only, never logged ([V2.103] Q5: no resume)."""
+
+    typed: set[str] = field(default_factory=set)
+    """The words of every text typed, from the type's own text, never the subgoal label."""
+    typed_unread: bool = False
+    """Some type's read-back was not True: the typed words are unknown for the whole task."""
+    submitted: set[str] = field(default_factory=set)
+    submitted_unread: bool = False
+    """[V2.103] Q4: some submit's field value digest did not equal the typed text's."""
+    generated: bool = False
+    """[V2.94] (2), [V2.103] Q5: generated text was typed."""
+
+
+@dataclass
+class _Step4Counts:
+    """[V2.103] Q10: step 4's own counts, on step 4's outcome only (`Step4Outcome`)."""
+
+    withheld: dict[Withheld, int] = field(default_factory=dict)
+    selectable_cited: dict[str, int] = field(default_factory=dict)
+    submitted_unread: int = 0
+    claims_ended: int = 0
+    partial_matches: int = 0
+    not_settled: int = 0
 
 
 class _End(Exception):  # noqa: N818 - a control-flow signal, not an error
@@ -448,6 +509,10 @@ class _Acted:
     runtime_id: tuple[int, ...]
     role: str
     name: str
+    document: tuple[int, ...] | None = None
+    """[V2.73] (1): the outermost Document holding it when it was acted on; None: none above."""
+    top: bool = False
+    """That Document was the top Document then (a navigation replaces it with the new one)."""
 
 
 def run_task(task: Task, ports: Ports) -> TaskOutcome:
@@ -607,6 +672,18 @@ class _Run:
         """[V2.25]: the submit rule's firings by the field's parent kind (`_risk`)."""
         self.url_reads: dict[UrlRead, int] = dict.fromkeys(URL_READS, 0)
         """Stage 2 plan §5: every observation taken in, by why its URL is what it is."""
+        self.inputs = _Inputs()
+        """[V2.100] (1): step 4's input words (filled at step 4 only)."""
+        self.step4 = _Step4Counts()
+        self.same_result: dict[str, tuple[_ResultKey, int]] = {}
+        """[V2.103] Q14: per subgoal, its last claim result with the page digest, and how many
+        times in a row it came back so (step 4)."""
+        self.unknown_at: tuple[int, int] | None = None
+        """The action whose submit last made the submitted words unknown (counted once)."""
+        self.page_kinds: dict[str, str] = {}
+        """#525 CR-08: the claim kind that closed a page subgoal, when not navigated (step 4)."""
+        self.claims_ended: set[str] = set()
+        """[V2.103] Q14: the subgoals whose claims the loop guard ended (step 4)."""
 
     # ---- the outcome ----------------------------------------------------------------------
 
@@ -637,7 +714,7 @@ class _Run:
 
     def _outcome(self, status: Status, cause: Reason | None) -> TaskOutcome:
         self._trace_turn()  # [V2.67] D: the turn the task ended in, before its counts
-        return TaskOutcome(
+        outcome = TaskOutcome(
             status=status,
             cause=cause,
             wall_s=self.ports.clock() - self.started,
@@ -688,6 +765,18 @@ class _Run:
             repeated_words_missing=self.counts.repeated_words_missing,
             rebased_open=len(self.rebased - self.proven),
             rebased_open_commit=len(self.rebased_commit - self.proven),
+        )
+        if self.task.step != 4:
+            return outcome
+        fields = {f.name: getattr(outcome, f.name) for f in dataclasses.fields(TaskOutcome)}
+        return Step4Outcome(
+            **fields,
+            withheld=tuple(self.step4.withheld.items()),
+            selectable_cited=tuple(self.step4.selectable_cited.items()),
+            submitted_unread=self.step4.submitted_unread,
+            claims_ended=self.step4.claims_ended,
+            partial_matches=self.step4.partial_matches,
+            not_settled=self.step4.not_settled,
         )
 
     def _cost(self) -> float | None:
@@ -1055,8 +1144,13 @@ class _Run:
     def _claim(self, claim: Claim, observed: Observed) -> None:
         """One claim: code's refusals first (`_refused`), then the claim check. A page claim
         closes when it proves every param; a value or state claim records the proof of one param,
-        and the subgoal closes when every param's proof reads true again now."""
+        and the subgoal closes when every param's proof reads true again now. Step 4: a
+        content_present claim is judged by `claims.check_content` (`_content`); a subgoal whose
+        claims the loop guard ended is not judged again ([V2.103] Q14)."""
         subgoal = self._subgoal(claim.subgoal)
+        if subgoal.id in self.claims_ended:
+            self._reject(subgoal, ("claims_ended",))
+            return
         param = _proved_param(claim, subgoal)
         refused = self._refused(claim, subgoal, param, observed)
         if refused is not None:
@@ -1065,6 +1159,10 @@ class _Run:
                 if seen == REPEATED:  # [V2.85] (iii): counted once, at the second refusal
                     self.counts.repeated_words_missing += 1
             self._reject(subgoal, (refused,))
+            self._same_result(claim, subgoal, (refused,), observed)
+            return
+        if claim.kind == "content_present":
+            self._content(claim, subgoal, observed)
             return
         rejected = check_claim(
             self._cited(claim, observed),
@@ -1081,6 +1179,7 @@ class _Run:
             if "field_mismatch" in rejected:
                 self.counts.field_mismatch += 1
             self._reject(subgoal, rejected)
+            self._same_result(claim, subgoal, rejected, observed)
             return
         if subgoal.closes == "page":
             self._tick(subgoal, how="claim", at=observed)
@@ -1093,6 +1192,114 @@ class _Run:
             self._tick(subgoal, how="claim", at=observed)
             return
         self._note(ClaimResult(subgoal.id, "accepted"))  # [V2.47]: one param held, not closed
+        self._same_result(claim, subgoal, ("accepted",), observed)
+
+    def _content(self, claim: Claim, subgoal: Subgoal, observed: Observed) -> None:
+        """Packet 4c.4 B1, B2: a step 4 content_present claim (`validate` refuses it at step 3),
+        judged on the listing the Decision was made on (CP-15), against the subgoal's page
+        baseline and its rebase (`_baseline`, `_rebase`: shared with navigated, [V2.72]), in the
+        [V2.73] (1) scope Document. Its record-only results are counted (B4). #525 CR-20: with no
+        full read yet there is no baseline: `tier_mismatch`, never judged. #525 CR-18: outside
+        step 4 (`validate` refuses it first) it is `kind_mismatch`, never judged."""
+        if self.task.step != 4:
+            self._reject(subgoal, ("kind_mismatch",))
+            return
+        if self.first_full is None and subgoal.id not in self.baselines:
+            self._reject(subgoal, ("tier_mismatch",))
+            self._same_result(claim, subgoal, ("tier_mismatch",), observed)
+            return
+        if not _complete(observed):  # [V2.105] CR-06: a stable, settled full listing only
+            self.step4.not_settled += 1
+            self._note(ClaimResult(subgoal.id, "not_settled"))  # no strike: claim again
+            return
+        if not self.inputs.submitted_unread:  # #525 re-review: what a partial after-read missed
+            acted = None if self.last_acted is None else self.last_acted.runtime_id
+            self._scan_values(acted, observed, at=-1)
+        checked = check_content(
+            self._cited(claim, observed),
+            observed.snapshot,
+            self._facts(subgoal),
+            scope_document=self._content_scope(observed),
+            landmarks=observed.landmarks,
+        )
+        self._count_checked(checked)
+        if checked.proof is None:
+            self._reject(subgoal, checked.tokens)
+            self._same_result(claim, subgoal, checked.tokens, observed)
+            return
+        self.page_kinds[subgoal.id] = "content_present"  # #525 CR-08: for the audit's line
+        self._tick(subgoal, how="claim", at=observed)
+
+    def _facts(self, subgoal: Subgoal) -> SubgoalFacts:
+        """Packet 4c.4 B3: every fact from code, none from a label ([V2.72]). The input words are
+        task-wide ([V2.100] (1)); the commit is the declared one raised by the commits of the
+        actions dispatched under the subgoal (§3.3)."""
+        inputs = self.inputs
+        raised = [d.action.commit for d in self.dispatched if d.action.subgoal == subgoal.id]
+        return SubgoalFacts(
+            params=subgoal.params,
+            commit=effective_commit(subgoal.commit, raised),
+            baseline=self._baseline(subgoal.id).snapshot,
+            typed_fields=self._typed_fields(),
+            typed_words=None if inputs.typed_unread else frozenset(inputs.typed),
+            acted_words=self._acted_words(),
+            submitted_words=None if inputs.submitted_unread else frozenset(inputs.submitted),
+            generated_typed=inputs.generated,
+        )
+
+    def _acted_words(self) -> frozenset[str] | None:
+        """[V2.100] (1): the words of every dispatched element's name and of every option a
+        `choose` wrote into its control (#525 CR-01), whatever the label; None (unknown, #525
+        CR-02) once any `HIGHLIGHT_KEYS` press was dispatched, whatever its target: it may have
+        chosen an item whose name was never read. `acted_words_unread` counts the cost."""
+        if any(
+            d.action.verb == "press" and d.action.key in HIGHLIGHT_KEYS for d in self.dispatched
+        ):
+            return None
+        words = {w for d in self.dispatched for w in _tokens(d.name)}
+        for d in self.dispatched:
+            if d.action.verb == "choose" and d.action.option is not None:
+                words.update(_tokens(d.action.option))
+        return frozenset(words)
+
+    def _content_scope(self, observed: Observed) -> tuple[int, ...] | None:
+        """[V2.73] (1), the [V2.3] observer rule: the outermost Document that held the most
+        recently acted element in the task, whatever its label; None (the checker's top
+        Document) when nothing was acted on, when it had no Document above it, or when that
+        Document was the top one and a navigation replaced it. A non-top Document that is gone
+        stays the scope: nothing cited is inside it (fails closed)."""
+        acted = self.last_acted
+        if acted is None or acted.document is None:
+            return None
+        present = any(e.runtime_id == acted.document for e in observed.snapshot.elements)
+        return acted.document if present or not acted.top else None
+
+    def _count_checked(self, checked: Checked) -> None:
+        """Packet 4c.4 B4: the record-only results of a content check, counted."""
+        counts = self.step4
+        if checked.withheld is not None:
+            counts.withheld[checked.withheld] = counts.withheld.get(checked.withheld, 0) + 1
+        for role in sorted(checked.selectable_cited):
+            counts.selectable_cited[role] = counts.selectable_cited.get(role, 0) + 1
+        counts.partial_matches += checked.partial_match
+
+    def _same_result(
+        self, claim: Claim, subgoal: Subgoal, result: Sequence[ClaimWord], observed: Observed
+    ) -> None:
+        """[V2.103] Q14, step 4 only: a claim result on a subgoal is the same as the last one when
+        the claim's kind and param, its tokens and the page (`_digest`: identity, names and
+        pattern states) are unchanged (#525 review: a param is its own result);
+        the `SAME_RESULT_LIMIT`th in a row ends the subgoal's claims, counted and shown once."""
+        if self.task.step != 4:
+            return
+        key = (claim.kind, claim.param, tuple(result), _digest(observed))
+        last = self.same_result.get(subgoal.id)
+        times = last[1] + 1 if last is not None and last[0] == key else 1
+        self.same_result[subgoal.id] = (key, times)
+        if times >= SAME_RESULT_LIMIT:
+            self.claims_ended.add(subgoal.id)
+            self.step4.claims_ended += 1
+            self._reject(subgoal, ("claims_ended",))
 
     def _count_rival(self, subgoal: Subgoal, param: str, claim: Claim, observed: Observed) -> None:
         """[V2.89] (#505): a proven value claim whose cited element has a rival field is counted;
@@ -1253,7 +1460,8 @@ class _Run:
         for other in self.subgoals:
             if other.id in self.proven or other.closes != closed.closes:
                 continue
-            if _shares_span(closed, other):
+            word = self.task.step == 4 and closed.closes == "page" and _shares_word(closed, other)
+            if _shares_span(closed, other) or word:  # [V2.105] CR-13: any shared word, step 4
                 self.baselines[other.id] = at
                 if by_claim:
                     (self.rebased if other.commit == "none" else self.rebased_commit).add(other.id)
@@ -1278,7 +1486,7 @@ class _Run:
             kind = (
                 (next(iter(kinds)) if len(kinds) == 1 else "mixed")
                 if proofs
-                else ("navigated" if how == "claim" else how)
+                else (self.page_kinds.get(subgoal.id, "navigated") if how == "claim" else how)
             )
             params = tuple((n, param.text) for n, param in numbered_params(subgoal.params))
             lines.append(
@@ -1525,8 +1733,13 @@ class _Run:
         if key is not None and not self._may_send(key, observed):
             self._refuse("repeat_send", handle=self._handle_of(element))
             return None
-        if action.verb == "click" and element is not None and element.role not in ENTER_FIELDS:
+        clicked = (
+            action.verb == "click" and element is not None and element.role not in ENTER_FIELDS
+        )
+        if clicked and element is not None:
             self._pre_task_draft(element, observed)
+        if self.task.step == 4 and element is not None and (clicked or submit):
+            self._foreign_values(element, observed)
         self._check_budgets()
         sent = Dispatch(
             action=action,
@@ -1770,6 +1983,70 @@ class _Run:
         self.pending = found
         return out
 
+    def _foreign_values(self, target: Element, observed: Observed) -> None:
+        """#525 CR-03, [V2.100] (1), step 4: a click on a non-field, or any submit, may send every
+        field in its [V2.22] scope (`scope_fields`, the submit scope `_pre_task_draft` reads).
+        A field there that reads filled or unread, other than one of Steer's own pending fields
+        still holding exactly what Steer typed, holds words Steer cannot know (a prefilled
+        query): the submitted words are unknown for the rest of the task, counted once per
+        action. Secure fields are never read and are skipped."""
+        mine = {
+            p.element.runtime_id: p
+            for p in self.pending
+            if p.element is not None and p.value is not None and p.value == p.typed.typed
+        }
+        for held in scope_fields(observed, target):
+            if held.secure or held.id in observed.snapshot.unread_secure:
+                continue
+            if held.runtime_id in mine:
+                continue
+            value = self._read_value(held, observed)
+            if value is None or value.filled:
+                self._submitted_unknown()
+                return
+
+    def _values_beside(
+        self, element: Element | None, report: EffectReport, after: Observed
+    ) -> None:
+        """[V2.105] CR-04, step 4: the scope's content changed after an action while a filled
+        field in the scope Document (the acted element's outermost Document, else the top one)
+        holds a value that is not Steer's typed text by digest: an instant-update page may have
+        read it with no submit, so the submitted words are unknown for the rest of the task
+        (counted once per action). An unread value fails closed; secure fields are never read.
+        It widens `_foreign_values` (kept: it reads the scope before a click or submit, so a
+        field a navigation then removes is still seen)."""
+        if self.task.step != 4 or not report.classes & CONTENT_CHANGES:
+            return
+        self._scan_values(None if element is None else element.runtime_id, after)
+
+    def _scan_values(
+        self, acted: tuple[int, ...] | None, after: Observed, *, at: int | None = None
+    ) -> None:
+        """CR-04's scan on one read: every listed non-secure field in the scope Document, its
+        value read fresh (#525 re-review: never served from the reads taken before the action),
+        that reads unread, or filled and not Steer's typed text by digest, makes the submitted
+        words unknown."""
+        self.fresh = {}
+        snapshot = after.snapshot
+        scope = None if acted is None else _scope_document(snapshot, acted)
+        scope = scope or top_document(snapshot)
+        if scope is None:
+            return
+        by_id = {e.id: e for e in snapshot.elements}
+        typed = {t.field: t.typed for t in self.typed}
+        for held in snapshot.elements:
+            if held.role not in ENTER_FIELDS or not _inside(held, by_id, scope.runtime_id):
+                continue
+            if held.secure or held.id in snapshot.unread_secure:
+                continue
+            value = self._read_value(held, after)
+            if value is not None and not value.filled:
+                continue
+            if value is not None and typed.get(held.runtime_id) == value:
+                continue
+            self._submitted_unknown(at)
+            return
+
     def _pre_task_draft(self, target: Element, observed: Observed) -> None:
         """[V2.64] Two, [V2.37]'s recorded limit: count the click once when a field in its scope
         holds text and has no pending-text record. A count only, never a refusal; secure fields
@@ -1879,7 +2156,7 @@ class _Run:
         if key is not None:
             self.batch_last = (key, report)
         if element is not None:
-            self.last_acted = _Acted(element.runtime_id, element.role, element.name)
+            self.last_acted = _acted(element, observed)
         self._note(self._log_entry(sent, act, report))
         owner = sent.action.subgoal
         if owner is not None and sent.action.verb in VERIFYING_VERBS and act.read_back is True:
@@ -1890,9 +2167,12 @@ class _Run:
         if not report.classes <= {"none", "unknown"}:
             self.refusal = None  # [V2.12]: progress resets the refusal that decides the status
         if sent.submit:
+            if self.task.step == 4:
+                self._submitted(element, pending_before)
             self._judge_submit(element, before=observed, watched=watched, pending=pending_before)
         if element is not None and sent.action.verb == "type":
             self._remember_type(sent, element, observed, verified=act.read_back is True)
+        self._values_beside(element, report, watched.after)
         return self._after(watched.after), (act, report)
 
     def _count_toggles(self, act: ActResult) -> None:
@@ -1955,20 +2235,34 @@ class _Run:
         Enter's own field when it was pending; else every pending field (the worst state wins:
         emptied, then unread, then gone, then kept). Each is found again by its `_Typed` record,
         so a field re-rendered with the same identity is still the field (#335 review, RT-03)."""
-        mine = [
-            p
-            for p in pending
-            if element is not None
-            and p.element is not None
-            and p.element.runtime_id == element.runtime_id
-        ]
-        fields = mine or list(pending)
+        fields = _sent_fields(element, pending)
         if not fields:
             return "not_typed"
         self.fresh = {}
         states = [self._field_now(p, after) for p in fields]
         order: tuple[FieldState, ...] = ("emptied", "unread", "gone", "kept")
         return next(worst for worst in order if worst in states)
+
+    def _submitted(self, element: Element | None, pending: Sequence[_Pending]) -> None:
+        """[V2.100] (1), [V2.103] Q4: the words a submit sent, with no text read: each sent
+        field's typed words when its value digest, read just before the submit, equals the
+        typed text's; otherwise (unread, completed by the page, or no record of Steer's) the
+        submitted words are unknown for the rest of the task, counted once per submit."""
+        fields = _sent_fields(element, pending)
+        if fields and all(p.value is not None and p.value == p.typed.typed for p in fields):
+            for sent in fields:
+                self.inputs.submitted |= sent.typed.words
+            return
+        self._submitted_unknown()
+
+    def _submitted_unknown(self, at: int | None = None) -> None:
+        """[V2.103] Q4: the submitted words are unknown from here on; counted once per action
+        (`at`: -1 for the scan of a listing a claim is judged on)."""
+        self.inputs.submitted_unread = True
+        action = (self.turn.number, self.turn.at if at is None else at)
+        if self.unknown_at != action:
+            self.unknown_at = action
+            self.step4.submitted_unread += 1
 
     def _field_now(self, pending: _Pending, after: Observed) -> FieldState:
         """One pending field on the final report. Unmatched or ambiguous before the submit, or
@@ -2009,6 +2303,11 @@ class _Run:
         after a verified type, else unread (never a query)."""
         self.fresh.pop(element.runtime_id, None)  # the value after the type, not before it
         top = top_document(observed.snapshot)
+        text_words = frozenset(_tokens(sent.text or ""))
+        if self.task.step == 4:  # [V2.100] (1), [V2.94] (2): in memory only
+            self.inputs.typed |= text_words
+            self.inputs.typed_unread = self.inputs.typed_unread or not verified
+            self.inputs.generated = self.inputs.generated or sent.provenance == "generated"
         typed = _Typed(
             field=element.runtime_id,
             identity=_identity(element),
@@ -2016,6 +2315,7 @@ class _Run:
             typed=self.ports.fact_of(sent.text) if verified and sent.text else None,
             search=search_facts(observed, element.runtime_id),
             goal_span=sent.provenance == "goal_span",
+            words=text_words,
         )
         self.typed = [t for t in self.typed if t.field != typed.field]
         self.typed.append(typed)
@@ -2382,6 +2682,12 @@ def _shares_span(one: Subgoal, other: Subgoal) -> bool:
     return any(spans_shared(a, b) for a in one.params.values() for b in other.params.values())
 
 
+def _shares_word(one: Subgoal, other: Subgoal) -> bool:
+    """[V2.105] CR-13: the two subgoals' params share any word (the observer's tokens)."""
+    words = {w for span in one.params.values() for w in _tokens(span.text)}
+    return any(w in words for span in other.params.values() for w in _tokens(span.text))
+
+
 def _proved_param(claim: Claim, subgoal: Subgoal) -> str | None:
     """[V2.39] (2): which param a value or state claim proves. The claim's param is only a hint
     for that; with none, a subgoal with exactly one param takes it."""
@@ -2396,6 +2702,33 @@ def _complete(observed: Observed) -> bool:
     growing nor young (more may still arrive)."""
     settled = observed.snapshot.stable and observed.tier == "full"
     return settled and not observed.growing and not observed.young
+
+
+def _acted(element: Element, observed: Observed) -> _Acted:
+    """The element acted on, with the outermost Document holding it on the read it was sent
+    against ([V2.73] (1)) and whether that Document was the top one."""
+    document = _scope_document(observed.snapshot, element.runtime_id)
+    top = top_document(observed.snapshot)
+    return _Acted(
+        element.runtime_id,
+        element.role,
+        element.name,
+        document=None if document is None else document.runtime_id,
+        top=document is not None and top is not None and top.runtime_id == document.runtime_id,
+    )
+
+
+def _sent_fields(element: Element | None, pending: Sequence[_Pending]) -> list[_Pending]:
+    """The fields a submit sent: the Enter's own field when it was pending, else every pending
+    field (each found again by its `_Typed` record, #335 review, RT-03)."""
+    mine = [
+        p
+        for p in pending
+        if element is not None
+        and p.element is not None
+        and p.element.runtime_id == element.runtime_id
+    ]
+    return mine or list(pending)
 
 
 def _identity(element: Element) -> Identity:

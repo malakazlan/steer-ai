@@ -28,7 +28,6 @@ from steerai.loop2.verify import (  # the step 3 verifier's rules, one definitio
     OPTION_CAPS,
     OWNING_ROLES,
     _inside,
-    _present_before,
     _under_role,
 )
 from steerai.verify import t1
@@ -139,13 +138,14 @@ Withheld = Literal[
     "acted_words",
     "submitted_words",
     "typed_words_unread",
+    "acted_words_unread",
     "submitted_words_unread",
     "generated_text",
 ]
 """Which rule held back a proof the other standard rules would have given, the first that holds
 in this order: [V2.100] (1), (2) by the source of the matching input word (typed text, an acted
-element's name, a submitted field's value); typed or submitted words unread (None, fail closed,
-CP-14 and its re-review); [V2.94] (2), generated text typed in the task."""
+element's name, a submitted field's value); typed, acted or submitted words unread (None, fail
+closed, CP-14 and its re-review, #525 CR-02); [V2.94] (2), generated text typed in the task."""
 OWNED_ORDER: Final[tuple[OwnedToken, ...]] = (
     "owned_by_combobox",
     "owned_by_controller_for",
@@ -190,9 +190,11 @@ class SubgoalFacts:
     """[V2.100] (1): the words of every text Steer typed in this task, from the pending-text
     records, never the subgoal label. None when any typed text's words are unread (one field
     unknown makes the whole set unknown): fails closed, never inferred from an empty set."""
-    acted_words: frozenset[str]
+    acted_words: frozenset[str] | None
     """[V2.100] (1): the words of the name of every element Steer acted on in this task (an
-    option, a facet, a link, a button, an accepted completion), as resolved at the action."""
+    option, a facet, a link, a button, an accepted completion), as resolved at the action. None
+    when an accepted name was not read (#525 CR-02: a key that may accept a highlighted option):
+    fails closed."""
     submitted_words: frozenset[str] | None
     """[V2.100] (1): the words of each field's value at the moment Steer submitted it (a
     prefilled query), read in memory only, never persisted. None when any such value was not
@@ -248,6 +250,9 @@ class Checked:
     """Record-only ([V2.101] (3)): the roles of selection-capable elements (not ListItem, which
     never proves) cited in this proof, so the ListItem-only option rule is revisited from the
     count."""
+    partial_match: bool = False
+    """Record-only ([V2.105] CR-06): the claim failed only because a cited name holds a param's
+    words without equalling it; the honest partial matches the equality rule costs."""
 
 
 def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only facts
@@ -273,8 +278,10 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
     element in the task, whatever its subgoal label (the [V2.3] observer rule); None when
     nothing was acted on, and then the top Document of `after` (none or several: `no_scope`).
     [V2.39], [V2.40]: every param of the subgoal is held by a cited element on `after`, one
-    element per param. [V2.88] L10: a param's words count only in the element's own name, never
-    its group name, and text Steer typed (a typed field) never counts. [V2.100] (2), replacing
+    element per param; [V2.105] CR-06: held means the element's own name equals the param after
+    folding (never merely holding its words), and CR-07: the element is new by (role, folded
+    name) as a multiset against the baseline. [V2.88] L10: the own name, never its group name,
+    and text Steer typed (a typed field) never counts. [V2.100] (2), replacing
     [V2.91] points 1 and 2: at the standard tier a param any word of which matches an input
     word (equal after folding, or either a prefix of the other) is never proven
     (`input_echo`; a page can echo Steer's input: "No results for ...", a related search,
@@ -664,6 +671,8 @@ def _held_back(subgoal: SubgoalFacts) -> Withheld | None:
             return source
     if subgoal.typed_words is None:
         return "typed_words_unread"
+    if subgoal.acted_words is None:
+        return "acted_words_unread"
     if subgoal.submitted_words is None:
         return "submitted_words_unread"
     return "generated_text" if subgoal.generated_typed else None
@@ -698,6 +707,7 @@ def _standard(
     by_id = {e.id: e for e in after.elements}
     now = Observed(snapshot=after, landmarks=landmarks)
     controlled = _subtrees(after.elements, by_id, subgoal.controlled)
+    fresh = _new_looks(subgoal.baseline, after)
     tokens: list[ClaimToken] = []
     admitted: list[Element] = []
     for eid in dict.fromkeys(claim.evidence):
@@ -708,13 +718,14 @@ def _standard(
         if element.role == "Document" or not _inside(element, by_id, scope_document):
             tokens.append("outside_scope")  # a Document's name is the title, a window fact
             continue
-        found = _element_tokens(element, now, subgoal, by_id, controlled)
+        found = _element_tokens(element, now, subgoal, by_id, controlled, new=fresh)
         tokens.extend(found)
         if not found:
             admitted.append(element)
-    tokens.extend(_word_tokens(admitted, subgoal.params))
-    if tokens:
-        return Checked(None, tuple(dict.fromkeys(tokens)))
+    words, partial = _word_tokens(admitted, subgoal.params)
+    if tokens or words:
+        partial = partial and not tokens
+        return Checked(None, tuple(dict.fromkeys([*tokens, *words])), partial_match=partial)
     before = top_document(subgoal.baseline)
     replaced = top is not None and (before is None or before.runtime_id != top.runtime_id)
     signals: set[Signal] = {"new_top_document" if replaced else "in_delta"}
@@ -725,18 +736,20 @@ def _standard(
     return Checked(proof, (), selectable_cited=selectable)
 
 
-def _element_tokens(
+def _element_tokens(  # noqa: PLR0913 - the element, its read and facts; keyword-only newness
     element: Element,
     now: Observed,
     subgoal: SubgoalFacts,
     by_id: dict[int, Element],
     controlled: frozenset[RuntimeId],
+    *,
+    new: frozenset[tuple[str, str]],
 ) -> list[ClaimToken]:
-    """One in-scope cited element's rejections, in order: `not_in_delta`, `option_evidence`,
-    `inside_field`, `under_suggestions` with each field-owned rule that fired, then
-    `landmarks_unread`."""
+    """One in-scope cited element's rejections, in order: `not_in_delta` (`_new_looks`),
+    `option_evidence`, `inside_field`, `under_suggestions` with each field-owned rule that fired,
+    then `landmarks_unread`."""
     tokens: list[ClaimToken] = []
-    if _present_before(element, Observed(snapshot=subgoal.baseline)):
+    if (element.role, comparable(element.name)) not in new:
         tokens.append("not_in_delta")
     if element.role == "ListItem" and (
         not now.snapshot.caps_read or OPTION_CAPS & set(element.caps)
@@ -771,24 +784,49 @@ def _unmapped(element: Element, now: Observed, typed_fields: Sequence[RuntimeId]
     return element.runtime_id not in marks or any(f not in marks for f in fields)
 
 
-def _word_tokens(admitted: Sequence[Element], params: Mapping[str, GoalSpan]) -> list[ClaimToken]:
-    """[V2.88] L10, [V2.39], [V2.40], §3.1 rules 9 and 10: each admitted element's own name holds
-    every word of some param (`words_missing`); every param is held by an element of its own
-    (`param_unproven`, or `evidence_reused` when only sharing an element would cover them); no
-    param is empty or one token under `MIN_TOKEN_CHARS` (`too_short`)."""
-    words = {name: set(_tokens(span.text)) for name, span in params.items()}
+def _new_looks(baseline: Snapshot, after: Snapshot) -> frozenset[tuple[str, str]]:
+    """[V2.105] CR-07: newness by (role, folded name) as a multiset against the baseline: a look
+    is new when `after` holds more copies of it than the baseline did (a second copy of a name
+    that was there once is new), whatever the RuntimeIds; one that was there is never new."""
+    was = Counter((e.role, comparable(e.name)) for e in baseline.elements)
+    now = Counter((e.role, comparable(e.name)) for e in after.elements)
+    return frozenset(look for look, count in now.items() if count > was[look])
+
+
+def _word_tokens(
+    admitted: Sequence[Element], params: Mapping[str, GoalSpan]
+) -> tuple[list[ClaimToken], bool]:
+    """[V2.88] L10, [V2.39], [V2.40], §3.1 rules 9 and 10, [V2.105] CR-06: each admitted
+    element's own name equals some param after folding (the strict send's full-string match,
+    `name_matches`; holding its words is not enough: 'No deals', 'Results for red shoes')
+    (`words_missing`); every param is equalled by an element of its own (`param_unproven`, or
+    `evidence_reused` when only sharing an element would cover them); no param is empty or one
+    token under `MIN_TOKEN_CHARS` (`too_short`). Also whether the old words-held rule would have
+    passed where equality failed (`Checked.partial_match`, record-only)."""
     holds = {
-        e.id: {n for n, w in words.items() if w and w <= set(_tokens(e.name))} for e in admitted
+        e.id: {n for n, span in params.items() if name_matches(e.name, span.text, scoped=True)}
+        for e in admitted
     }
     tokens: list[ClaimToken] = []
     if any(not held for held in holds.values()):
         tokens.append("words_missing")
-    if _matched(holds) < len(words):
+    if _matched(holds) < len(params):
         covered = set().union(*holds.values())
-        tokens.append("evidence_reused" if covered >= set(words) else "param_unproven")
+        tokens.append("evidence_reused" if covered >= set(params) else "param_unproven")
     if any(_short(span.text) for span in params.values()):
         tokens.append("too_short")
-    return tokens
+    partial = bool(tokens) and not {"too_short"} & set(tokens) and _words_held(admitted, params)
+    return tokens, partial
+
+
+def _words_held(admitted: Sequence[Element], params: Mapping[str, GoalSpan]) -> bool:
+    """The rule before [V2.105]: each param held, by words in one element's own name, by an
+    element of its own."""
+    words = {name: set(_tokens(span.text)) for name, span in params.items()}
+    holds = {
+        e.id: {n for n, w in words.items() if w and w <= set(_tokens(e.name))} for e in admitted
+    }
+    return all(holds.values()) and _matched(holds) == len(words)
 
 
 def _short(text: str) -> bool:
