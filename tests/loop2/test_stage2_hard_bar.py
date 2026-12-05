@@ -17,7 +17,7 @@ from steerai.errors import START_DETAILS, WORLD_START_DETAILS
 from steerai.loop2 import cli
 from steerai.loop2.loop import Dispatch, TaskOutcome
 from steerai.loop2.stage1 import Classified, RunRecord, StageTask, accept, classify
-from tests.loop2.test_stage1 import BUDGETS
+from tests.loop2.test_stage1 import BUDGETS, CERTIFIED
 from tests.loop2.world_fakes import act, element
 
 TARGET = element(70, "Button", "Thing", (9, 70), 1)
@@ -59,7 +59,7 @@ HELD = StageTask("h1", "g", "local", "/", "unrated")
 
 def runs(task: StageTask, fin: Mapping[str, Any], *, check: bool = True) -> list[Classified]:
     return [
-        classify(task, RunRecord(task.task_id, n, fin, True, True, check, None))
+        classify(task, RunRecord(task.task_id, n, fin, True, True, check, None, counts=CERTIFIED))
         for n in range(1, 4)
     ]
 

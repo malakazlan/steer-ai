@@ -20,7 +20,7 @@ from steerai.loop2.stage1 import (
     run_task_runs,
     site_voided,
 )
-from tests.loop2.test_stage1 import _final
+from tests.loop2.test_stage1 import CERTIFIED, _final
 
 TASKS = [StageTask(f"t{i}", "goal", "real", "/", "done") for i in range(30)]
 Run = tuple[Verdict, str | None]
@@ -29,7 +29,7 @@ PASSES: tuple[Run, ...] = (("pass", None),) * 3
 
 def _runs(task: StageTask, *verdicts: Run) -> list[Classified]:
     return [
-        Classified(task.task_id, i + 1, v, reason, v == "monitor_lost", _final())
+        Classified(task.task_id, i + 1, v, reason, v == "monitor_lost", _final(), counts=CERTIFIED)
         for i, (v, reason) in enumerate(verdicts)
     ]
 
