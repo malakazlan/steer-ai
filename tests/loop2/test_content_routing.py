@@ -797,3 +797,53 @@ def test_at_step_4_page_subgoals_sharing_any_word_rebase() -> None:
     assert Proven("s1", "claim") in log
     assert ClaimResult("s2", "not_in_delta") in log
     assert outcome.rebased_open == 1
+
+
+# ---- #525 final re-review: CR-04 reads -------------------------------------------------------
+
+
+def test_a_field_a_click_filled_is_read_again_after_the_click() -> None:
+    """The scope's values are read after the action, never served from the reads taken before
+    it: an empty field the click filled with a query Steer did not type is seen."""
+    world = World(
+        [
+            Decision(subgoals=PAGE_SUB, actions=[act("click", target=GO.id)]),
+            Decision(claims=[content("s1", NEWS.id)]),
+        ],
+        screen=start(),
+        effects=[report("content_changed")],
+        later=shown([NEWS]),
+    )
+    ports = world.ports()
+
+    def act_and_fill(sent: Any) -> Any:  # Any: the act port's own types
+        result = ports.act(sent)
+        world.values[FIELD.runtime_id] = PREFILLED  # the page writes its own query
+        return result
+
+    run = dataclasses.replace(ports, act=act_and_fill, step4=STEP4)
+    outcome = run_task(dataclasses.replace(task(), step=4), run)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.withheld == (("submitted_words_unread", 1),)
+
+
+def test_a_prefilled_field_missing_from_the_after_read_is_seen_on_the_judged_listing() -> None:
+    """The watch's after-read was partial (no field listed); the full listing the claim is
+    judged on shows the field filled with text Steer did not type: withheld."""
+    partial = page(
+        [NEWS], url=URL, base=[e for e in QUERY_PAGE if e.runtime_id != FIELD.runtime_id]
+    )
+    partial = dataclasses.replace(
+        partial, snapshot=dataclasses.replace(partial.snapshot, stable=False)
+    )
+    world = World(
+        [Decision(subgoals=PAGE_SUB, actions=[act("wait")]), Decision(claims=[content("s1", 20)])],
+        screen=start(),
+        effects=[report("content_changed")],
+        later=shown([NEWS]),
+    )
+    world.after = partial
+    world.later_values[FIELD.runtime_id] = PREFILLED
+    outcome = run4(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.withheld == (("submitted_words_unread", 1),)

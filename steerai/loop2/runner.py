@@ -1212,6 +1212,9 @@ class _Run:
             self.step4.not_settled += 1
             self._note(ClaimResult(subgoal.id, "not_settled"))  # no strike: claim again
             return
+        if not self.inputs.submitted_unread:  # #525 re-review: what a partial after-read missed
+            acted = None if self.last_acted is None else self.last_acted.runtime_id
+            self._scan_values(acted, observed, at=-1)
         checked = check_content(
             self._cited(claim, observed),
             observed.snapshot,
@@ -2014,8 +2017,18 @@ class _Run:
         field a navigation then removes is still seen)."""
         if self.task.step != 4 or not report.classes & CONTENT_CHANGES:
             return
+        self._scan_values(None if element is None else element.runtime_id, after)
+
+    def _scan_values(
+        self, acted: tuple[int, ...] | None, after: Observed, *, at: int | None = None
+    ) -> None:
+        """CR-04's scan on one read: every listed non-secure field in the scope Document, its
+        value read fresh (#525 re-review: never served from the reads taken before the action),
+        that reads unread, or filled and not Steer's typed text by digest, makes the submitted
+        words unknown."""
+        self.fresh = {}
         snapshot = after.snapshot
-        scope = None if element is None else _scope_document(snapshot, element.runtime_id)
+        scope = None if acted is None else _scope_document(snapshot, acted)
         scope = scope or top_document(snapshot)
         if scope is None:
             return
@@ -2031,7 +2044,7 @@ class _Run:
                 continue
             if value is not None and typed.get(held.runtime_id) == value:
                 continue
-            self._submitted_unknown()
+            self._submitted_unknown(at)
             return
 
     def _pre_task_draft(self, target: Element, observed: Observed) -> None:
@@ -2242,10 +2255,11 @@ class _Run:
             return
         self._submitted_unknown()
 
-    def _submitted_unknown(self) -> None:
-        """[V2.103] Q4: the submitted words are unknown from here on; counted once per action."""
+    def _submitted_unknown(self, at: int | None = None) -> None:
+        """[V2.103] Q4: the submitted words are unknown from here on; counted once per action
+        (`at`: -1 for the scan of a listing a claim is judged on)."""
         self.inputs.submitted_unread = True
-        action = (self.turn.number, self.turn.at)
+        action = (self.turn.number, self.turn.at if at is None else at)
         if self.unknown_at != action:
             self.unknown_at = action
             self.step4.submitted_unread += 1
