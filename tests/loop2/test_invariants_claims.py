@@ -533,15 +533,15 @@ def test_a_no_results_line_echoing_the_typed_words_never_proves_content_present(
     )
     result = check(claim(NO_RESULTS.id), [NO_RESULTS], subgoal)
     assert result.proof is None
-    assert "typed_words_only" in result.tokens
+    assert "input_echo" in result.tokens
 
 
-def test_a_real_result_holding_only_typed_words_is_typed_words_only() -> None:
+def test_a_real_result_holding_only_typed_words_is_input_echo() -> None:
     """The accepted consequence: such a search closes by the page or address kind instead."""
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
     result = check(claim(RESULT.id), [RESULT], subgoal)
     assert result.proof is None
-    assert "typed_words_only" in result.tokens
+    assert "input_echo" in result.tokens
 
 
 def test_a_param_with_one_typed_word_is_never_proven() -> None:
@@ -549,7 +549,7 @@ def test_a_param_with_one_typed_word_is_never_proven() -> None:
     words matches an input word; an echo can hold the untyped word too."""
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red"}))
     result = check(claim(RESULT.id), [RESULT], subgoal)
-    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert (result.proof, result.tokens) == (None, ("input_echo",))
     assert result.withheld == "typed_words"
 
 
@@ -655,31 +655,31 @@ def test_evidence_outside_any_revealed_root_has_no_under_revealed() -> None:
 # ---- typed words and generated text: record-only facts ([V2.91], [V2.94] (2)) ------------------
 
 
-def test_typed_words_only_comes_after_param_missing() -> None:
+def test_input_echo_comes_after_param_missing() -> None:
     """[V2.91]: it is decided for the subgoal's params, so a claim naming no param is refused
     first."""
     subgoal = facts(typed_words=frozenset({"red", "shoes"}))
     assert check(claim(RESULT.id, param=None), [RESULT], subgoal).tokens == ("param_missing",)
 
 
-def test_typed_words_only_is_the_claims_one_result_with_no_other_token() -> None:
+def test_input_echo_is_the_claims_one_result_with_no_other_token() -> None:
     """[V2.91]: its own claim result, never mixed with refusal tokens."""
     subgoal = facts(typed_words=frozenset({"red", "shoes"}))
-    assert check(claim(99), [RESULT], subgoal).tokens == ("typed_words_only",)
+    assert check(claim(99), [RESULT], subgoal).tokens == ("input_echo",)
 
 
-def test_a_typed_words_only_param_records_that_it_would_have_been_proven() -> None:
+def test_a_input_echo_param_records_that_it_would_have_been_proven() -> None:
     """[V2.91]: the record-only count of how often the rule held back a proof."""
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
     result = check(claim(RESULT.id), [RESULT], subgoal)
     assert (result.proof, result.withheld) == (None, "typed_words")
 
 
-def test_a_typed_words_only_param_that_would_not_have_been_proven_records_nothing() -> None:
+def test_a_input_echo_param_that_would_not_have_been_proven_records_nothing() -> None:
     old = element(11, "Text", "Red shoes", (9, 11), 1)
     subgoal = facts(baseline=snapshot([*PAGE, old]), typed_words=frozenset({"red", "shoes"}))
     result = check(claim(old.id), [old], subgoal)
-    assert result.tokens == ("typed_words_only",)
+    assert result.tokens == ("input_echo",)
     assert result.withheld is None
 
 
@@ -688,13 +688,13 @@ def test_a_proof_or_another_rejection_records_nothing_withheld() -> None:
     assert check(claim(99), [RESULT]).withheld is None
 
 
-def test_once_generated_text_was_typed_every_param_is_typed_words_only() -> None:
+def test_once_generated_text_was_typed_every_param_is_input_echo() -> None:
     """[V2.94] (2): the generated words are never kept, so the check fails closed on one
     boolean; a param holding a word Steer never typed is held back too."""
     subgoal = facts(typed_words=frozenset({"kettle"}), generated_typed=True)
     result = check(claim(RESULT.id), [RESULT], subgoal)
     assert result.proof is None
-    assert result.tokens == ("typed_words_only",)
+    assert result.tokens == ("input_echo",)
     assert result.withheld == "generated_text", "counted as the generated-text rule's block"
 
 
@@ -732,7 +732,7 @@ def test_unread_typed_words_fail_closed() -> None:
     its words are not known, so any param could be words Steer typed."""
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=None)
     result = check(claim(RESULT.id), [RESULT], subgoal)
-    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert (result.proof, result.tokens) == (None, ("input_echo",))
     assert result.withheld == "typed_words_unread"
 
 
@@ -756,7 +756,7 @@ def test_an_unread_submitted_value_fails_closed() -> None:
     """Re-review, CP-06: a value UIA failed to read at the submit is None, never 'nothing
     submitted'."""
     result = check(claim(RESULT.id), [RESULT], facts(submitted_words=None))
-    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert (result.proof, result.tokens) == (None, ("input_echo",))
     assert result.withheld == "submitted_words_unread"
 
 
@@ -765,7 +765,7 @@ def test_one_param_of_two_holding_only_typed_words_holds_the_whole_subgoal_back(
     never be proven by content_present keeps the claim from closing it."""
     subgoal = dataclasses.replace(PAIR, typed_words=frozenset({"blue", "hats"}))
     result = check(claim(SHOES.id, HATS.id), [SHOES, HATS], subgoal)
-    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert (result.proof, result.tokens) == (None, ("input_echo",))
 
 
 def test_a_proof_cites_its_evidence_and_has_no_action_id() -> None:
@@ -849,7 +849,7 @@ def test_no_results_for_the_typed_words_never_proves_in_any_role(role: str) -> N
     echo = element(182, role, "No results for red shoes", (9, 182), 1)
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
     result = check(claim(echo.id), [echo], subgoal)
-    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert (result.proof, result.tokens) == (None, ("input_echo",))
 
 
 @pytest.mark.parametrize("role", ["ToolTip", "Menu"])
@@ -867,7 +867,7 @@ def test_words_typed_into_two_fields_together_cover_the_param() -> None:
     subgoal = facts(
         typed_fields=(FIELD.runtime_id, other.runtime_id), typed_words=frozenset({"red", "shoes"})
     )
-    assert check(claim(RESULT.id), [other, RESULT], subgoal).tokens == ("typed_words_only",)
+    assert check(claim(RESULT.id), [other, RESULT], subgoal).tokens == ("input_echo",)
 
 
 def _fullwidth(text: str) -> str:
@@ -880,7 +880,7 @@ def test_typed_words_are_folded_as_the_word_rule_reads_them() -> None:
     subgoal = facts(
         typed_fields=(FIELD.runtime_id,), typed_words=frozenset({_fullwidth("RED"), "Shoes"})
     )
-    assert check(claim(RESULT.id), [RESULT], subgoal).tokens == ("typed_words_only",)
+    assert check(claim(RESULT.id), [RESULT], subgoal).tokens == ("input_echo",)
 
 
 def test_a_fullwidth_uppercase_echo_holds_the_words() -> None:
@@ -888,7 +888,7 @@ def test_a_fullwidth_uppercase_echo_holds_the_words() -> None:
     echo = element(185, "Text", _fullwidth("RED SHOES"), (9, 185), 1)
     assert check(claim(echo.id), [echo]).proof is not None
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
-    assert check(claim(echo.id), [echo], subgoal).tokens == ("typed_words_only",)
+    assert check(claim(echo.id), [echo], subgoal).tokens == ("input_echo",)
 
 
 def test_an_element_under_the_typed_field_is_inside_field() -> None:
@@ -927,7 +927,7 @@ def test_a_live_preview_of_the_typed_words_never_proves_at_the_standard_tier() -
     preview = element(187, "Text", "red shoes", (9, 187), 1)
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
     result = check(claim(preview.id), [preview], subgoal)
-    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert (result.proof, result.tokens) == (None, ("input_echo",))
 
 
 # ---- [V2.100]: no word of the param is an input word (#520, CP-03 to CP-06) -------------------
@@ -997,3 +997,92 @@ def test_a_prefilled_query_submitted_by_steer_never_proves() -> None:
     at the moment it was submitted is input, read in memory only."""
     result = check(claim(RESULT.id), [RESULT], facts(submitted_words=frozenset({"red", "shoes"})))
     assert (result.proof, result.withheld) == (None, "submitted_words")
+
+
+# ---- [V2.101] (3): the option rule and the checker never raising on page data ----------------
+
+
+def _row(eid: int, role: str, caps: tuple[str, ...]) -> Element:
+    box = (0, 10 * eid, 100, 10 * eid + 8)
+    return Element(id=eid, depth=1, role=role, name="Red shoes", box=box,
+                   runtime_id=(9, eid), parent_id=1, caps=caps)  # fmt: skip
+
+
+def test_a_plain_list_row_without_selection_support_stays_provable() -> None:
+    """[V2.101] (3): 'selectable' is role ListItem AND the element supports selection."""
+    result = check(claim(220), [_row(220, "ListItem", ())])
+    assert result.proof is not None
+    assert result.selectable_cited == frozenset()
+
+
+@pytest.mark.parametrize("caps", [("selectable",), ("selected",), ("selectable", "selected")])
+def test_a_list_row_supporting_selection_is_option_evidence(caps: tuple[str, ...]) -> None:
+    result = check(claim(221), [_row(221, "ListItem", caps)])
+    assert result.proof is None
+    assert "option_evidence" in result.tokens
+
+
+def test_a_list_row_whose_caps_were_not_read_fails_closed_as_an_option() -> None:
+    """Unread is never 'no selection support' (fail closed)."""
+    row = _row(222, "ListItem", ())
+    after = dataclasses.replace(snapshot([*PAGE, row]), caps_read=False)
+    result = check_content(claim(row.id), after, facts(), scope_document=DOC.runtime_id)
+    assert result.proof is None
+    assert "option_evidence" in result.tokens
+
+
+@pytest.mark.parametrize("role", ["DataItem", "TreeItem", "TabItem"])
+def test_another_selection_capable_role_stays_provable_and_is_recorded(role: str) -> None:
+    """[V2.101] (3): ListItem only; the other selection-capable roles cited in proofs are
+    recorded so the rule can be revisited from the count."""
+    result = check(claim(223), [_row(223, role, ("selectable",))])
+    assert result.proof is not None
+    assert result.selectable_cited == frozenset({role})
+
+
+def _shown(*elements: Element) -> Checked:
+    return check_content(
+        claim(*(e.id for e in elements if e.name == "Red shoes")),
+        snapshot([*PAGE, *elements]),
+        facts(typed_fields=(FIELD.runtime_id,)),
+        scope_document=DOC.runtime_id,
+        landmarks={e.runtime_id: None for e in [*PAGE, *elements]},
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["parent_cycle", "missing_parent", "self_parent", "duplicate_runtime_id", "empty_runtime_id"],
+)
+def test_malformed_page_structure_is_a_token_never_a_raise(case: str) -> None:
+    """[V2.101]: anything a page can cause comes back as not proven with a token, or a proof
+    the rules allow; never an exception."""
+    shapes: dict[str, list[Element]] = {
+        "parent_cycle": [
+            element(230, "Group", "", (9, 230), 231),
+            element(231, "Group", "", (9, 231), 230),
+            element(232, "Text", "Red shoes", (9, 232), 231),
+        ],
+        "missing_parent": [element(233, "Text", "Red shoes", (9, 233), 999)],
+        "self_parent": [element(234, "Text", "Red shoes", (9, 234), 234)],
+        "duplicate_runtime_id": [
+            element(235, "Text", "Red shoes", (9, 235), 1),
+            element(236, "Text", "Other", (9, 235), 1),
+        ],
+        "empty_runtime_id": [element(237, "Text", "Red shoes", (), 1)],
+    }
+    result = _shown(*shapes[case])
+    assert (result.proof is None) == bool(result.tokens)
+
+
+def test_a_toast_named_document_cited_is_a_token_never_a_raise() -> None:
+    toast = element(238, "Document", "Red shoes", (9, 238), None)
+    result = check(claim(toast.id), [toast])
+    assert result.proof is None
+    assert result.tokens
+
+
+def test_a_scope_document_gone_from_the_page_is_a_token_never_a_raise() -> None:
+    result = check_content(claim(RESULT.id), snapshot([RESULT]), facts(), scope_document=(9, 404))
+    assert result.proof is None
+    assert "outside_scope" in result.tokens

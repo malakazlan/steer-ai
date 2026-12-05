@@ -2,7 +2,7 @@
 
 Step 4's rules are step 3's with the listed substitutions (`test_step_flag.py` holds that diff
 pin); this file pins what they render, so a wording change needs a new version. Values computed
-in step 4b (controller-s4-1, audit-s4-1), re-pinned for [V2.100].
+in step 4b (controller-s4-1, audit-s4-1), re-pinned for [V2.100] and the [V2.101] token name.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ def _sha(text: str) -> str:
 
 
 # Guards the step 4 decide rules (controller-s4-1); a change needs a new version.
-SYSTEM_RULES_S4 = "6385a0c74cc87f16645f64b912b5f9d08b64b7955d625a7ad42cecaf94e27fad"
+SYSTEM_RULES_S4 = "dfe63a3351c85a671fa09b22d88726e9dfcf4f0514448b8db61120a540267ca8"
 # Guards the step 4 audit rules (audit-s4-1); a change needs a new version.
 AUDIT_RULES_S4 = "b67e3210f004caaace499315adf0fc317adaa13352aa728c0269f7abcea58ee6"
 # Guards the step 4 Decision schema of the first and of a later turn as the prompt shows it.

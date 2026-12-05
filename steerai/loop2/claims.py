@@ -41,7 +41,7 @@ Phase = Literal["written", "acting", "verified"]
 ClaimToken = Literal[
     "param_missing",
     "param_unproven",
-    "typed_words_only",
+    "input_echo",
     "evidence_missing",
     "evidence_reused",
     "too_much_evidence",
@@ -78,7 +78,7 @@ ClaimToken = Literal[
 ]
 """Step 4's own tokens ([V2.39]: `param_unproven`, a param no cited element holds on this
 observation; [V2.40]: `evidence_reused`, one element cited for two params; [V2.91] as
-replaced by [V2.100]: `typed_words_only`, a param one of whose words is an input word (text
+replaced by [V2.100]: `input_echo`, a param one of whose words is an input word (text
 Steer typed, a name it acted on, a value it submitted), which `content_present` never proves:
 a claim result, no refusal and no strike), then the strict
 tier's: `inside_composer` and `composer_not_cleared` are new in v2 (T1 has no equivalent);
@@ -205,8 +205,12 @@ class Checked:
     proof: Proof | None
     tokens: tuple[ClaimToken, ...]
     withheld: Withheld | None = None
-    """Record-only ([V2.100], [V2.94] (2)): with `typed_words_only`, the rule that held back a
+    """Record-only ([V2.100], [V2.94] (2)): with `input_echo`, the rule that held back a
     proof the other standard rules gave; None when they gave none. It never closes anything."""
+    selectable_cited: frozenset[str] = frozenset()
+    """Record-only ([V2.101] (3)): the roles of selection-capable elements (not ListItem, which
+    never proves) cited in this proof, so the ListItem-only option rule is revisited from the
+    count."""
 
 
 def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only facts
@@ -234,7 +238,7 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
     its group name, and text Steer typed (a typed field) never counts. [V2.100] (2), replacing
     [V2.91] points 1 and 2: at the standard tier a param any word of which matches an input
     word (equal after folding, or either a prefix of the other) is never proven
-    (`typed_words_only`; a page can echo Steer's input: "No results for ...", a related search,
+    (`input_echo`; a page can echo Steer's input: "No results for ...", a related search,
     a facet echo). [V2.100] (3): a selectable option never proves it. At the strict tier the new
     element's name must equal the typed text after folding (T1's full-string `name_matches`),
     never merely hold its words.
@@ -281,7 +285,7 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
     held = _held_back(subgoal)
     if held is None:
         return checked
-    return Checked(None, ("typed_words_only",), held if checked.proof is not None else None)
+    return Checked(None, ("input_echo",), held if checked.proof is not None else None)
 
 
 @stub(4)
@@ -373,7 +377,8 @@ def _standard(
     if any(_inside(e, by_id, root) for e in admitted for root in subgoal.revealed_roots):
         signals.add("under_revealed")
     proof = Proof(claim, "standard", frozenset(signals), preexisting=False, action_id=None)
-    return Checked(proof, ())
+    selectable = frozenset(e.role for e in admitted if OPTION_CAPS & set(e.caps))
+    return Checked(proof, (), selectable_cited=selectable)
 
 
 def _element_tokens(
@@ -389,8 +394,10 @@ def _element_tokens(
     tokens: list[ClaimToken] = []
     if _present_before(element, Observed(snapshot=subgoal.baseline)):
         tokens.append("not_in_delta")
-    if element.role == "ListItem" and OPTION_CAPS & set(element.caps):
-        tokens.append("option_evidence")  # [V2.100] (3): a choice offered, not content shown
+    if element.role == "ListItem" and (
+        not now.snapshot.caps_read or OPTION_CAPS & set(element.caps)
+    ):  # [V2.100] (3), [V2.101] (3): a choice offered, not content shown; unread caps fail closed
+        tokens.append("option_evidence")
     owned: set[OwnedToken] = set()
     inside = False
     for field in subgoal.typed_fields:

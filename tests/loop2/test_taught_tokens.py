@@ -316,4 +316,4 @@ def test_every_standard_tier_claim_result_is_explained_in_the_step_4_prompt() ->
     legend = next(r for r in SYSTEM_RULES_S4.split("\n") if r.startswith("- claim:<subgoal>:"))
     unexplained = sorted(t for t in STANDARD_TIER if not re.search(rf"\b{t}\b", legend))
     assert unexplained == [], f"no meaning line in the step 4 prompt: {unexplained}"
-    assert {"typed_words_only", "too_short", "standard_only"} <= STANDARD_TIER
+    assert {"input_echo", "too_short", "standard_only"} <= STANDARD_TIER
