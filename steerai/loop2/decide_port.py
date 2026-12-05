@@ -364,10 +364,15 @@ def anthropic_call(
     model: str = DEFAULT_MODEL,
     effort: str = EFFORT,
     max_tokens: int = DEFAULT_MAX_TOKENS,
+    output_format: Mapping[str, object] | None = None,
 ) -> Call:
     """[V2.40] Q5: the provider call with v1's planner model and effort. The client carries v1's
     timeout and retry (`DEFAULT_TIMEOUT_S`, `DEFAULT_MAX_RETRIES`). SDK failures map to the model
-    codes; any other error is not mapped and propagates."""
+    codes; any other error is not mapped and propagates. `output_format` ([V2.110] (3)): the
+    structured output asked for, sent as `output_config.format`; None sends none."""
+    output_config: dict[str, object] = {"effort": effort}
+    if output_format is not None:
+        output_config["format"] = dict(output_format)
 
     def call(system: list[str], blocks: list[str]) -> Reply:
         try:
@@ -378,7 +383,7 @@ def anthropic_call(
                 messages=[
                     {"role": "user", "content": [{"type": "text", "text": b} for b in blocks]}
                 ],
-                output_config={"effort": effort},
+                output_config=output_config,
             )
         except Exception as exc:
             mapped = _sdk_failure(exc)
