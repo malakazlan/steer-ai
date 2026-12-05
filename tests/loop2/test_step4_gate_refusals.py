@@ -442,10 +442,24 @@ def test_the_principals_probe_other_text_beside_the_send_is_commit_undeclared() 
     assert _refusals(outcome) == {"commit_undeclared": 1}
 
 
-def test_the_principals_probe_declared_under_the_other_subgoal_is_commit_conflict() -> None:
+def test_the_principals_probe_declared_under_the_other_subgoal_is_a_latch_refusal() -> None:
+    """[V2.129] (11), GS-29: while latched, only a send declared under the frozen send subgoal is
+    exempt; this one is a latch refusal, counted as one."""
     world = _typed_then(act("click", target=SEND_BUTTON.id, subgoal="s2", commit="send"))
     outcome = _run4(world)
-    assert _refusals(outcome) == {"commit_conflict": 1}
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).commit_guards) == {"latched": 1}
+
+
+def test_a_send_declared_under_another_subgoal_unlatched_is_commit_conflict() -> None:
+    """GR-05 when nothing latched: no text was typed."""
+    world = World(
+        [Decision(subgoals=REPLY, actions=[act("click", target=SEND_BUTTON.id, subgoal="s2",
+                                               commit="send")])],
+        effects=[report("content_changed")],
+        screen=_screen(),
+    )  # fmt: skip
+    assert _refusals(_run4(world)) == {"commit_conflict": 1}
 
 
 def test_an_enter_send_after_the_focus_moved_off_the_composer_is_commit_undeclared() -> None:
@@ -677,11 +691,16 @@ def _paced(world: World, screens: dict[int, Observed]) -> TaskOutcome:
     """Run at step 4 with the screen set right after each decide call by its number."""
     ports = _ports_only(world)
     calls = {"n": 0}
-    default = world.screen
+    saved: list[Observed] = []
 
     def decide(view: Any) -> Any:  # Any: the port's own `TurnView` and `Decided`
         calls["n"] += 1
-        world.screen = screens.get(calls["n"], default)
+        if calls["n"] in screens:
+            if not saved:
+                saved.append(world.screen)  # the world's own screen, focus moves included
+            world.screen = screens[calls["n"]]
+        elif saved:
+            world.screen = saved.pop()
         return ports.decide(view)
 
     run = _Run(
@@ -711,13 +730,23 @@ def test_three_not_ready_refusals_in_a_row_end_the_task() -> None:
     assert (outcome.status, outcome.reason) == ("blocked", "before_not_ready")
 
 
-def test_a_dispatch_resets_the_not_ready_count() -> None:
-    wait = act("wait", subgoal="s1")
-    world = _typed_then(DECLARED_SEND, DECLARED_SEND, wait, DECLARED_SEND, DECLARED_SEND, wait)
+def test_a_delivered_dispatch_resets_the_not_ready_count() -> None:
+    """[V2.129] (11), GS-16 amends the pinned reset: a delivered dispatch that is not a wait."""
+    focus = act("focus", target=MESSAGE.id, subgoal="s1")
+    world = _typed_then(DECLARED_SEND, DECLARED_SEND, focus, DECLARED_SEND, DECLARED_SEND, focus)
     young = dataclasses.replace(_screen(), young=True)
     outcome = _paced(world, dict.fromkeys(range(2, 8), young))
     assert _refusals(outcome) == {"before_not_ready": 4}
     assert outcome.reason != "before_not_ready"
+
+
+def test_gs16_a_wait_does_not_reset_the_not_ready_count() -> None:
+    wait = act("wait", subgoal="s1")
+    world = _typed_then(DECLARED_SEND, DECLARED_SEND, wait, DECLARED_SEND)
+    young = dataclasses.replace(_screen(), young=True)
+    outcome = _paced(world, dict.fromkeys(range(2, 6), young))
+    assert _refusals(outcome) == {"before_not_ready": 3}
+    assert _end(outcome) == ("blocked", "before_not_ready")
 
 
 @pytest.mark.parametrize("name", ["", "   ", "\u00ad", "\u200b\u200d", "\ue000", " \u00ad\ue001 "])
@@ -1068,3 +1097,81 @@ def test_the_lowered_endings_are_step_4s_recognised_set() -> None:
     from steerai.loop2.step4_endings import ENDINGS_S4  # noqa: PLC0415 - one test
 
     assert {r for r, c in ENDINGS_S4.items() if c == "recognised"} == LOWERED_BY_UNDECLARED
+
+
+# ---- [V2.129] (11), [V2.130] (11): order and counters ----------------------------------------
+
+
+def test_gs15_readiness_comes_before_the_send_binding() -> None:
+    """A declared send on a young page is judged again later, not refused unbound now (other
+    text is pending, so the binding would refuse it)."""
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[act("focus", target=NOTES.id, subgoal="s2"),
+                              act("type", target=NOTES.id, param="text", subgoal="s2")]),
+            Decision(actions=[act("focus", target=MESSAGE.id, subgoal="s1")]),
+            Decision(actions=[DECLARED_SEND]),
+        ],
+        effects=[report("own_value"), report("focus"), report("own_value"), report("focus"),
+                 report("none")],
+        screen=_screen(),
+    )  # fmt: skip
+    young = dataclasses.replace(_screen(), young=True)
+    outcome = _paced(world, {4: young})
+    assert _sent(world) == ["type", "focus", "type", "focus"]
+    assert _refusals(outcome) == {"before_not_ready": 1}
+
+
+def test_readiness_is_not_judged_before_an_ordinary_r0_type() -> None:
+    """[V2.130] (11): only the declared send: an R0 type on a growing page still goes out."""
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[act("focus", target=NOTES.id, subgoal="s2")]),
+            Decision(actions=[act("type", target=NOTES.id, param="text", subgoal="s2")]),
+        ],
+        effects=[report("own_value"), report("focus"), report("own_value")],
+        screen=_screen(),
+    )
+    growing = dataclasses.replace(_screen(focus=NOTES.runtime_id), growing=True)
+    outcome = _paced(world, {3: growing})
+    assert _sent(world) == ["type", "focus", "type"]
+    assert "before_not_ready" not in _refusals(outcome)
+
+
+TWO_VALUE_SENDS = [
+    SubgoalDoc(id="s1", desc="reply", params={"text": "ok"}, closes="value", field="unnamed",
+               commit="send"),
+    SubgoalDoc(id="s2", desc="tell", params={"text": "the shop"}, closes="value",
+               field="unnamed", commit="send"),
+]  # fmt: skip
+
+
+def test_gs26_a_two_send_decision_is_refused_before_the_paid_intake_call() -> None:
+    world = World(
+        [Decision(subgoals=TWO_VALUE_SENDS, actions=[act("type", target=MESSAGE.id,
+                                                          param="text")])],
+        effects=[report("own_value")],
+        screen=_screen(),
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert world.intakes == []
+    assert _refusals(outcome)["no_strict_shape"] == 1
+
+
+def test_gs28_a_task_built_with_two_sends_at_step_4_ends_before_anything() -> None:
+    from steerai.loop2.task import GoalSpan, Subgoal  # noqa: PLC0415 - one test
+
+    def send(sid: str, text: str) -> Subgoal:
+        start = REPLY_GOAL.index(text)
+        span = GoalSpan(text, start, start + len(text))
+        return Subgoal(id=sid, desc="send", params={"text": span}, closes="page", commit="send")
+
+    built = dataclasses.replace(
+        task(), goal=REPLY_GOAL, step=4, subgoals=(send("s1", "ok"), send("s2", "the shop"))
+    )
+    world = _typed_then()
+    outcome = _Run(built, _ports_only(world)).go()
+    assert _sent(world) == []
+    assert _end(outcome) == ("blocked", "no_strict_shape")

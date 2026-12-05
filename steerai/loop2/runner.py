@@ -963,7 +963,14 @@ class _Run:
 
     # ---- the loop -------------------------------------------------------------------------
 
+    def _built_sends(self) -> None:
+        """[V2.129] (11), GS-28: a Task built with its subgoals at step 4 is held to one send
+        before anything runs (the check `_one_send` gives a first Decision)."""
+        if self.task.step == 4 and sum(s.commit == "send" for s in self.subgoals) > 1:
+            raise _End("blocked", Reason("no_strict_shape"))
+
     def _loop(self) -> None:
+        self._built_sends()
         observed = self._observe()
         self.first = observed
         while True:
@@ -997,7 +1004,7 @@ class _Run:
                     attempt=0,
                     step=self.task.step,
                 )
-            if not self._intake_passes(decision):  # [V2.68] One: refused before anything freezes
+            if not self._first_passes(decision):  # [V2.68] One: refused before anything freezes
                 observed = self._record_strike(observed)
                 self._trace_turn()  # [V2.67] D: one record per refused intake turn (#457 P5)
                 continue
@@ -1223,8 +1230,6 @@ class _Run:
         if tokens:
             self._refuse(*tokens, subgoal=_step_subgoal(decision, self.task.step))
             return observed
-        if first and not self._one_send(decision):
-            return observed
         if first and decision.subgoals:
             # packet rev 5 §4: subgoals freeze only on a turn that is not stale, after validate
             # and the intake check (`_intake_passes`) both passed
@@ -1240,6 +1245,11 @@ class _Run:
             self.turn.neutral = True
             return held
         return self._batch(decision.actions, observed, fresh)
+
+    def _first_passes(self, decision: Decision) -> bool:
+        """A first Decision: one send per task (`_one_send`) before the paid intake call
+        ([V2.129] (11), GS-26), then the intake check (`_intake_passes`)."""
+        return (self.frozen or self._one_send(decision)) and self._intake_passes(decision)
 
     def _one_send(self, decision: Decision) -> bool:
         """[V2.116] GR-08, [V2.118] (6), step 4: one send per task ([V2.92] W16). A first
@@ -2157,17 +2167,7 @@ class _Run:
                 pending=self.send_record(subgoal),
                 submits_pending=guard is not None,
             )
-            if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
-                self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
-                if guard == "latched" and RISKS.index(verdict.risk) >= _R2:
-                    why = str(verdict.why)  # GR-13 by its rule ([V2.118] (1))
-                    self.step4.latched_high[why] = self.step4.latched_high.get(why, 0) + 1
-            if token is None:
-                token = self._after_commit_refusal(action, element, observed, subgoal, verdict)
-            if token is not None:
-                kind = refusal_kind(token, commit_on_row=False)  # [V2.88] L8: no row fact yet
-                handle = self._handle_of(element)
-                self._refuse(token, subgoal=action.subgoal, handle=handle, kind=kind)
+            if self._step4_refused(action, element, observed, verdict, guard=guard, token=token):
                 return None
         if verdict.refusal is not None:  # after the commit refusal (step 4 runs it first)
             self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
@@ -2186,6 +2186,39 @@ class _Run:
             trigger=verdict.trigger,
             own_text=own_text,
         )
+
+    def _step4_refused(  # noqa: PLR0913 - the action, its facts and the commit refusal's token
+        self,
+        action: ActionDoc,
+        element: Element,
+        observed: Observed,
+        verdict: RiskVerdict,
+        *,
+        guard: CommitGuard | None,
+        token: CommitToken | None,
+    ) -> bool:
+        """Step 4, after `commit_refusal` gave `token`: a declared send while latched under any
+        subgoal but the frozen send subgoal is a latch refusal, counted as one ([V2.129] (11),
+        GS-29); a guard behind a `commit_undeclared` is counted (GR-13 by why); the declared
+        send is judged ready before its binding (GS-15); then `_after_commit_refusal`. True:
+        refused (or held for readiness)."""
+        if guard == "latched" and action.commit == "send":
+            token = "commit_undeclared"  # noqa: S105 - a refusal token
+        if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
+            self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
+            if guard == "latched" and RISKS.index(verdict.risk) >= _R2:
+                why = str(verdict.why)  # GR-13 by its rule ([V2.118] (1))
+                self.step4.latched_high[why] = self.step4.latched_high.get(why, 0) + 1
+        if token is None and action.commit == "send" and not self._ready(action, observed):
+            return True
+        subgoal = self._subgoal(action.subgoal)
+        if token is None:
+            token = self._after_commit_refusal(action, element, observed, subgoal, verdict)
+        if token is None:
+            return False
+        kind = refusal_kind(token, commit_on_row=False)  # [V2.88] L8: no row fact yet
+        self._refuse(token, subgoal=action.subgoal, handle=self._handle_of(element), kind=kind)
+        return True
 
     def _after_commit_refusal(
         self,
@@ -2330,26 +2363,33 @@ class _Run:
         return False
 
     def _before_ask(self, action: ActionDoc, element: Element | None, observed: Observed) -> bool:
-        """Packet 4c.4 D8, D5, step 4: the refusals between the commit refusal and the ask. A
-        target with no name has no action key: a limit standing on the subgoal, counted, its
-        own token kept in the final reason ([V2.93] Q2, [V2.103] Q13). The read the record's
-        before would hold must be a stable full read on a page neither young nor growing, else
-        a world refusal, no strike, and a new attempt is judged again ([V2.102] SC-10, [V2.103]
-        Q6). False: refused."""
-        handle = self._handle_of(element)
-        if not _complete(observed):  # [V2.115] (3), GR-10: before the unnamed check
-            self.not_ready_streak += 1
-            self._refuse("before_not_ready", subgoal=action.subgoal, handle=handle)
-            if self.not_ready_streak >= NOT_READY_LIMIT:  # GR-09, [V2.118] (8)
-                raise _End("blocked", Reason("before_not_ready"))
-            self.turn.neutral = True  # no strike
+        """Packet 4c.4 D5, D8, step 4: the refusals between the commit refusal and the ask.
+        Readiness first ([V2.115] (3), GR-10; the declared send was judged before its binding,
+        [V2.129] (11)); then a target with no name has no action key: a limit standing on the
+        subgoal, counted, its own token kept in the final reason ([V2.93] Q2, [V2.103] Q13).
+        False: refused."""
+        if action.commit != "send" and not self._ready(action, observed):
             return False
-        self.not_ready_streak = 0  # a ready read
         if element is not None and unnamed(element.name):  # GR-11: the one predicate
             self.step4.unnamed_targets += 1
-            self._refuse(UNNAMED_TARGET, subgoal=action.subgoal, handle=handle)
+            self._refuse(UNNAMED_TARGET, subgoal=action.subgoal, handle=self._handle_of(element))
             return False
         return True
+
+    def _ready(self, action: ActionDoc, observed: Observed) -> bool:
+        """[V2.102] SC-10, [V2.103] Q6: the read the record's before would hold is a stable full
+        read on a page neither young nor growing, else a world refusal, no strike, and a new
+        attempt is judged again; three in a row end the task (GR-09, [V2.118] (8)). The count
+        resets on a ready read or a delivered dispatch that is not a wait (GS-16)."""
+        if _complete(observed):
+            self.not_ready_streak = 0
+            return True
+        self.not_ready_streak += 1
+        self._refuse("before_not_ready", subgoal=action.subgoal)
+        if self.not_ready_streak >= NOT_READY_LIMIT:
+            raise _End("blocked", Reason("before_not_ready"))
+        self.turn.neutral = True  # no strike
+        return False
 
     def _note_subgoal(self, action: ActionDoc) -> None:
         """#537 principal: in a task that declares a commit, each rated action's trace record
@@ -2375,8 +2415,8 @@ class _Run:
         name (or a choose's option) holds every word of a send param, latched or not."""
         high = RISKS.index(risk) >= _R2
         step4 = self.task.step == 4
-        if step4 and action.commit == "send":
-            return None  # [V2.120] (1): the declared send is exempt from the latch
+        if step4 and action.commit == "send" and self._subgoal(action.subgoal).commit == "send":
+            return None  # [V2.120] (1), [V2.129] (11) GS-29: only under the frozen send subgoal
         allowed = action.verb in QUARANTINE_VERBS and not high
         if self.send_latched and not allowed and (step4 or not high):
             return "latched"
@@ -2595,7 +2635,6 @@ class _Run:
         observed: Observed,
         key: ActionKey | None,
     ) -> tuple[Observed, tuple[ActResult, EffectReport]] | None:
-        self.not_ready_streak = 0  # [V2.116] GR-09: any dispatch resets it
         before = observed
         if element is not None:  # [V2.28] item 3: the target's own value, just before dispatch
             before = _with_value(observed, self._read_value(element, observed))
@@ -2646,6 +2685,11 @@ class _Run:
         return self._after(watched.after), (act, report)
 
     def _count_toggles(self, act: ActResult) -> None:
+        if act.action.verb != "wait" and act.delivery is not Delivery.NOT_DELIVERED:
+            self.not_ready_streak = 0  # [V2.129] (11), GS-16: a delivered dispatch, not a wait
+        self._count_toggled(act)
+
+    def _count_toggled(self, act: ActResult) -> None:
         """[V2.52] (a): a second Toggle that fired, one refused, and one the re-read made
         unneeded (the wanted state arrived late), each counted on its own."""
         evidence = act.action.evidence
