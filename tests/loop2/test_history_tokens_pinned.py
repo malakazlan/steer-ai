@@ -5,9 +5,10 @@ no module that produces them may build a string from runtime data.
 This check sees strings BUILT in a producer: no f-string, concatenation, `%`, `str.format` or
 `str.join` over runtime values. It cannot see runtime data passed straight through (the
 model's free `answer` handed on as a token, the re-review's M4): that is closed by membership,
-`history.REFUSAL_TOKENS`, `CLAIM_RESULTS` and `PROVEN_HOW` (`test_history_vocabulary.py`). Two
-uses are allowed, and neither is a history token: an outcome `Reason` is rendered
-(`render_reason`) and a port failure is named (`port_<code>`, in `go`).
+`history.REFUSAL_TOKENS`, `CLAIM_RESULTS` and `PROVEN_HOW` (`test_history_vocabulary.py`). Three
+uses are allowed, and none is a history token: an outcome `Reason` is rendered
+(`render_reason`) and a port failure is named (`port_<code>`, in `go`); and the per-action goal
+check's prompt is rendered (`goal_prompt`, `_cap` in `consent`), model input, never a token.
 """
 
 from __future__ import annotations
@@ -32,8 +33,14 @@ PRODUCERS = (
     "verify.py",
 )
 """The modules whose values can become a refusal token, a claim result or a proven `how`."""
-ALLOWED = {("loop.py", "render_reason"), ("runner.py", "go")}
-"""Building a string here is not a history token: a Reason's rendering, a port failure's name."""
+ALLOWED = {
+    ("loop.py", "render_reason"),
+    ("runner.py", "go"),
+    ("consent.py", "goal_prompt"),
+    ("consent.py", "_cap"),
+}
+"""Building a string here is not a history token: a Reason's rendering, a port failure's name,
+the goal check's prompt."""
 
 
 def _builds_a_string(node: ast.AST) -> bool:
