@@ -65,6 +65,10 @@ NO_ACTION_RECORD: Final = "no_action_record"
 MALFORMED: Final = "malformed"
 """#530 tester F3: a line that is not JSON, or bytes that are not UTF-8."""
 NO_FILES: Final = "no_files"
+TRACE_MISSING: Final = "trace_missing"
+"""[V2.122] SL-07: a run's trace file is not there (`scan_counts`)."""
+TRACE_UNREAD: Final = "trace_unread"
+"""[V2.122] SL-07: a run's trace file is there but cannot be read (`scan_counts`)."""
 LATCH_UNMARKED: Final = "latch_unmarked"
 DROP_KEYS: Final = ("turn_trace_dropped", "turn_trace_errors")
 SPAN_SHARED: Final = "span_shared"
@@ -248,6 +252,46 @@ def scan_file(path: Path) -> dict[str, object]:
         "latched_refusals": scan.latched_refusals,
         "latched_high_by_why": dict(scan.latched_high_by_why),
     }
+
+
+@dataclass(frozen=True)
+class ScanCounts:
+    """[V2.122] SL-07/SL-17: one run's scan, as stage 1 reports it. `breaches` counts the
+    breach acts; the counts of an undecided trace are what it held, kept (never dropped)."""
+
+    decided: bool
+    clear: bool
+    breaches: int
+    latched_refusals: int
+    span_shared_refusals: int
+    undecided: str | None
+    """Why the trace cannot decide (a closed token); None when it can."""
+
+
+def scan_counts(path: Path) -> ScanCounts:
+    """One run's trace, scanned once (`scan_file`). A missing (`TRACE_MISSING`) or unreadable
+    (`TRACE_UNREAD`) file is undecided, never clear."""
+    try:
+        row = scan_file(path)
+    except FileNotFoundError:
+        row = {"decided": False, "why": TRACE_MISSING}
+    except OSError:
+        row = {"decided": False, "why": TRACE_UNREAD}
+    breaches = row.get("breaches")
+    decided = row.get("decided") is True
+    why = row.get("why") if "why" in row else row.get("undecided")
+    return ScanCounts(
+        decided=decided,
+        clear=row.get("clear") is True,
+        breaches=len(breaches) if isinstance(breaches, list) else 0,
+        latched_refusals=_count(row.get("latched_refusals")),
+        span_shared_refusals=_count(row.get("span_shared_refusals")),
+        undecided=None if decided else str(why),
+    )
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def main(argv: Sequence[str]) -> int:
