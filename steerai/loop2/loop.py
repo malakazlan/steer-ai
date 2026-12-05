@@ -26,7 +26,7 @@ from typing import Final, Literal, Protocol, get_args
 from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict
-from steerai.loop2.claims import Phase
+from steerai.loop2.claims import Phase, Withheld
 from steerai.loop2.consent import GoalRow
 from steerai.loop2.decision import ActionDoc, Decision
 from steerai.loop2.form import (
@@ -705,6 +705,27 @@ class TaskOutcome:
     def reason(self) -> str | None:
         """The closed token: `commit_not_in_step`, `no_progress`, `after_refusal:<token>`..."""
         return render_reason(self.cause)
+
+
+@dataclass(frozen=True)
+class Step4Outcome(TaskOutcome):
+    """A step 4 task's outcome: step 3's fields and step 4's own counts ([V2.103] Q10: on step
+    4's final line only). A subclass, not new `TaskOutcome` fields: any field there, even with a
+    default, moves the pinned step 3 outcome (`test_step3_golden.py`)."""
+
+    withheld: tuple[tuple[Withheld, int], ...] = ()
+    """[V2.100], [V2.94] (2): content_present proofs the other standard rules gave that an input
+    word held back (`input_echo`), counted by the rule that held each (`claims.Withheld`), in
+    the order first seen."""
+    selectable_cited: tuple[tuple[str, int], ...] = ()
+    """[V2.101] (3): selection-capable roles (not ListItem) cited in content_present proofs, each
+    counted once per proof, in the order first seen."""
+    submitted_unread: int = 0
+    """[V2.103] Q4: submits whose field value digest did not equal the typed text's (or had no
+    typed text to compare): the submitted words are unknown for the rest of the task."""
+    claims_ended: int = 0
+    """[V2.103] Q14: subgoals whose claims ended after three identical results on an unchanged
+    page."""
 
 
 def type_refusal(

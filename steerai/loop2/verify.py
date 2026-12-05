@@ -93,8 +93,8 @@ def check_claim(  # noqa: PLR0911, PLR0912, PLR0913 - one return per outcome; ke
     top Document of `now` unless given) and read it live ([V2.29] Q2): an unread read rejects
     with its own token, never as "false"; a field whose secure flag is set or unread is never
     read. `navigated` is measured since the subgoal's `baseline`. Any other kind raises
-    (#524 review: a step 4 content_present claim is never judged on the value path; 4c.4b routes
-    it to `claims.check_content`)."""
+    (#524 review: a step 4 content_present claim is never judged on the value path; the runner
+    routes it to `claims.check_content`)."""
     if claim.kind not in JUDGED_KINDS:
         raise ValueError("content_present_unrouted")
     if claim.kind == "navigated":

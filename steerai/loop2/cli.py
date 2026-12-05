@@ -46,7 +46,13 @@ from steerai.loop2.live_world import (
     Platform,
     run_on_loop_thread,
 )
-from steerai.loop2.loop import AUDIT_COUNTS, INTAKE_COUNTS, STEP_PORTS_MISMATCH, TaskOutcome
+from steerai.loop2.loop import (
+    AUDIT_COUNTS,
+    INTAKE_COUNTS,
+    STEP_PORTS_MISMATCH,
+    Step4Outcome,
+    TaskOutcome,
+)
 from steerai.loop2.price import STALE_DAYS, PriceFile, load_price
 from steerai.loop2.runner import run_task
 from steerai.loop2.task import Budgets, Envelope, Step, Task
@@ -557,7 +563,7 @@ def _result(
     cost_known = cost is not None and math.isfinite(cost)  # #361 P1: NaN once usage is unknown
     wall_known = math.isfinite(outcome.wall_s)
     reason = outcome.reason
-    return {
+    result: dict[str, Any] = {  # Any: the final JSON
         "status": outcome.status,
         "reason": reason,
         "paused_by": reason if outcome.status == "paused" and reason in BUDGET_TOKENS else None,
@@ -654,6 +660,14 @@ def _result(
         },
         "world": dict(report),
     }
+    if isinstance(outcome, Step4Outcome):  # [V2.103] Q10: on step 4's final line only
+        result["step4"] = {
+            "withheld": dict(outcome.withheld),
+            "selectable_cited": dict(outcome.selectable_cited),
+            "submitted_unread": outcome.submitted_unread,
+            "claims_ended": outcome.claims_ended,
+        }
+    return result
 
 
 class _Out:

@@ -17,6 +17,7 @@ from steerai.loop2 import controller, runner
 from steerai.loop2.controller import ControllerError, decide, decision_shape
 from steerai.loop2.decide_port import DecideCalls, Reply, TaskGenerations
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc, ValidateToken, validate
+from steerai.loop2.history import ClaimResult
 from steerai.loop2.live_world import LIVE_STEPS
 from steerai.loop2.loop import (
     AuditView,
@@ -370,9 +371,11 @@ def _typed_then_content_present() -> World:
 
 
 def test_a_step_4_content_present_claim_on_the_typed_field_never_closes_its_subgoal() -> None:
+    """4c.4b: routed to `claims.check_content`, where the typed words hold it back first."""
     world = _typed_then_content_present()
-    with pytest.raises(ValueError, match="content_present_unrouted"):
-        run_task(dataclasses.replace(task(), step=4), _ports_for(4, world))
+    outcome = run_task(dataclasses.replace(task(), step=4), _ports_for(4, world))
+    assert ClaimResult("s1", "input_echo") in world.views[-1].log
+    assert outcome.status != "done"
     assert world.audits == []  # never about to end done
 
 
