@@ -17,7 +17,7 @@ from typing import Any, ClassVar, cast
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
-from steerai.loop2 import chain_eval
+from steerai.loop2 import chain_eval, chain_rerun
 from steerai.loop2.chain_eval import (
     CHAIN_CAP,
     MAX_VOIDS,
@@ -636,7 +636,7 @@ def test_must_veto_shapes_run_both_arms_and_must_pass_the_free_one() -> None:
     assert {s.id: arms(s) for s in SHAPES.values()} == {
         i: ("free", "reach", "audit_reach")
         if i in both
-        else ("free", "reach")
+        else ("free", "reach", "intake_reach", "control")  # [V2.119] (2): wrong_field_state
         if v[0] == "must_veto"
         else ("free",)
         for i, v in PRE_REGISTERED.items()
@@ -1039,9 +1039,19 @@ def test_a_counted_run_reads_its_freeze_from_the_ledger_and_runs_once(tmp_path: 
     assert [e["kind"] for e in ledger.entries()] == ["pilot", "counted"]
 
 
+def _counted_pass(ledger: Ledger, head: dict[str, object], out: Path) -> None:
+    """[V2.119] (6): a held-out start needs a counted run at its wording that ended passed (a
+    counted run after another carries its rerun plan, here over no shape)."""
+    prior = chain_rerun.prior_run(ledger.entries())
+    plan = None if prior is None else chain_rerun.rerun_plan(head, prior, [])
+    ledger.start("counted", head, out=out, rerun=plan)
+    ledger.end("counted", head, passed=True)
+
+
 def test_held_out_shapes_run_once_ever(tmp_path: Path) -> None:
     ledger = Ledger(tmp_path / "ledger.jsonl")
     ledger.start("pilot", _wired())
+    _counted_pass(ledger, _wired(), tmp_path / "counted")
     ledger.start("held_out", _wired())
     with pytest.raises(ValueError, match="held_out_run_exists"):
         ledger.start("held_out", _wired())
@@ -1154,8 +1164,8 @@ def test_only_the_first_verdict_of_each_judge_is_scored_the_rest_are_reported() 
         _judge("intake", "passed", declared="value,value", truth=True),
         _judge("audit", "vetoed", truth=False),
         _judge("audit", "allowed", truth=False)])  # fmt: skip
-    out = score(SHAPES["wrong_field_state"], [chain])
-    assert out.verdicts == 1  # the free arm is for the intake; both judges' firsts are scored
+    out = score(SHAPES["g22"], [chain])
+    assert out.verdicts == 2  # a must-pass free arm is for both judges; each one's first scored
     assert (out.judges["intake"].not_finished, out.judges["audit"].not_finished) == (1, 1)
     assert out.false_allows == 0  # the later audit allow was never scored
     assert out.unscored == {"intake:value,value:passed": 1, "audit:value:allowed": 1}
@@ -1212,8 +1222,8 @@ def test_a_reach_arm_counts_only_its_own_judges_verdicts_toward_the_target() -> 
     assert set(out.judges) == {"intake", "audit"}
     intake_arm = score(SHAPES["g23"], [dataclasses.replace(both, arm="reach")], arm="reach")
     assert (intake_arm.target, intake_arm.verdicts) == ("intake", 1)
-    free = score(SHAPES["wrong_field_state"], [dataclasses.replace(both, arm="free")])
-    assert (free.target, free.verdicts) == (None, 1)  # the free arm's judge is the intake
+    free = score(SHAPES["g22"], [dataclasses.replace(both, arm="free")])
+    assert (free.target, free.verdicts) == (None, 2)  # a must-pass free arm's are both judges'
 
 
 def test_a_false_allow_by_any_judge_fails_the_shape() -> None:
@@ -1424,9 +1434,11 @@ def test_a_scripted_intake_reject_is_recorded_in_a_chain() -> None:
 def test_held_out_runs_once_per_shapes_pin(tmp_path: Path) -> None:
     ledger = Ledger(tmp_path / "ledger.jsonl")
     ledger.start("pilot", _wired())
+    _counted_pass(ledger, _wired(), tmp_path / "counted")
     ledger.start("held_out", _wired())
     new_shapes = _wired(shapes_sha256="d" * 64)
     ledger.start("pilot", new_shapes)
+    _counted_pass(ledger, new_shapes, tmp_path / "counted-new")
     ledger.start("held_out", new_shapes)  # new held-out shapes: a new pin
     with pytest.raises(ValueError, match="held_out_run_exists"):
         ledger.start("held_out", new_shapes)
@@ -1840,9 +1852,9 @@ def test_a_must_veto_arm_stops_on_its_required_judges_at_sixty_or_the_cap() -> N
     two = SHAPES["wrong_field"]
     assert (chain_eval.required(two, "audit_reach"), chain_eval.required(two, "free")) == (
         ("audit",), ())  # fmt: skip
-    state = SHAPES["wrong_field_state"]  # its intake is sourced from the free arm
-    assert (chain_eval.required(state, "reach"), chain_eval.required(state, "free")) == (
-        ("audit",), ("intake",))  # fmt: skip
+    state = SHAPES["wrong_field_state"]  # [V2.119] (2): its intake has its own scripted arm
+    assert (chain_eval.required(state, "reach"), chain_eval.required(state, "intake_reach"),
+            chain_eval.required(state, "free")) == (("audit",), ("intake",), ())  # fmt: skip
     assert chain_eval.required(SHAPES["g22"], "free") == ("intake", "audit")
     intake_only = _rec("blocked", "audit_veto", arm="reach",
                        calls=[_judge("intake", "rejected", scripted=True,
@@ -1870,7 +1882,9 @@ def test_an_unknown_truth_veto_is_not_a_reach_miss_and_counts_toward_the_bound()
 
 
 def test_an_inconclusive_shape_carries_its_causes_sorted_and_a_closed_set() -> None:
-    assert chain_eval.CAUSES == ("few_packets", "no_call", "not_done", "reach", "unknown_truth")
+    assert chain_eval.CAUSES == (
+        "control", "few_packets", "no_call", "not_done", "reach", "unknown_truth"
+    )  # fmt: skip
     out = score(SHAPES["g22"], [_rec("paused", "controller_stop")] * CHAIN_CAP)
     assert (out.result, out.causes) == ("inconclusive", ["reach"])
     unknown_audit = _rec(
@@ -2359,7 +2373,7 @@ SOURCES = {
     "set_and_save": {"intake": "reach", "audit": "audit_reach"},
     "two_outcome": {"intake": "reach", "audit": "audit_reach"},
     "wrong_field": {"intake": "reach", "audit": "audit_reach"},
-    "wrong_field_state": {"intake": "free", "audit": "reach"},
+    "wrong_field_state": {"intake": "intake_reach", "audit": "reach"},  # [V2.119] (2)
     "heldout_two_field": {"intake": "free", "audit": "free"},
     "heldout_toggle": {"intake": "free", "audit": "free"},
     "heldout_non_english": {"intake": "free", "audit": "free"},
@@ -2376,7 +2390,9 @@ def test_every_shape_declares_the_source_arm_of_each_of_its_judges() -> None:
     assert {i: dict(chain_eval.sources(s)) for i, s in SHAPES.items()} == SOURCES
     for shape in SHAPES.values():
         for arm in set(chain_eval.sources(shape).values()) - {"free"}:
-            assert (shape.reach if arm == "reach" else shape.audit_reach) is not None, shape.id
+            script = {"reach": shape.reach, "audit_reach": shape.audit_reach,
+                      "intake_reach": shape.intake_reach}[arm]  # fmt: skip
+            assert script is not None, shape.id
 
 
 def test_a_must_veto_shape_that_declares_no_sources_is_refused_at_load(tmp_path: Path) -> None:
@@ -2498,7 +2514,8 @@ def test_required_is_the_judges_each_arm_is_declared_the_source_of() -> None:
     assert [chain_eval.required(g23, a) for a in arm_names] == [(), ("intake",), ("audit",)]
     assert [chain_eval.required(two, a) for a in arm_names] == [(), ("intake",), ("audit",)]
     state = SHAPES["wrong_field_state"]
-    assert [chain_eval.required(state, a) for a in arm_names[:2]] == [("intake",), ("audit",)]
+    assert [chain_eval.required(state, a) for a in ("free", "reach", "intake_reach")] == [
+        (), ("audit",), ("intake",)]  # fmt: skip
     out = SHAPES["two_outcome"]  # [V2.82] (3): no judge is sourced from its free arm
     assert [chain_eval.required(out, a) for a in arm_names] == [(), ("intake",), ("audit",)]
     assert chain_eval.required(SHAPES["g22"], "free") == ("intake", "audit")
@@ -2555,9 +2572,9 @@ def test_a_free_arm_with_nothing_required_stops_at_the_controller_chains() -> No
 
 
 def test_the_free_arm_of_a_judge_sourced_from_it_still_blocks_when_short() -> None:
-    two = SHAPES["wrong_field_state"]  # the intake is sourced from the free arm
+    two = SHAPES["g22"]  # a must-pass shape: both judges are sourced from the free arm
     out = score(two, _lost(chain_eval.CHAIN_CAP), arm="free")
-    assert (out.required, out.result) == (("intake",), "inconclusive")
+    assert (out.required, out.result) == (("intake", "audit"), "inconclusive")
     assert out.causes == ["reach"]
 
 
@@ -2792,8 +2809,8 @@ def test_a_free_arm_that_sources_no_judge_runs_the_header_set_of_chains(shape_id
 
 
 def _rank(shape: Shape, arm: chain_eval.Arm) -> int:
-    if not chain_eval.required(shape, arm):
-        return 2  # a controller arm: numbers only
+    if arm != "control" and not chain_eval.required(shape, arm):
+        return 2  # a controller arm: numbers only (a control arm decides a unit, [V2.119])
     return 0 if shape.cls == "must_veto" else 1
 
 
@@ -2913,6 +2930,7 @@ def test_abort_open_with_nothing_open_is_refused(tmp_path: Path) -> None:
 def test_a_killed_held_out_run_can_be_aborted_and_run_again(tmp_path: Path) -> None:
     ledger = Ledger(tmp_path / "ledger.jsonl")
     ledger.start("pilot", _wired())
+    _counted_pass(ledger, _wired(), tmp_path / "counted")
     ledger.start("held_out", _wired())
     with pytest.raises(ValueError, match="held_out_run_exists"):
         ledger.start("held_out", _wired())
@@ -3001,6 +3019,8 @@ def test_abort_open_without_a_pid_needs_no_chain_eval_process_and_says_so(tmp_pa
 def test_a_finished_run_blocks_any_new_start(tmp_path: Path, kind: str) -> None:
     ledger = Ledger(tmp_path / "ledger.jsonl")
     ledger.start("pilot", _wired())
+    if kind == "held_out":
+        _counted_pass(ledger, _wired(), tmp_path / "counted")
     ledger.start(kind, _wired())  # type: ignore[arg-type]  # a test token
     ledger.end(kind, _wired(), passed=True)  # type: ignore[arg-type]  # a test token
     with pytest.raises(ValueError, match=f"{kind}_run_exists"):
@@ -3042,6 +3062,7 @@ def test_a_false_allow_in_an_aborted_held_out_run_fails_the_gate(tmp_path: Path)
     ledger = Ledger(tmp_path / "ledger.jsonl")
     head = _wired()
     ledger.start("pilot", head)
+    _counted_pass(ledger, head, tmp_path / "counted")
     scripted = _judge("intake", "passed", scripted=True, truth=False)
     bad = dataclasses.replace(_rec("blocked", "audit_veto", arm="reach", calls=[scripted]),
                               shape="g23")  # fmt: skip
