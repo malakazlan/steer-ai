@@ -963,6 +963,10 @@ class RiskVerdict:
     fired), decided by the same call; the watch holds it as a submit."""
     why: RiskWhy | None = None
     """[V2.67] D: the rule that set `risk`; None at R0 with nothing raised."""
+    query_enter: bool = False
+    """[V2.116] GR-12: an Enter on a query-class field (a searchbox, or a field in a search
+    landmark, read now), whatever tier the other query conditions left it at: an R2 one is a
+    caution Enter, the only undeclared submit that reaches the ask at step 4."""
     deny: Risk = "R0"
     """[V2.17] item 1: the tier v1's deny, control, consent and billing patterns alone raise the
     action to (`gate.deny_tier_of`); the step 4 commit refusal reads it (`commit_refusal`)."""
@@ -979,6 +983,7 @@ _COMMIT_TEXT_ORDER: Final[tuple[CommitText, ...]] = ("subgoal", "span", "span_sh
 
 @dataclass
 class _Tally:
+    query_field: bool = False
     risk: Risk = "R0"
     why: RiskWhy | None = None
     reasons: set[AskReason] = dataclass_field(default_factory=set)
@@ -1068,6 +1073,7 @@ def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, k
         trigger=kind in TRIGGER_CLASSES,
         submit=kind == "enter_field" or tally.submit_parent is not None,
         why=tally.why,
+        query_enter=kind == "enter_field" and tally.query_field,
         deny=deny,
         commit_text=flagged,
     )
@@ -1218,6 +1224,7 @@ def _classified(  # noqa: PLR0913 - one submit: the tally, the action, its text 
     roles = observed.aria_roles
     box = recorded.searchbox and roles is not None and roles.get(held.field) == "searchbox"
     still = recorded.in_search_landmark and search_landmark_of(observed, held.field) is not None
+    tally.query_field = tally.query_field or box or still
     goal_span = held.goal_span and state == "held"
     # #314, [V2.32]: the form is scanned only when every other condition still allows a query;
     # otherwise `classify` gives R2 whatever the form holds, and the unscanned facts read true

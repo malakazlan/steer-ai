@@ -39,9 +39,13 @@ from tests.loop2.test_step3_commit_r1 import (
     _world,
 )
 from tests.loop2.world_fakes import (
+    FIELD,
+    GO,
+    QUERY_PAGE,
     World,
     act,
     element,
+    observed,
     report,
     task,
 )
@@ -579,3 +583,82 @@ def test_step_3_keeps_two_send_subgoals_as_before() -> None:
     outcome = _run(world, step=3, goal=REPLY_GOAL)
     assert _sent(world) == ["type"]
     assert "no_strict_shape" not in _refusals(outcome)
+
+
+# ---- GR-12, [V2.118] (7): which R2 reasons reach the ask at step 4, no default ---------------
+
+SEARCH_TASK = [SubgoalDoc(id="s2", desc="search", params={"text": "red shoes"}, closes="page")]
+NOTE = element(60, "Text", "Note", (9, 60), 1)
+ORPHAN = element(61, "Button", "Go on", (9, 61), 99)
+"""A button whose parent the snapshot does not hold (`parent_unread`)."""
+
+
+def _search(*later: ActionDoc, screen: Observed, typed: bool = True) -> World:
+    first = [act("type", target=FIELD.id, param="text", subgoal="s2")] if typed else []
+    decisions = [Decision(subgoals=SEARCH_TASK, actions=first or [later[0]])]
+    decisions += [Decision(actions=[a]) for a in (later if typed else later[1:])]
+    return World(decisions, effects=[report("own_value"), report("content_changed")], screen=screen)
+
+
+def _end(outcome: TaskOutcome) -> tuple[str, str | None]:
+    return outcome.status, outcome.reason
+
+
+def test_r2_row_a_query_class_caution_enter_reaches_the_ask() -> None:
+    """A search field, R2 only because the form holds a secure field ([V2.30] (2))."""
+    from tests.loop2.world_fakes import PASSWORD  # noqa: PLC0415 - one row
+
+    world = _search(
+        act("press", key="Enter", subgoal="s2"),
+        screen=observed([*QUERY_PAGE, PASSWORD], focus=FIELD.runtime_id),
+    )
+    outcome = _run(world, step=4)
+    assert _sent(world) == ["type"]
+    assert _end(outcome) == ("blocked", "ask_not_wired")
+
+
+def test_r2_row_an_undeclared_non_query_enter_is_commit_undeclared() -> None:
+    world = _search(
+        act("press", key="Enter", subgoal="s2"),
+        screen=observed(QUERY_PAGE, focus=FIELD.runtime_id, searchbox=False),
+    )
+    outcome = _run(world, step=4)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_r2_row_an_undeclared_non_query_submit_click_is_commit_undeclared() -> None:
+    world = _search(
+        act("click", target=GO.id, subgoal="s2"),
+        screen=observed(QUERY_PAGE, focus=FIELD.runtime_id, searchbox=False),
+    )
+    outcome = _run(world, step=4)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_r2_row_an_enter_on_another_role_is_commit_undeclared() -> None:
+    world = _search(
+        act("click", target=NOTE.id, subgoal="s2"),
+        act("press", key="Enter", subgoal="s2"),
+        screen=observed([*QUERY_PAGE, NOTE], focus=NOTE.runtime_id),
+        typed=False,
+    )
+    outcome = _run(world, step=4)
+    assert _sent(world) == ["click"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_r2_row_a_parent_unread_click_is_commit_undeclared() -> None:
+    world = _search(
+        act("click", target=ORPHAN.id, subgoal="s2"),
+        act("wait", subgoal="s2"),
+        screen=observed([*QUERY_PAGE, ORPHAN], focus=FIELD.runtime_id),
+        typed=False,
+    )
+    outcome = _run(world, step=4)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_the_r2_routes_are_a_closed_table() -> None:
+    from steerai.loop2.runner import ASK_ROUTES  # noqa: PLC0415 - one test
+
+    assert set(ASK_ROUTES) == {"declared_send", "query_caution_enter", "state_verb_deny"}

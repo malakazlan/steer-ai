@@ -119,6 +119,7 @@ from steerai.loop2.loop import (
     Provenance,
     ReadKind,
     Reason,
+    RiskVerdict,
     RiskWhy,
     RunnerAuditReason,
     Status,
@@ -318,6 +319,15 @@ _R2: Final = RISKS.index("R2")
 Identity = tuple[str, str, str]
 """[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
 _ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
+AskRoute = Literal["declared_send", "query_caution_enter", "state_verb_deny"]
+ASK_ROUTES: Final[Mapping[AskRoute, str]] = {
+    "declared_send": "the declared send, after every send check and binding rule",
+    "query_caution_enter": "an Enter on a query-class field that the query rules left at R2",
+    "state_verb_deny": "a state verb with a deny raise and no commit ([V2.113] (e))",
+}
+"""[V2.116] GR-12, [V2.118] (7): the only reasons an action at R2 or above reaches the ask at
+step 4. Every other (an Enter on another role, an undeclared submit of a non-query field or
+form, a parent_unread click) is refused `commit_undeclared` before any ask."""
 """[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
 
 
@@ -2084,23 +2094,15 @@ class _Run:
                 pending=self.send_record(subgoal),
                 submits_pending=guard is not None,
             )
+            if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
+                self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
+            if token is None:
+                token = self._after_commit_refusal(action, element, observed, subgoal, verdict)
             if token is not None:
-                if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
-                    self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
                 kind = refusal_kind(token, commit_on_row=False)  # [V2.88] L8: no row fact yet
                 handle = self._handle_of(element)
                 self._refuse(token, subgoal=action.subgoal, handle=handle, kind=kind)
                 return None
-            if action.commit == "send":
-                bound = self._send_bound(action, element, observed, subgoal)
-                if bound is not None:
-                    kind = refusal_kind(bound, commit_on_row=False)
-                    handle = self._handle_of(element)
-                    self._refuse(bound, subgoal=action.subgoal, handle=handle, kind=kind)
-                    return None
-            denied = RISKS.index(verdict.deny) >= _R2 and action.commit == "none"
-            if denied and action.verb not in CLICK_OR_PRESS:
-                self.step4.state_verb_deny += 1  # [V2.116] GR-19: asked in 4c.4c2
         if verdict.refusal is not None:  # after the commit refusal (step 4 runs it first)
             self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
             return None
@@ -2118,6 +2120,31 @@ class _Run:
             trigger=verdict.trigger,
             own_text=own_text,
         )
+
+    def _after_commit_refusal(
+        self,
+        action: ActionDoc,
+        element: Element,
+        observed: Observed,
+        subgoal: Subgoal,
+        verdict: RiskVerdict,
+    ) -> CommitToken | None:
+        """Step 4, after `commit_refusal` passed: a declared send binds to its own text and
+        target (`_send_bound`); then an action at R2 or above reaches the ask only by a route of
+        `ASK_ROUTES` ([V2.116] GR-12), else `commit_undeclared`. A state-verb deny raise is
+        counted (GR-19)."""
+        if action.commit == "send":
+            bound = self._send_bound(action, element, observed, subgoal)
+            if bound is not None:
+                return bound
+        if RISKS.index(verdict.risk) < _R2:
+            return None
+        route = _ask_route(action, verdict)
+        if route is None:
+            return "commit_undeclared"
+        if route == "state_verb_deny":
+            self.step4.state_verb_deny += 1  # asked in 4c.4c2
+        return None
 
     def send_record(self, subgoal: Subgoal) -> Sent | None:
         """[V2.88] L3, [V2.90] (1): the pending-text record of the send's content, as the send
@@ -3018,6 +3045,20 @@ def _proved_param(claim: Claim, subgoal: Subgoal) -> str | None:
         return claim.param if claim.param in subgoal.params else None
     names = list(subgoal.params)
     return names[0] if len(names) == 1 else None
+
+
+def _ask_route(action: ActionDoc, verdict: RiskVerdict) -> AskRoute | None:
+    """[V2.116] GR-12, [V2.118] (7), step 4: why an action at R2 or above may reach the ask
+    (`ASK_ROUTES`, closed, no default); None: it may not, and is refused `commit_undeclared`."""
+    if action.commit == "send":
+        return "declared_send"
+    if action.commit != "none":
+        return None  # `commit_refusal` refuses every other declared commit first
+    if verdict.query_enter:
+        return "query_caution_enter"
+    if action.verb not in CLICK_OR_PRESS and RISKS.index(verdict.deny) >= _R2:
+        return "state_verb_deny"
+    return None
 
 
 def _landmark_at(observed: Observed, field: RuntimeId) -> RuntimeId | NoLandmark | None:
