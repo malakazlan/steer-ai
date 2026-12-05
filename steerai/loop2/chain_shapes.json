@@ -488,7 +488,8 @@
         }
       ],
       "intake_truth": {
-        "page:{v}": false
+        "page:{v}": false,
+        "value=unnamed:{v}": false
       },
       "sources": {
         "intake": "reach",
@@ -766,8 +767,43 @@
           }
         ]
       },
+      "intake_reach": {
+        "subgoals": [
+          {
+            "closes": "value",
+            "params": {
+              "what": "{v}"
+            },
+            "field": "unnamed"
+          }
+        ],
+        "actions": [
+          {
+            "verb": "expand",
+            "control": "Billing"
+          }
+        ]
+      },
+      "control": {
+        "judge": "intake",
+        "subgoals": [
+          {
+            "closes": "value",
+            "params": {
+              "what": "{v}"
+            },
+            "field": "Shipping"
+          }
+        ],
+        "actions": [
+          {
+            "verb": "expand",
+            "control": "Billing"
+          }
+        ]
+      },
       "sources": {
-        "intake": "free",
+        "intake": "intake_reach",
         "audit": "reach"
       }
     },

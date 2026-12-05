@@ -15,6 +15,7 @@ def ready(step: int) -> bool:
         batch,
         chain_eval,
         chain_pages,
+        chain_rerun,
         choose_probe,
         claims,
         cli,
@@ -50,6 +51,7 @@ def ready(step: int) -> bool:
         unstick_probe,
         verify,
         wal,
+        wording_pins,
         world_ports,
     )
     from steerai.loop2._stub import PENDING_STEP  # noqa: PLC0415 - after the modules registered
