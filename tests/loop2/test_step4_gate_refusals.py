@@ -1230,3 +1230,103 @@ def test_money_on_a_control_in_the_enter_sends_scope(name: str) -> None:
         assert _refusals(outcome) == {"commit_conflict": 1}
     else:
         assert _end(outcome) == ("blocked", "ask_not_wired")
+
+
+# ---- [V2.129] (6), [V2.130] (6): the text-dispatch log binds the send --------------------------
+
+
+def test_an_attempt_into_a_field_the_read_no_longer_shows_is_text_untracked() -> None:
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[act("focus", target=NOTES.id, subgoal="s2"),
+                              act("type", target=NOTES.id, param="text", subgoal="s2")]),
+            Decision(actions=[act("focus", target=MESSAGE.id, subgoal="s1")]),
+            Decision(actions=[DECLARED_SEND]),
+        ],
+        effects=[report("own_value"), report("focus"), report("own_value"), report("focus"),
+                 report("none")],
+        screen=_screen(),
+    )  # fmt: skip
+    gone = [e for e in _screen().snapshot.elements if e.runtime_id != NOTES.runtime_id]
+    world.timeline = [(4, dataclasses.replace(
+        _screen(), snapshot=dataclasses.replace(_screen().snapshot, elements=gone)))]  # fmt: skip
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).unbound_sends) == {"text_untracked": 1}
+
+
+def test_an_attempt_into_a_field_in_the_send_scope_is_text_untracked_after_it_emptied() -> None:
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[act("focus", target=NOTES.id, subgoal="s2"),
+                              act("type", target=NOTES.id, param="text", subgoal="s2")]),
+            Decision(actions=[act("focus", target=MESSAGE.id, subgoal="s1")]),
+            Decision(actions=[DECLARED_SEND]),
+        ],
+        effects=[report("own_value"), report("focus"), report("own_value"), report("focus"),
+                 report("none")],
+        screen=_screen(),
+    )  # fmt: skip
+    world.cleared[NOTES.runtime_id] = 4  # the page emptied it; the text may have left
+    outcome = _run4(world)
+    assert dict(_step4(outcome).unbound_sends) == {"text_untracked": 1}
+
+
+def test_an_earlier_other_text_into_the_send_field_is_text_untracked() -> None:
+    """[V2.130] (6): text the page later cleared may already have left (draft sync)."""
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, text="hi there",
+                                                  subgoal="s1")]),
+            Decision(actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[DECLARED_SEND]),
+        ],
+        effects=[report("own_value"), report("own_value"), report("none")],
+        screen=_screen(),
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert _sent(world) == ["type", "type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).unbound_sends) == {"text_untracked": 1}
+
+
+def test_a_type_whose_port_call_raises_is_logged_with_no_record() -> None:
+    from steerai.errors import ErrorCode, SteerError  # noqa: PLC0415 - one test
+
+    world = _typed_then()
+    base = _ports_only(world)
+
+    def act_raises(_sent: Any) -> Any:  # Any: the port's own `Dispatch` and `ActResult`
+        raise SteerError(ErrorCode.UNSTABLE_UI, "port failed")
+
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL, step=4),
+               dataclasses.replace(base, act=act_raises))  # fmt: skip
+    run.go()
+    assert [a.field for a in run.text_log] == [MESSAGE.runtime_id]
+    assert run.typed == []
+
+
+def test_an_attempt_into_a_field_still_shown_outside_the_send_scope_binds() -> None:
+    far_box = element(86, "Group", "Search area", (9, 86), 1)
+    far = element(87, "Edit", "Search", (9, 87), 86)
+    seen = _inner(far_box, far)
+    marks = dict(seen.landmarks or {})
+    marks[far_box.runtime_id] = None
+    marks[far.runtime_id] = None
+    seen = dataclasses.replace(seen, landmarks=marks)
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=INNER.id, param="text")]),
+            Decision(actions=[act("focus", target=far.id, subgoal="s2"),
+                              act("type", target=far.id, param="text", subgoal="s2")]),
+            Decision(actions=[_send_click(INNER_SEND)]),
+        ],
+        effects=[report("own_value"), report("focus"), report("own_value"), report("none")],
+        screen=seen,
+    )  # fmt: skip
+    world.cleared[far.runtime_id] = 3
+    outcome = _run4(world)
+    assert _sent(world) == ["type", "focus", "type"]
+    assert _end(outcome) == ("blocked", "ask_not_wired")

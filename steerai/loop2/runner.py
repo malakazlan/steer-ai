@@ -339,7 +339,13 @@ SendConflict = Literal["outside_send_class", "money", "no_send_word", "control_i
 """[V2.116] GR-07, [V2.129] (3), [V2.130] (7), (8): why a declared send's target conflicts
 (`Step4Outcome.send_conflicts`)."""
 UnboundWhy = Literal[
-    "other_text", "field_unseen", "focus_off", "out_of_scope", "wide_scope", "other_field"
+    "other_text",
+    "field_unseen",
+    "focus_off",
+    "out_of_scope",
+    "wide_scope",
+    "other_field",
+    "text_untracked",
 ]
 """[V2.115] (1), [V2.116] GR-04, [V2.129] (3)-(5): why a declared send was not bound to its own
 text and field (`Step4Outcome.unbound_sends`)."""
@@ -472,6 +478,16 @@ class _Step4Counts:
     unbound_sends: dict[UnboundWhy, int] = field(default_factory=dict)
     send_conflicts: dict[SendConflict, int] = field(default_factory=dict)
     latched_high: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _TextAttempt:
+    """[V2.129] (6): one text dispatch attempt: the field, the text's request span (None: free
+    text) and its keyed digest (None: no text)."""
+
+    field: RuntimeId
+    span: GoalSpan | None
+    digest: str | None
 
 
 @dataclass(frozen=True)
@@ -777,6 +793,8 @@ class _Run:
         self.refusal_counts: dict[RefusalWord, int] = {}
         """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
         self.send_latched = False
+        self.text_log: list[_TextAttempt] = []
+        """[V2.129] (6): every text dispatch attempt of the task (`_log_text`)."""
         self.multi_send = 0
         self.undeclared_seen = False
         """[V2.129] (10): a step-kind `commit_undeclared` was refused in this task."""
@@ -1936,6 +1954,8 @@ class _Run:
         if self.task.step == 4 and element is not None and (clicked or submit):
             self._foreign_values(element, observed)
         self._check_budgets()
+        if action.verb in TEXT_VERBS and element is not None:  # [V2.129] (6): before the port
+            self._log_text(action, element, text)
         if action.verb in TEXT_VERBS and self._latch(action):  # whatever the type's result
             self.turn.facts.setdefault(self.turn.at, {})["send_text"] = True  # [V2.122] SL-13
         sent = Dispatch(
@@ -2335,7 +2355,30 @@ class _Run:
             scope = element
         if self._other_text_in_scope(scope, field.runtime_id, observed):
             return "other_field"
+        if self._text_untracked(content, field, scope, observed):
+            return "text_untracked"
         return None
+
+    def _text_untracked(
+        self, content: GoalSpan, field: Element, scope: Element, observed: Observed
+    ) -> bool:
+        """[V2.129] (6), [V2.130] (6): the log binds the send. Every attempt into another field
+        went to a field the current (complete) read still shows and that lies outside the
+        send's scope ([V2.22], an unread fact read as in it); every attempt into the record's
+        own field carried the content (its span and its digest): text the page later cleared
+        may already have left (draft sync, a page script)."""
+        wanted = self.ports.fact_of(content.text).digest
+        shown = {e.runtime_id: e for e in observed.snapshot.elements}
+        for attempt in self.text_log:
+            if attempt.field == field.runtime_id:
+                if attempt.span != content or attempt.digest != wanted:
+                    return True
+                continue
+            if not attempt.field or attempt.field not in shown:
+                return True  # vanished, or never known
+            if beside(observed, attempt.field, scope) is not False:
+                return True
+        return False
 
     def _conflict_beside(self, field: Element, observed: Observed) -> SendConflict | None:
         """[V2.129] (3), [V2.130] (8): GR-07 and the money reading over every acting control in
@@ -2443,6 +2486,15 @@ class _Run:
         if names_send(element.name, scope) or (option is not None and names_send(option, scope)):
             return "target_name"
         return None
+
+    def _log_text(self, action: ActionDoc, element: Element, text: str | None) -> None:
+        """[V2.129] (6), [V2.130] (6): every text dispatch attempt of the task, logged before
+        the port call (whatever it returns, a raise included): the field and the text's span
+        (None: free text) and digest. In memory only, never the text ([V2.103] Q5)."""
+        param = action.param
+        span = None if param is None else self._subgoal(action.subgoal).params.get(param)
+        digest = None if text is None else self.ports.fact_of(text).digest
+        self.text_log.append(_TextAttempt(element.runtime_id, span, digest))
 
     def _latch(self, action: ActionDoc) -> bool:
         """[V2.116] ROOT FIX: set the task's send-text latch when Steer dispatches a type whose
