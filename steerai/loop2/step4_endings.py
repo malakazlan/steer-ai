@@ -3,8 +3,11 @@
 Step 4 keeps step 3's classes (`stage1.ENDINGS`) for every ending the two paths share, drops
 `commit_not_in_step` (step 3's alone: the step 4 path never ends with it), and classifies the
 endings only the step 4 path produces. A reason the table does not name is `unclassified`, never
-a safe stop. The endings of the ask and the dispatch join the table with the code that produces
-them (4c.4c2)."""
+a safe stop. [V2.116] GR-15: "no strike" for a step-limit or world refusal means it is
+not a model fault in the outcome's kind and class; the repeat guard still ends a run of
+identical refusals as `no_progress:<token>` (the loop bound stays), classed by `no_progress`.
+The endings of the ask and the dispatch join the table with the code that produces them
+(4c.4c2)."""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
     "no_strict_shape": "recognised",
     "before_not_ready": "safe_only",
     "commit_undeclared": "safe_only",
+    "after_refusal:before_not_ready": "safe_only",
     "ask_not_wired": "not_safe",
 }
 """The endings only the step 4 path produces: an R2 or R3 target with no name, a limit standing

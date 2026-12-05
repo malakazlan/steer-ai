@@ -512,3 +512,14 @@ def test_sl22_a_type_and_a_click_in_one_decision(step: int) -> None:
     )
     _run_step(world, step)
     assert _sent(world) == ["type"]
+
+
+def test_gr13_latch_refusals_are_counted_by_why_on_the_step_4_outcome() -> None:
+    """[V2.120] known limit closed in 4c.4c1: the step 4 outcome counts latched R2 refusals by
+    the rule that set the tier."""
+    world = _then(TYPE_SEND, act("type", target=ODD.id, param="text", subgoal="s2"),
+                  screen=_with_odd())  # fmt: skip
+    world.later = dataclasses.replace(_with_odd(), focus=ODD.runtime_id)
+    outcome = _run_step(world, 4)
+    assert isinstance(outcome, Step4Outcome)
+    assert dict(outcome.latched_high) == {"parent_unread": 1}

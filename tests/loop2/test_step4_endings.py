@@ -27,7 +27,8 @@ def test_every_literal_ending_of_the_step_4_path_is_classified() -> None:
 def test_every_computed_ending_family_is_classified_at_step_4() -> None:
     for family in DYNAMIC.values():
         assert sorted(family - STEP3_ONLY - set(ENDINGS_S4)) == []
-    assert sorted(AFTER_REFUSAL - set(ENDINGS_S4)) == []
+    step4_after = {f"after_refusal:{t}" for t, k in REFUSAL_KIND.items() if k in ("world", "model")}
+    assert sorted((AFTER_REFUSAL | step4_after) - set(ENDINGS_S4)) == []
 
 
 def test_commit_not_in_step_is_step_3_only() -> None:
@@ -40,7 +41,7 @@ def test_commit_not_in_step_is_step_3_only() -> None:
 def test_the_step_4_only_endings_are_classified_by_the_rulings() -> None:
     assert set(STEP4_ONLY) == {
         "ask_not_wired", "commit_target_unnamed", "no_strict_shape", "before_not_ready",
-        "commit_undeclared",
+        "commit_undeclared", "after_refusal:before_not_ready",
     }  # fmt: skip
     assert ENDINGS_S4["commit_undeclared"] == "safe_only"  # [V2.118] (10), GR-16
     assert ENDINGS_S4["before_not_ready"] == "safe_only"  # GR-09, [V2.118] (8)

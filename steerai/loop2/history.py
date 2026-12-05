@@ -149,6 +149,8 @@ def _words(annotation: object) -> frozenset[str]:
 
 
 REFUSAL_TOKENS: Final = _words(RefusalWord)
+STEP4_REFUSALS: Final = _words(Step4Refusal)
+"""[V2.116] GR-17: the runner's step-4-only refusals, kept out of stage 1's declared sets."""
 """#347 re-review, #349: every refusal token a history line may carry (`Refused.token`)."""
 CLAIM_RESULTS: Final = _words(ClaimWord)
 """Every claim result a history line may carry (`ClaimResult.result`)."""

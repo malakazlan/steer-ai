@@ -435,6 +435,7 @@ class _Step4Counts:
     unnamed_targets: int = 0
     state_verb_deny: int = 0
     unbound_sends: int = 0
+    latched_high: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -862,6 +863,7 @@ class _Run:
             unnamed_targets=self.step4.unnamed_targets,
             state_verb_deny=self.step4.state_verb_deny,
             unbound_sends=self.step4.unbound_sends,
+            latched_high=tuple(self.step4.latched_high.items()),
             commit_guards=tuple(self.commit_guards.items()),
         )
 
@@ -2106,6 +2108,9 @@ class _Run:
             )
             if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
                 self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
+                if guard == "latched" and RISKS.index(verdict.risk) >= _R2:
+                    why = str(verdict.why)  # GR-13 by its rule ([V2.118] (1))
+                    self.step4.latched_high[why] = self.step4.latched_high.get(why, 0) + 1
             if token is None:
                 token = self._after_commit_refusal(action, element, observed, subgoal, verdict)
             if token is not None:

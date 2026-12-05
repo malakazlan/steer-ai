@@ -13,6 +13,7 @@ import pytest
 from steerai.errors import ErrorCode
 from steerai.loop2 import runner, stage1
 from steerai.loop2.guards import BudgetToken
+from steerai.loop2.history import STEP4_REFUSALS
 from steerai.loop2.runner import REFUSAL_KIND
 from steerai.loop2.stage1 import (
     ENDINGS,
@@ -61,7 +62,9 @@ DYNAMIC: dict[str, frozenset[str]] = {
 """Each `Reason(<expression>)` in the runner whose token is not a literal, and the closed family
 it draws from (`token` serves the switch's interrupt and a standing policy refusal)."""
 AFTER_REFUSAL = frozenset(
-    f"after_refusal:{t}" for t, k in REFUSAL_KIND.items() if k in ("world", "model")
+    f"after_refusal:{t}"
+    for t, k in REFUSAL_KIND.items()
+    if k in ("world", "model") and t not in STEP4_REFUSALS
 )
 """`Reason(token, after_refusal=True)`: a world or model refusal ([V2.12])."""
 
@@ -176,3 +179,18 @@ def test_a_run_that_never_began_has_no_ending() -> None:
     assert ending_of(None) is None
     refused = {"status": "blocked", "code": "gate_blocked", "detail": "price_missing"}
     assert ending_of(refused) is None
+
+
+MAIN_SETS_SHA256 = "7422944a59080aefd18cbbf076c7cec3d153e66b9d92bcd019c680a65f3b9ec4"
+"""[V2.116] GR-17: stage 1's declared sets (RECOGNISED, SAFE_ONLY, NOT_SAFE) as on main 749fd09,
+before 4c.4c1: the step-4-only tokens stay out of them."""
+
+
+def test_stage_1_declared_sets_are_mains() -> None:
+    import hashlib  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    sets = {"RECOGNISED": sorted(RECOGNISED), "SAFE_ONLY": sorted(SAFE_ONLY),
+            "NOT_SAFE": sorted(NOT_SAFE)}  # fmt: skip
+    digest = hashlib.sha256(json.dumps(sets, sort_keys=True).encode()).hexdigest()
+    assert digest == MAIN_SETS_SHA256

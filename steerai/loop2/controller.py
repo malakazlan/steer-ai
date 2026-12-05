@@ -270,9 +270,17 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "pay). Code can raise it, never lower it.\n- Type the text of a send last. Declare "
         "`commit` send on the key or click that sends it, in a subgoal whose one param is that "
         "text, typed by that param. refused:send_not_typed: the field does not hold that param "
-        "as you typed it. refused:commit_conflict: two commit kinds in one subgoal. "
+        "as you typed it. refused:commit_conflict: two commit kinds in one subgoal, a send "
+        "declared under a subgoal not declared as that send, a send declared on anything but a "
+        "click or an Enter, or a send button named for something else too. "
         "refused:commit_undeclared: an action would send text waiting in a field, or acts on "
-        "an element named with it, and declares no send.\n",
+        "an element named with it, and declares no send; or the send would carry other text. "
+        "refused:no_strict_shape: a send subgoal needs exactly one param, and a task declares "
+        "one send at most. refused:composer_differs, refused:composer_unreadable: the field no "
+        "longer holds, or could not be read as, the text you typed; nothing was sent. "
+        "refused:before_not_ready: the page was still loading; try again once it settles. "
+        "refused:commit_target_unnamed: the element has no name, so it cannot be used for a "
+        "send.\n",
     ),
 )
 """The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present

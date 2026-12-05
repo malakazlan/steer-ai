@@ -776,6 +776,9 @@ class Step4Outcome(TaskOutcome):
     not_settled: int = 0
     """[V2.105] CR-06: content_present claims not judged because the listing was not a stable,
     settled full read (`not_settled`, no strike)."""
+    latched_high: tuple[tuple[str, int], ...] = ()
+    """[V2.118] (1), [V2.120]: latch refusals of an act at R2 or above (GR-13), by the rule that
+    set its tier (`RiskWhy`), in the order first seen."""
     state_verb_deny: int = 0
     """[V2.113] (e), [V2.116] GR-19: state-verb actions with a deny-word raise and no commit
     declared that passed every refusal toward the ask (asked in 4c.4c2, counted now)."""
