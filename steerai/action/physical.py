@@ -413,9 +413,15 @@ class PhysicalExecutor:
             raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, moved_detail or "covered")
         hit = inputs.runtime_id_at(*target.point)
         if hit in target.subtree:
-            refusal = None if check is None else check(hit)
+            if check is None:
+                return
+            refusal = check(hit)
             if refusal is not None:
                 raise RefusalError(ErrorCode.GATE_BLOCKED, refusal)
+            # the check's live reads take time: read the point again, so the gap before the
+            # button goes down is one read, as without a check ([V2.124] (c))
+            if inputs.runtime_id_at(*target.point) != hit:
+                raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, moved_detail or "target_moved")
             return
         if moved_detail is not None:
             raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, moved_detail)

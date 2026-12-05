@@ -290,10 +290,32 @@ def test_a_focus_on_a_document_whose_centre_is_a_link_clicks_nothing() -> None:
 
 def test_a_link_that_slides_under_the_point_by_the_last_look_clicks_nothing() -> None:
     """Admission saw plain text; the last look before the button goes down sees the link."""
-    port, inputs = _rig([TEXT.runtime_id, LINK.runtime_id])
+    port, inputs = _rig([TEXT.runtime_id, TEXT.runtime_id, LINK.runtime_id])  # read, re-read
     result = port.act(_dispatch("focus", PAGE_DOC))
     assert inputs.clicks == []
     assert result.action.evidence["detail"] == FOCUS_WOULD_ACTIVATE
+
+
+@pytest.mark.parametrize("on_read", [1, 2])
+def test_the_element_under_the_point_changing_during_the_check_clicks_nothing(
+    on_read: int,
+) -> None:
+    """[V2.124] (c): the pattern reads take time; the point is read again after a passing
+    check, so the gap before the button goes down is one read, as in v1. `on_read` 1: during
+    admission's check; 2: during the last look's."""
+
+    class Sliding(Patterns):
+        def __call__(self, element: Element) -> frozenset[str] | None:
+            seen = super().__call__(element)
+            if self.read.count(TEXT.id) == on_read:
+                inputs.hits = [LINK.runtime_id]  # a link slides under the point now
+            return seen
+
+    port, inputs = _rig([TEXT.runtime_id], Sliding())
+    result = port.act(_dispatch("focus", PAGE_DOC))
+    assert inputs.clicks == []
+    assert result.delivery is Delivery.NOT_DELIVERED
+    assert result.action.evidence["detail"] == "target_moved"
 
 
 def test_a_focus_on_plain_text_inside_the_document_is_clicked() -> None:
@@ -305,9 +327,20 @@ def test_a_focus_on_plain_text_inside_the_document_is_clicked() -> None:
 def test_v1s_click_is_unchanged_a_link_inside_the_target_is_still_hit() -> None:
     """v1's own path: no hit check, any element inside the target is the target's."""
     _semantic, physical = _real_executors(guarded=False)
-    physical._inputs.hits = [LINK.runtime_id]
+    inputs = physical._inputs
+    inputs.hits = [LINK.runtime_id]
+    reads: list[tuple[int, int]] = []
+    read = inputs.runtime_id_at
+
+    def counted(x: int, y: int) -> tuple[int, ...]:
+        reads.append((x, y))
+        hit: tuple[int, ...] = read(x, y)
+        return hit
+
+    inputs.runtime_id_at = counted
     result = physical.execute(PhysicalAction("click", PAGE_DOC.id), SNAP)
-    assert physical._inputs.clicks == [CENTRE]
+    assert inputs.clicks == [CENTRE]
+    assert len(reads) == 3  # admission, last look, after the click: no re-read without a check
     assert result.delivery is Delivery.DELIVERED_UNVERIFIED
 
 

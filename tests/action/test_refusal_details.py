@@ -65,6 +65,8 @@ DYNAMIC = Counter(
         ("action/physical.py", "PhysicalExecutor._hit_test", "detail"): 1,
         ("action/physical.py", "PhysicalExecutor._hit_test", "moved_detail"): 1,
         ("action/physical.py", "PhysicalExecutor._hit_test", "refusal"): 1,  # `hit_check`
+        ("action/physical.py", "PhysicalExecutor._hit_test", "moved_detail or 'target_moved'"):
+            1,  # the point read again after a passing `hit_check`
         ("action/physical.py", "PhysicalExecutor._hit_test", "moved_detail or 'covered'"): 1,
         ("action/physical.py", "PhysicalExecutor._press", "_unfocused_detail(snapshot, focused)"):
             1,
