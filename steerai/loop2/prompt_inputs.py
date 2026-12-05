@@ -25,7 +25,7 @@ from typing import Any, Final
 from steerai.errors import SteerError
 from steerai.loop2 import controller
 from steerai.loop2.controller import (
-    AUDIT_PROMPT_VERSION,
+    AUDIT_PROMPT_VERSION_BY_STEP,
     TOKENS_PER_BYTE,
     AskModel,
     ControllerError,
@@ -44,7 +44,7 @@ from steerai.loop2.decide_port import MODEL_REFUSAL, DecideCalls
 from steerai.loop2.history import HistoryRecord
 from steerai.loop2.listing import LISTING_CAP, Listing, select_listing, words_of
 from steerai.loop2.loop import Audited, AuditView, Decided, IntakeView, TokenUsage, TurnView
-from steerai.loop2.task import Status, Subgoal, known_params
+from steerai.loop2.task import Status, Step, Subgoal, known_params
 from steerai.world.effects import Observed
 
 CALIBRATION_MARGIN: Final = 1.1
@@ -142,13 +142,15 @@ def make_decide(
     goal: str,
     task_fence: str,
     on_rejected: Callable[[dict[str, Any]], None] | None = None,
+    step: Step = 3,
 ) -> Callable[[TurnView], Decided]:
     """`Ports.decide` for one task: each turn's inputs through `controller.decide`, with the
     turn's summed usage. `task_fence` is fixed for the task, so the stable blocks stay
     byte-identical across calls; the screen fence is fresh per call (the controller's).
     [V2.61]: the guard may spend one exact count a turn (`DecideCalls.count`); each turn's true
     input tokens are held against the bound of the bytes it sent, and a bound that was low is
-    flagged and tightens the ratio for the rest of the task (`calibrated`)."""
+    flagged and tightens the ratio for the rest of the task (`calibrated`).
+    Packet 4c.4 A4: `step` is the task's; it picks the wording, the validation and the version."""
     per_byte = TOKENS_PER_BYTE
     turns = 0
 
@@ -195,6 +197,7 @@ def make_decide(
                     on_rejected=on_rejected,
                     turn=turns,
                     max_calls=view.calls_left,
+                    step=step,
                 )
             )
         except ControllerError as failed:
@@ -221,10 +224,13 @@ def make_decide(
     return port
 
 
-def make_audit(calls: DecideCalls, *, goal: str, task_fence: str) -> Callable[[AuditView], Audited]:
+def make_audit(
+    calls: DecideCalls, *, goal: str, task_fence: str, step: Step = 3
+) -> Callable[[AuditView], Audited]:
     """`Ports.audit` ([V2.64] One): the request, the proof tokens and the final listing through
     `build_audit_prompt`, one call on the decide worker (kill-aware, its usage summed). A failed
-    or unparsed call raises (`ControllerError` carries its usage): the runner vetoes."""
+    or unparsed call raises (`ControllerError` carries its usage): the runner vetoes.
+    Packet 4c.4 A4: `step` picks the rules and the record's version."""
 
     def port(view: AuditView) -> Audited:
         observed = masked(view.observed, view.typed)
@@ -235,13 +241,13 @@ def make_audit(calls: DecideCalls, *, goal: str, task_fence: str) -> Callable[[A
         rows = v2_listing(snapshot, handles=view.handles, focus=observed.focus, listing=listing)
         system, user = build_audit_prompt(
             goal, view.proofs, snapshot.title or "", rows,
-            task_fence=task_fence, screen_fence=secrets.token_hex(16),
+            task_fence=task_fence, screen_fence=secrets.token_hex(16), step=step,
         )  # fmt: skip
         _within_bound(calls, system, user)  # over it: refused before any call
         try:
             doc, usage = calls.turn(lambda ask: parse_audit(ask(system, user)))
         except ControllerError as failed:
-            failed.record = DecideRecord(AUDIT_PROMPT_VERSION, 1, False, True)  # a call was made
+            failed.record = DecideRecord(AUDIT_PROMPT_VERSION_BY_STEP[step], 1, False, True)
             raise
         return Audited(doc.sufficient, doc.reason, usage)
 

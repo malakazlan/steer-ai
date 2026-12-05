@@ -35,7 +35,7 @@ from steerai.loop2.controller import (
 )
 from steerai.loop2.decision import (
     CLAIM_CLOSES,
-    NOT_IN_STEP_VERBS,
+    NOT_IN_STEP_VERBS_BY_STEP,
     ActionDoc,
     Claim,
     Decision,
@@ -129,7 +129,7 @@ from steerai.loop2.query import (
     search_landmark_of,
     top_document_replaced,
 )
-from steerai.loop2.task import UNNAMED, GoalSpan, Subgoal, Task, known_params
+from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
     CarrierFact,
@@ -759,6 +759,7 @@ class _Run:
                     tokens=(),
                     turn=self.turn.number,
                     attempt=0,
+                    step=self.task.step,
                 )
             if not self._intake_passes(decision):  # [V2.68] One: refused before anything freezes
                 observed = self._record_strike(observed)
@@ -981,9 +982,10 @@ class _Run:
             goal=goal,
             first_turn=first,
             known_subgoals=known_params(self.subgoals) if self.frozen else None,
+            step=self.task.step,
         )
         if tokens:
-            self._refuse(*tokens, subgoal=_step_subgoal(decision))
+            self._refuse(*tokens, subgoal=_step_subgoal(decision, self.task.step))
             return observed
         if first and decision.subgoals:
             # packet rev 5 §4: subgoals freeze only on a turn that is not stale, after validate
@@ -1285,7 +1287,7 @@ class _Run:
                     subgoal.closes,
                     how,
                     kind,
-                    _read_token(subgoal, how),
+                    _read_token(subgoal, how, kind),
                     params,
                     subgoal.field,
                 )
@@ -2324,10 +2326,11 @@ def _rated(
     return {**shape, "actions": actions}
 
 
-def _step_subgoal(decision: Decision) -> str | None:
+def _step_subgoal(decision: Decision, step: Step) -> str | None:
     """[V2.42] RT-30: the subgoal a step-limit refusal of this Decision belongs to: the first
-    action whose verb step 3 refuses; None when no action names one."""
-    return next((a.subgoal for a in decision.actions if a.verb in NOT_IN_STEP_VERBS), None)
+    action whose verb `step` refuses (packet 4c.4 A3); None when no action names one."""
+    refused = NOT_IN_STEP_VERBS_BY_STEP[step]
+    return next((a.subgoal for a in decision.actions if a.verb in refused), None)
 
 
 def _counts(usage: TokenUsage | None) -> tuple[int, int, int, int, int] | None:
@@ -2513,9 +2516,13 @@ def _attempt(  # noqa: PLR0913, PLR0917 - one attempt's facts, positional for br
     )
 
 
-def _read_token(subgoal: Subgoal, how: str) -> tuple[ReadKind, str]:
+def _read_token(subgoal: Subgoal, how: str, kind: str) -> tuple[ReadKind, str]:
     """[V2.68] One: what code verified for a proven subgoal, as a closed (kind, detail) pair that
-    the audit's prompt renders (`kind:detail`); no string is built here (#347 decision B)."""
+    the audit's prompt renders (`kind:detail`); no string is built here (#347 decision B).
+    Packet 4c.4 A5: a page subgoal a content_present claim closed reads `content_present:claim`
+    (audit-s4-1's line); `kind` is the proof kind `_proof_lines` gives."""
+    if subgoal.closes == "page" and kind == "content_present":
+        return ("content_present", "claim")
     if subgoal.closes == "value":
         return ("value_read", "equals_param")
     if subgoal.closes == "state":

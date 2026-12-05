@@ -126,10 +126,12 @@ def test_the_run_header_records_step_3_and_its_prompt_versions(
 def test_with_step_4_ready_the_task_and_header_carry_step_4(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The flag's plumbing only: a test `ready` says step 4 is built."""
+    """The flag's plumbing only: a test `ready` says step 4 is built, and test deps say the world
+    builds its ports (packet 4c.4 A7 refuses step 4 otherwise)."""
     seen: list[Task] = []
     monkeypatch.setattr("steerai.loop2.cli.run_task", _canned(seen))
     run = Run(tmp_path)
+    run.deps = dataclasses.replace(run.deps, live_steps=frozenset({3, 4}))
     run("--step", "4")
     header = run.header()
     assert (header["step"], header["prompt_version"], header["audit_prompt_version"]) == (
