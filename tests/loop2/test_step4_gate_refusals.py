@@ -13,7 +13,7 @@ path, [V2.88] L7). The step 4 ports' ask raises when called: every test here ask
 from __future__ import annotations
 
 import dataclasses
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -659,10 +659,15 @@ def test_r2_row_a_parent_unread_click_is_commit_undeclared() -> None:
     assert _refusals(outcome) == {"commit_undeclared": 1}
 
 
-def test_the_r2_routes_are_a_closed_table() -> None:
+def test_the_r2_routes_are_a_closed_table_keyed_by_why() -> None:
+    """[V2.129] (1): keyed by the R2 why, no default row, no boolean."""
+    from steerai.loop2.loop import RiskWhy  # noqa: PLC0415 - one test
     from steerai.loop2.runner import ASK_ROUTES  # noqa: PLC0415 - one test
 
-    assert set(ASK_ROUTES) == {"declared_send", "query_caution_enter", "state_verb_deny"}
+    assert set(ASK_ROUTES) == set(get_args(RiskWhy))
+    assert {why for why, route in ASK_ROUTES.items() if route is not None} == {
+        "commit_declared", "deny_pattern", "query_caution",
+    }  # fmt: skip
 
 
 # ---- [V2.115] (3), GR-10, GR-09, GR-11: readiness first; three in a row; one unnamed rule ----
@@ -758,3 +763,83 @@ def test_a_run_of_commit_undeclared_refusals_ends_no_progress_safe_only() -> Non
     outcome = _run4(world)
     assert (outcome.status, outcome.reason) == ("paused", "no_progress:commit_undeclared")
     assert step4_ending(outcome.status, outcome.reason) == "safe_only"
+
+
+DELETE_FILTER = element(62, "ComboBox", "Delete filter", (9, 62), 1)
+DELETE_MENU = element(63, "Button", "Delete options", (9, 63), 1)
+DELETE_FIELD = element(64, "Edit", "Delete note", (9, 64), 1)
+
+
+def test_r2_row_a_focus_on_a_deny_named_button_is_never_asked() -> None:
+    """[V2.129] (1): a focus is refused before any rating (`focus_needs_field`, [V2.51] (1)); it
+    never reaches a route."""
+    world = _search(
+        act("focus", target=DELETE_MENU.id, subgoal="s2"),
+        screen=observed([*QUERY_PAGE, DELETE_MENU], focus=FIELD.runtime_id),
+        typed=False,
+    )
+    outcome = _run(world, step=4)
+    assert _sent(world) == []
+    assert _refusals(outcome) == {"focus_needs_field": 1}
+
+
+def test_r2_row_a_deny_word_choose_is_never_a_submit_so_it_is_asked() -> None:
+    """[V2.129] (1) asked for a red test of a deny-word choose that is a submit; none exists: a
+    choose is not an activating verb and its ComboBox target is a field ([V2.22] addendum), so
+    `action_class` never makes it a submit. Pinned: it reaches the ask as state_verb_deny."""
+    world = _search(
+        act("choose", target=DELETE_FILTER.id, option="All", subgoal="s2"),
+        screen=observed([*QUERY_PAGE, DELETE_FILTER], focus=FIELD.runtime_id, searchbox=False),
+    )
+    outcome = _run(world, step=4)
+    assert _sent(world) == ["type"]
+    assert _end(outcome) == ("blocked", "ask_not_wired")
+    assert _step4(outcome).state_verb_deny == 1
+
+
+def test_r2_row_gs09_a_state_verb_with_deny_and_submit_is_commit_undeclared() -> None:
+    world = _search(
+        act("expand", target=DELETE_MENU.id, subgoal="s2"),
+        screen=observed([*QUERY_PAGE, DELETE_MENU], focus=FIELD.runtime_id, searchbox=False),
+    )
+    outcome = _run(world, step=4)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_r2_row_gs25_a_query_field_enter_raised_by_parent_unread_is_commit_undeclared() -> None:
+    """The R2 why is parent_unread, not the query caution: the parent left the read after the
+    type."""
+    field = element(65, "Edit", "Search", (9, 65), 66)
+    box = element(66, "Group", "Search box", (9, 66), 1)
+    seen = observed([*QUERY_PAGE, box, field], focus=field.runtime_id)
+    roles = {field.runtime_id: "searchbox"}
+    world = World(
+        [
+            Decision(subgoals=SEARCH_TASK, actions=[act("type", target=field.id, param="text",
+                                                        subgoal="s2")]),
+            Decision(actions=[act("press", key="Enter", subgoal="s2")]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=dataclasses.replace(seen, aria_roles=roles),
+    )  # fmt: skip
+    gone = [e for e in seen.snapshot.elements if e.runtime_id != box.runtime_id]
+    world.later = dataclasses.replace(
+        seen, snapshot=dataclasses.replace(seen.snapshot, elements=gone), aria_roles=roles
+    )
+    outcome = _run(world, step=4)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_r2_row_a_type_into_a_deny_named_field_is_commit_undeclared() -> None:
+    """Until [V2.130] (2) (the send's own typing) this is commit_undeclared like every other
+    deny-raised type; amend here when (2) is built."""
+    world = _search(
+        act("type", target=DELETE_FIELD.id, param="text", subgoal="s2"),
+        screen=observed([*QUERY_PAGE, DELETE_FIELD], focus=DELETE_FIELD.runtime_id),
+        typed=False,
+    )
+    outcome = _run(world, step=4)
+    assert _sent(world) == []
+    assert _refusals(outcome) == {"commit_undeclared": 1}

@@ -935,6 +935,7 @@ RiskWhy = Literal[
     "enter_other",
     "submit_rule",
     "commit_text",
+    "query_caution",
 ]
 """[V2.67] D: the rule of `action_risk` that set the final tier (the first to reach it, in
 rule order): the declared commit, the state verbs' R1 floor, v1's deny, control, consent
@@ -966,10 +967,6 @@ class RiskVerdict:
     fired), decided by the same call; the watch holds it as a submit."""
     why: RiskWhy | None = None
     """[V2.67] D: the rule that set `risk`; None at R0 with nothing raised."""
-    query_enter: bool = False
-    """[V2.116] GR-12: an Enter on a query-class field (a searchbox, or a field in a search
-    landmark, read now), whatever tier the other query conditions left it at: an R2 one is a
-    caution Enter, the only undeclared submit that reaches the ask at step 4."""
     deny: Risk = "R0"
     """[V2.17] item 1: the tier v1's deny, control, consent and billing patterns alone raise the
     action to (`gate.deny_tier_of`); the step 4 commit refusal reads it (`commit_refusal`)."""
@@ -1076,7 +1073,6 @@ def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, k
         trigger=kind in TRIGGER_CLASSES,
         submit=kind == "enter_field" or tally.submit_parent is not None,
         why=tally.why,
-        query_enter=kind == "enter_field" and tally.query_field,
         deny=deny,
         commit_text=flagged,
     )
@@ -1261,7 +1257,11 @@ def _enter(  # noqa: PLR0913 - the tally, the action, its target and the read fa
         )
         return
     held, state = mine
-    tally.raise_to(_classified(tally, action, observed, held, state, denied=denied), "enter_field")
+    tally.query_field = False
+    tier = _classified(tally, action, observed, held, state, denied=denied)
+    # [V2.129] (1): an Enter on a query-class field (a searchbox, or in a search landmark, read
+    # now) that the query rules leave above R1 is the query caution itself
+    tally.raise_to(tier, "query_caution" if tally.query_field else "enter_field")
 
 
 def _submit(  # noqa: PLR0913 - the tally, the action, its target and the read facts

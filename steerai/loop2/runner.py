@@ -37,7 +37,6 @@ from steerai.loop2.claims import (
     check_content,
 )
 from steerai.loop2.consent import (
-    CLICK_OR_PRESS,
     CommitToken,
     commit_refusal,
     effective_commit,
@@ -323,14 +322,25 @@ NOT_READY_LIMIT: Final = 3
 """[V2.116] GR-09, [V2.118] (8): this many `before_not_ready` refusals in a row end the task
 `before_not_ready` (unmeasured: revisit after the 4c.5 page-settle probe)."""
 AskRoute = Literal["declared_send", "query_caution_enter", "state_verb_deny"]
-ASK_ROUTES: Final[Mapping[AskRoute, str]] = {
-    "declared_send": "the declared send, after every send check and binding rule",
-    "query_caution_enter": "an Enter on a query-class field that the query rules left at R2",
-    "state_verb_deny": "a state verb with a deny raise and no commit ([V2.113] (e))",
+ASK_ROUTES: Final[Mapping[RiskWhy, AskRoute | None]] = {
+    "commit_declared": "declared_send",
+    "deny_pattern": "state_verb_deny",
+    "query_caution": "query_caution_enter",
+    "state_floor": None,
+    "parent_unread": None,
+    "secure_type": None,
+    "enter_field": None,
+    "enter_other": None,
+    "submit_rule": None,
+    "commit_text": None,
 }
-"""[V2.116] GR-12, [V2.118] (7): the only reasons an action at R2 or above reaches the ask at
-step 4. Every other (an Enter on another role, an undeclared submit of a non-query field or
-form, a parent_unread click) is refused `commit_undeclared` before any ask."""
+"""[V2.116] GR-12, [V2.118] (7), [V2.129] (1): keyed by the rule that set an action's R2 tier,
+every `RiskWhy` a row, no default. Only the declared send, the query caution of an Enter on a
+query-class field, and a deny raise on a state verb that submits nothing reach the ask at step
+4; every other why (parent_unread on any verb, an Enter on another role, an undeclared submit of
+a non-query field or form) is refused `commit_undeclared` before any ask."""
+STATE_DENY_VERBS: Final = frozenset({"check", "uncheck", "select", "choose", "expand", "collapse"})
+"""[V2.113] (e), [V2.129] (1): the state verbs a deny raise is asked on, never refused."""
 """[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
 
 
@@ -3068,17 +3078,18 @@ def _proved_param(claim: Claim, subgoal: Subgoal) -> str | None:
 
 
 def _ask_route(action: ActionDoc, verdict: RiskVerdict) -> AskRoute | None:
-    """[V2.116] GR-12, [V2.118] (7), step 4: why an action at R2 or above may reach the ask
-    (`ASK_ROUTES`, closed, no default); None: it may not, and is refused `commit_undeclared`."""
-    if action.commit == "send":
-        return "declared_send"
-    if action.commit != "none":
-        return None  # `commit_refusal` refuses every other declared commit first
-    if verdict.query_enter:
-        return "query_caution_enter"
-    if action.verb not in CLICK_OR_PRESS and RISKS.index(verdict.deny) >= _R2:
-        return "state_verb_deny"
-    return None
+    """[V2.116] GR-12, [V2.129] (1), step 4: the route an action at R2 or above reaches the ask
+    by, from `ASK_ROUTES` keyed by its why; None: refused `commit_undeclared`. The declared send
+    only on a declared send; state_verb_deny only on a state verb (`STATE_DENY_VERBS`) that is
+    no submit (no submit rule fired, no submit parent)."""
+    route = None if verdict.why is None else ASK_ROUTES[verdict.why]
+    if (route == "declared_send") != (action.commit == "send"):
+        return None
+    if route == "state_verb_deny":
+        stated = action.verb in STATE_DENY_VERBS and action.commit == "none"
+        if not stated or verdict.submit or verdict.submit_parent is not None:
+            return None
+    return route
 
 
 def _landmark_at(observed: Observed, field: RuntimeId) -> RuntimeId | NoLandmark | None:
