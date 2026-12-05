@@ -125,6 +125,7 @@ from steerai.loop2.loop import (
 )
 from steerai.loop2.query import (
     QUARANTINE_VERBS,
+    TEXT_VERBS,
     CommitGuard,
     CommitScope,
     EnterOutcome,
@@ -682,6 +683,8 @@ class _Run:
         """[V2.35]: model calls made on a growing or young observation (`_decide`)."""
         self.refusal_counts: dict[RefusalWord, int] = {}
         """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
+        self.send_latched = False
+        """[V2.116]: the task's send-text latch (`_latch`); held for the rest of the task."""
         self.commit_guards: dict[CommitGuard, int] = {}
         """[V2.106], [V2.108]: each `not_in_step` a send-text guard gave, by its rule; internal
         (the model sees `not_in_step`), on step 4's outcome only (a `TaskOutcome` field moves
@@ -1760,6 +1763,8 @@ class _Run:
         if self.task.step == 4 and element is not None and (clicked or submit):
             self._foreign_values(element, observed)
         self._check_budgets()
+        if action.verb in TEXT_VERBS:
+            self._latch(action)  # set as the text is dispatched, whatever its result
         sent = Dispatch(
             action=action,
             runtime_id=() if element is None else element.runtime_id,
@@ -1990,23 +1995,36 @@ class _Run:
         return CommitScope(self.subgoals, send_spans(self.subgoals, step=self.task.step))
 
     def _send_guard(self, action: ActionDoc, element: Element, risk: Risk) -> CommitGuard | None:
-        """[V2.108] for an action every other rule rated below R2 (an R2 or R3 one keeps its own
-        path: step 3 ends `commit_not_in_step` as before): (1) the quarantine: while a send's
-        text is pending anywhere (a field kept but unseen included), only a type, a focus, a
-        scroll or a wait goes out, whatever the target, anywhere in the scope Document; (2) the
-        target-name rule: an activation of an element whose name holds every word of a send
-        param, with or without pending text. Pending text typed with no span (free text) cannot
-        be told apart from a send's, so while the task declares a send it is quarantined too."""
-        if RISKS.index(risk) >= _R2 or action.verb in QUARANTINE_VERBS:
+        """[V2.116] (1) the latch: once the task's send-text latch is set (`_latch`), only a type,
+        a focus, a scroll or a wait at R0 or R1 goes out, whatever the target, anywhere; an act
+        at R2 or above is refused too at step 4 (GR-13, type and focus included), while step 3
+        keeps ending `commit_not_in_step` for an act already at R2 (#530 CS-11). [V2.108] (2) the
+        target-name rule, below R2: an activation of an element whose name holds every word of a
+        send param, latched or not."""
+        high = RISKS.index(risk) >= _R2
+        allowed = action.verb in QUARANTINE_VERBS and not high
+        if self.send_latched and not allowed and (self.task.step == 4 or not high):
+            return "latched"
+        if high or action.verb in QUARANTINE_VERBS:
             return None
-        scope = self._commits()
-        if any(is_send_text(p.typed.span, scope) for p in self.pending):
-            return "quarantine"
-        if scope.sends and any(p.typed.span is None for p in self.pending):
-            return "free_text"  # #530 re-review: text with no span may be a send's (errs safe)
-        if names_send(element.name, scope):
+        if names_send(element.name, self._commits()):
             return "target_name"
         return None
+
+    def _latch(self, action: ActionDoc) -> None:
+        """[V2.116] ROOT FIX: set the task's send-text latch when Steer dispatches a type whose
+        span is a send param (`query.send_spans`: step 3 any param of a send subgoal, step 4 the
+        content param), or any free-text type while a send is declared, whatever the delivery or
+        read-back result. Nothing lifts it in this step (the declared send's own dispatch will,
+        4c.4c2): not a dropped record, an emptied or re-mounted field, a replaced top Document, a
+        navigation or a retype."""
+        scope = self._commits()
+        if not scope.sends:
+            return
+        param = action.param
+        span = None if param is None else self._subgoal(action.subgoal).params.get(param)
+        if span is None or is_send_text(span, scope):
+            self.send_latched = True
 
     def _pending(self, observed: Observed) -> list[PendingText]:
         """[V2.37] P2, [V2.38] RT-03: every field typed into in this task that may still hold the
@@ -2018,12 +2036,14 @@ class _Run:
         kept: list[_Typed] = []
         out: list[PendingText] = []
         found: list[_Pending] = []
+        complete = _complete(observed)
         for typed in self.typed:
-            if typed.scope is not None and scope is not None and typed.scope != scope:
+            replaced = typed.scope is not None and scope is not None and typed.scope != scope
+            if replaced and complete:
                 continue  # a replaced top Document ends it; an unreadable one proves nothing
-            matches = _matches(typed, observed)
+            matches = [] if replaced else _matches(typed, observed)
             if not matches:
-                if not _complete(observed):
+                if not complete:  # [V2.116] GR-01: never dropped on a read that is not complete
                     kept.append(typed)  # gone is not proven on a read that may be partial
                     found.append(_Pending(typed, None, None))
                     out.append(  # #530 CS-04: still pending, its place unknown
