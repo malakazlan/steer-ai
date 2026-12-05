@@ -662,3 +662,73 @@ def test_the_r2_routes_are_a_closed_table() -> None:
     from steerai.loop2.runner import ASK_ROUTES  # noqa: PLC0415 - one test
 
     assert set(ASK_ROUTES) == {"declared_send", "query_caution_enter", "state_verb_deny"}
+
+
+# ---- [V2.115] (3), GR-10, GR-09, GR-11: readiness first; three in a row; one unnamed rule ----
+
+
+def _paced(world: World, screens: dict[int, Observed]) -> TaskOutcome:
+    """Run at step 4 with the screen set right after each decide call by its number."""
+    ports = _ports_only(world)
+    calls = {"n": 0}
+    default = world.screen
+
+    def decide(view: Any) -> Any:  # Any: the port's own `TurnView` and `Decided`
+        calls["n"] += 1
+        world.screen = screens.get(calls["n"], default)
+        return ports.decide(view)
+
+    run = _Run(
+        dataclasses.replace(task(), goal=REPLY_GOAL, step=4),
+        dataclasses.replace(ports, decide=decide),
+    )
+    return run.go()
+
+
+def test_readiness_is_judged_before_the_unnamed_check() -> None:
+    """[V2.115] (3): on a young page a name may not have loaded; only a settled read can give
+    the standing limit."""
+    icon = element(59, "Button", "", (9, 59), 40)
+    world = _typed_then(_send_click(icon), screen=_form(icon))
+    young = dataclasses.replace(_form(icon), young=True)
+    outcome = _paced(world, {2: young})
+    assert _refusals(outcome) == {"before_not_ready": 1}
+    assert _step4(outcome).unnamed_targets == 0
+
+
+def test_three_not_ready_refusals_in_a_row_end_the_task() -> None:
+    """GR-09, [V2.118] (8): a page that never settles must not spend the budget."""
+    world = _typed_then(DECLARED_SEND, DECLARED_SEND, DECLARED_SEND, DECLARED_SEND)
+    young = dataclasses.replace(_screen(), young=True)
+    outcome = _paced(world, {2: young, 3: young, 4: young, 5: young})
+    assert _refusals(outcome) == {"before_not_ready": 3}
+    assert (outcome.status, outcome.reason) == ("blocked", "before_not_ready")
+
+
+def test_a_dispatch_resets_the_not_ready_count() -> None:
+    wait = act("wait", subgoal="s1")
+    world = _typed_then(DECLARED_SEND, DECLARED_SEND, wait, DECLARED_SEND, DECLARED_SEND, wait)
+    young = dataclasses.replace(_screen(), young=True)
+    outcome = _paced(world, dict.fromkeys(range(2, 8), young))
+    assert _refusals(outcome) == {"before_not_ready": 4}
+    assert outcome.reason != "before_not_ready"
+
+
+@pytest.mark.parametrize("name", ["", "   ", "\u00ad", "\u200b\u200d", "\ue000", " \u00ad\ue001 "])
+def test_one_unnamed_predicate_for_the_runner_and_the_key(name: str) -> None:
+    """GR-11: whitespace, format (Cf), private-use (Co) and soft-hyphen characters only."""
+    from steerai.loop2.record import UnnamedTargetError, key_for, unnamed  # noqa: PLC0415
+
+    target = element(59, "Button", name, (9, 59), 40)
+    assert unnamed(name)
+    with pytest.raises(UnnamedTargetError):
+        key_for(b"k" * 32, _send_click(target), target, text=None)
+    world = _typed_then(_send_click(target), screen=_form(target))
+    assert _refusals(_run4(world)) == {"commit_target_unnamed": 1}
+
+
+@pytest.mark.parametrize("name", ["Send", "\u00adSend", "x"])
+def test_a_name_with_a_visible_character_is_named(name: str) -> None:
+    from steerai.loop2.record import unnamed  # noqa: PLC0415
+
+    assert not unnamed(name)

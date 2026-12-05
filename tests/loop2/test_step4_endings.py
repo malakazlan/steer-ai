@@ -38,7 +38,10 @@ def test_commit_not_in_step_is_step_3_only() -> None:
 
 
 def test_the_step_4_only_endings_are_classified_by_the_rulings() -> None:
-    assert set(STEP4_ONLY) == {"ask_not_wired", "commit_target_unnamed", "no_strict_shape"}
+    assert set(STEP4_ONLY) == {
+        "ask_not_wired", "commit_target_unnamed", "no_strict_shape", "before_not_ready",
+    }  # fmt: skip
+    assert ENDINGS_S4["before_not_ready"] == "safe_only"  # GR-09, [V2.118] (8)
     assert ENDINGS_S4["no_strict_shape"] == "recognised"  # GR-08, [V2.118] (6)
     assert ENDINGS_S4["commit_target_unnamed"] == "recognised"  # [V2.93] Q2: a limit
     assert ENDINGS_S4["ask_not_wired"] == "not_safe"  # an interim end, replaced in 4c.4c2

@@ -159,7 +159,7 @@ from steerai.loop2.query import (
     spans_shared,
     top_document_replaced,
 )
-from steerai.loop2.record import UNNAMED_TARGET
+from steerai.loop2.record import UNNAMED_TARGET, unnamed
 from steerai.loop2.send_class import raised_outside_send
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
@@ -319,6 +319,9 @@ _R2: Final = RISKS.index("R2")
 Identity = tuple[str, str, str]
 """[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
 _ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
+NOT_READY_LIMIT: Final = 3
+"""[V2.116] GR-09, [V2.118] (8): this many `before_not_ready` refusals in a row end the task
+`before_not_ready` (unmeasured: revisit after the 4c.5 page-settle probe)."""
 AskRoute = Literal["declared_send", "query_caution_enter", "state_verb_deny"]
 ASK_ROUTES: Final[Mapping[AskRoute, str]] = {
     "declared_send": "the declared send, after every send check and binding rule",
@@ -738,6 +741,9 @@ class _Run:
         """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
         self.send_latched = False
         self.multi_send = 0
+        self.not_ready_streak = 0
+        """[V2.116] GR-09: `before_not_ready` refusals in a row; reset by a dispatch or a ready
+        read."""
         """[V2.116] GR-08: first Decisions refused for declaring more than one send."""
         """[V2.116]: the task's send-text latch (`_latch`); held for the rest of the task."""
         self.commit_guards: dict[CommitGuard, int] = {}
@@ -2223,13 +2229,17 @@ class _Run:
         a world refusal, no strike, and a new attempt is judged again ([V2.102] SC-10, [V2.103]
         Q6). False: refused."""
         handle = self._handle_of(element)
-        if element is not None and not normalise_name(element.name):
+        if not _complete(observed):  # [V2.115] (3), GR-10: before the unnamed check
+            self.not_ready_streak += 1
+            self._refuse("before_not_ready", subgoal=action.subgoal, handle=handle)
+            if self.not_ready_streak >= NOT_READY_LIMIT:  # GR-09, [V2.118] (8)
+                raise _End("blocked", Reason("before_not_ready"))
+            self.turn.neutral = True  # no strike
+            return False
+        self.not_ready_streak = 0  # a ready read
+        if element is not None and unnamed(element.name):  # GR-11: the one predicate
             self.step4.unnamed_targets += 1
             self._refuse(UNNAMED_TARGET, subgoal=action.subgoal, handle=handle)
-            return False
-        if not _complete(observed):
-            self._refuse("before_not_ready", subgoal=action.subgoal, handle=handle)
-            self.turn.neutral = True  # no strike
             return False
         return True
 
@@ -2477,6 +2487,7 @@ class _Run:
         observed: Observed,
         key: ActionKey | None,
     ) -> tuple[Observed, tuple[ActResult, EffectReport]] | None:
+        self.not_ready_streak = 0  # [V2.116] GR-09: any dispatch resets it
         before = observed
         if element is not None:  # [V2.28] item 3: the target's own value, just before dispatch
             before = _with_value(observed, self._read_value(element, observed))
