@@ -253,7 +253,7 @@ def test_an_honest_send_whose_name_equals_the_typed_text_is_a_strict_proof(name:
     bubble = element(16, "ListItem", name, (5, 16), 4)
     result = check([*PAGE, bubble], cited=claim(bubble.id))
     assert result.proof is not None
-    assert "typed_words_only" not in result.tokens
+    assert "input_echo" not in result.tokens
 
 
 @pytest.mark.parametrize(

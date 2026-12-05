@@ -228,7 +228,7 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "element.",
         "param_missing, param_unproven, words_missing: a param is absent, unproven or not on the "
         "element. too_short: a param of one word under 3 letters is never shown by "
-        "content_present. typed_words_only: content_present never proves a param any word of "
+        "content_present. input_echo: content_present never proves a param any word of "
         "which you put into the page in this task (text you typed or its start, the name of an "
         "element you acted on, a value you submitted), nor any param once you typed text not "
         "copied from the request.",
@@ -257,7 +257,7 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
 )
 """The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present
 claim, its cite rule and its results ([V2.88] L10, [V2.90] (2)); [V2.91]'s one search line and
-the typed_words_only legend as [V2.100] widens it (every input word: typed text, acted names,
+the input_echo legend as [V2.100] widens it (every input word: typed text, acted names,
 submitted values), which also covers [V2.94] (2)'s generated text; [V2.100] (3)'s option
 line."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
