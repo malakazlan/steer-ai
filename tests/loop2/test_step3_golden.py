@@ -24,7 +24,7 @@ import pytest
 from pydantic import BaseModel
 
 from steerai.action.dispositions import Delivery
-from steerai.loop2 import claims, consent, wal
+from steerai.loop2 import claims, consent, runner, wal
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc
 from steerai.loop2.loop import TaskOutcome
 from steerai.loop2.runner import run_task
@@ -236,7 +236,13 @@ STEP_4_ENTRIES = (
     (consent, "effective_commit"),
     (claims, "check_content"),
     (wal, "start"),
+    (consent, "refusal_kind"),
 )
+STEP_4_METHODS = (
+    (runner._Run, "send_record"),
+    (runner._Run, "_before_ask"),
+)
+"""[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 
 
 def _never(*_args: object, **_kwargs: object) -> None:
@@ -254,4 +260,6 @@ def test_step_3_reaches_no_step_4_entry_point(name: str, monkeypatch: pytest.Mon
                 getattr(loaded, attr, None) is original
             ):
                 monkeypatch.setattr(loaded, attr, _never)
+    for owner, method in STEP_4_METHODS:
+        monkeypatch.setattr(owner, method, _never)
     assert _digests(SCENARIOS[name]) == GOLDEN[name]
