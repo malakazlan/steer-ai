@@ -707,13 +707,40 @@ def test_the_window_is_raised_only_after_every_key_is_up() -> None:
     assert script.waits == [KEYS_UP_WAIT_S]
 
 
-def test_keys_still_down_after_the_wait_raise_nothing_and_dispatch_nothing() -> None:
+def test_keys_still_down_after_the_wait_are_a_world_refusal_with_nothing_dispatched() -> None:
+    """[V2.99] (1): no raise, no write, no dispatch; a world refusal, no strike."""
     script = Script(keys_up=False)
     end = run(script)
-    assert (end.kind, end.token, end.status) == ("ended", "keys_held", "stopped")
+    assert (end.kind, end.token, end.status) == ("refused", "keys_held", None)
+    assert REFUSAL_KIND["keys_held"] == "world"
     assert "raise_window" not in script.events
     assert "write_ahead" not in script.events
     assert script.dispatched == []
+
+
+def test_a_second_keys_held_in_a_row_ends_the_task_and_the_new_attempt_asked_again() -> None:
+    """[V2.99] (1): a second `keys_held` in a row ends the task with that reason (no loop)."""
+    consents = Consents()
+    first, second = Script(keys_up=False), Script(keys_up=False)
+    run(first, consents=consents)
+    end = run(second, consents=consents)
+    assert (end.kind, end.token, end.status) == ("ended", "keys_held", "stopped")
+    assert len(second.asks) == 1, "the new attempt asked again"
+    assert second.asks[0].decision_id != first.asks[0].decision_id
+    assert second.dispatched == []
+
+
+@pytest.mark.parametrize(
+    "between",
+    [Script(), Script(answer=lambda _ask: "no"), Script(checks="commit_conflict")],
+    ids=["dispatched", "declined", "refused_other"],
+)
+def test_keys_held_counts_only_in_a_row(between: Script) -> None:
+    consents = Consents()
+    run(Script(keys_up=False), consents=consents)
+    run(between, consents=consents)
+    end = run(Script(keys_up=False), consents=consents)
+    assert (end.kind, end.token) == ("refused", "keys_held")
 
 
 def test_keys_still_down_with_input_since_the_answer_end_as_the_input() -> None:
@@ -762,7 +789,13 @@ def test_a_decision_id_the_ledger_already_holds_asks_nothing_and_dispatches_noth
 
 # ---- refusal kinds ([V2.74]) -----------------------------------------------------------------
 
-WORLD = ("not_foreground", "screen_changed_during_ask", "composer_unreadable", "composer_differs")
+WORLD = (
+    "not_foreground",
+    "screen_changed_during_ask",
+    "composer_unreadable",
+    "composer_differs",
+    "keys_held",
+)
 
 
 def test_every_gate_refusal_token_declares_its_kind() -> None:
