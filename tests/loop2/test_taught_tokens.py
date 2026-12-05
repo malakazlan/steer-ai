@@ -162,9 +162,13 @@ TAUGHT: Final[Mapping[str, Taught]] = {
 
 EXCLUDED: Final[Mapping[str, str]] = {
     "done_already": "step 4: only `consent.gate_pass` gives it; the runner never calls it",
-    "commit_conflict": "step 4: only `consent.commit_refusal` gives it; the runner never calls it",
-    "send_not_typed": "step 4: only `consent.commit_refusal` gives it; the runner never calls it",
 }
+TAUGHT_S4: Final[Mapping[str, str]] = {
+    "commit_conflict": "refused:commit_conflict: two commit kinds in one subgoal.",
+    "send_not_typed": "refused:send_not_typed: the field does not hold that param as you typed",
+}
+"""4c.4c1: the commit refusal's step 4 model faults, taught by the step 4 rules only (the runner
+calls `consent.commit_refusal` at step 4 alone)."""
 """All three are step 4 tokens, taught when the runner calls the gate (4c.4c; the tripwire below
 fails then). `consent.effective_commit` (4c.4b) gives none of them: two commits there are an
 internal fault, raised, never a refusal. `done_already` is a `model` fault by [V2.74]
@@ -178,7 +182,7 @@ def _model_faults() -> set[str]:
 
 
 def test_every_model_fault_is_taught_or_excluded_with_a_reason() -> None:
-    untaught = sorted(_model_faults() - set(TAUGHT) - set(EXCLUDED))
+    untaught = sorted(_model_faults() - set(TAUGHT) - set(TAUGHT_S4) - set(EXCLUDED))
     assert untaught == [], f"no rule or schema line tells the model: {untaught}"
 
 
@@ -198,8 +202,14 @@ def test_each_entry_is_really_in_the_prompt_or_the_schema(token: str) -> None:
         assert taught(), token
 
 
-GATE_CALLS: Final = frozenset({"gate_pass", "commit_refusal"})
-"""The consent functions that give the excluded tokens."""
+GATE_CALLS: Final = frozenset({"gate_pass"})
+"""The consent function that gives the excluded token (4c.4c1: `commit_refusal` is called and its
+tokens are taught, `TAUGHT_S4`)."""
+
+
+@pytest.mark.parametrize("token", sorted(TAUGHT_S4))
+def test_each_step_4_entry_is_in_the_step_4_rules(token: str) -> None:
+    assert TAUGHT_S4[token] in SYSTEM_RULES_S4, token
 
 
 def test_the_step_4_exclusions_hold_only_while_the_runner_calls_no_gate_function() -> None:
