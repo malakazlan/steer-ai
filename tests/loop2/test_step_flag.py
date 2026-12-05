@@ -14,7 +14,6 @@ from typing import Any
 
 import pytest
 
-from steerai.goal_match import Verdict
 from steerai.loop2 import controller, ready
 from steerai.loop2.claims import MAX_EVIDENCE, Phase
 from steerai.loop2.cli import parse_v2
@@ -30,7 +29,13 @@ from steerai.loop2.decision import (
     Decision,
     validate,
 )
-from steerai.loop2.loop import Reason, Step4Ports, StepPortsMismatchError, TaskOutcome
+from steerai.loop2.loop import (
+    GoalChecked,
+    Reason,
+    Step4Ports,
+    StepPortsMismatchError,
+    TaskOutcome,
+)
 from steerai.loop2.record import V2Record
 from steerai.loop2.runner import run_task
 from steerai.loop2.task import Step, Task
@@ -293,7 +298,7 @@ def _never_ask(_ask: Ask) -> str:
     raise AssertionError("never called in 4a.3")
 
 
-def _never_check(_row: GoalRow) -> Verdict:
+def _never_check(_row: GoalRow) -> GoalChecked:
     raise AssertionError("never called in 4a.3")
 
 

@@ -29,6 +29,7 @@ from steerai.orchestrator.ledger import Admission
 from steerai.world.elements import Element
 
 if TYPE_CHECKING:  # the runner imports `history`, which imports this module's token types
+    from steerai.loop2.loop import GoalChecked
     from steerai.loop2.runner import RefusalKind
 
 CommitToken = Literal[
@@ -381,8 +382,8 @@ class GateSteps:
     """Steps 3 and 4: the commit checks and the field's value digest."""
     admit: Callable[[str], Admission]
     """Step 5: the ledger's admission for the action key."""
-    goal_check: Callable[[GoalRow], Verdict]
-    """Step 6."""
+    goal_check: Callable[[GoalRow], GoalChecked]
+    """Step 6 ([V2.110] (1)): only its verdict reaches the ask; the adapter counts the rest."""
     ask: Callable[[Ask], str]
     """Steps 7 and 8: the person's answer token."""
     foreground_at_ask: bool
@@ -609,7 +610,7 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
         text=request.text,
         text_from=request.text_from,
     )
-    verdict = steps.goal_check(row)
+    verdict = steps.goal_check(row).verdict
     decision_id = uuid.uuid4().hex[:12]
     if steps.ledger.known(decision_id):
         raise SteerError(ErrorCode.GATE_BLOCKED, "decision_id_reused")

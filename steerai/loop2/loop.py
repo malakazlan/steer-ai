@@ -417,11 +417,50 @@ class AskPort(Protocol):
     def __call__(self, ask: Ask, /) -> str: ...
 
 
+NO_CALLS_LEFT: Final = "no_calls_left"
+"""[V2.110] (4): the goal check did not run because the task had no model call left."""
+
+
+@dataclass(frozen=True)
+class GoalChecked:
+    """[V2.110] (1): one goal check's result, so the runner's budget can see it: the verdict,
+    the usage (None: unknown, never a guess), the model calls made, the latency, and a closed
+    failure token when the check failed or did not run (then the verdict is `unknown`)."""
+
+    verdict: Verdict
+    usage: TokenUsage | None
+    calls: int
+    latency_ms: float
+    failure: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.failure is not None and self.verdict != "unknown":
+            raise ValueError("a failed goal check is unknown, never a match")
+        if self.calls < 0:
+            raise ValueError("calls is never negative")
+        if not self.latency_ms >= 0:
+            raise ValueError("latency is never negative")
+
+
 class GoalCheckPort(Protocol):
     """Packet v2-step4-claims §3.5: the per-action goal check over the request and one row,
     never the listing; its verdict adds reasons to the ask, never approves or blocks."""
 
-    def __call__(self, row: GoalRow, /) -> Verdict: ...
+    def __call__(self, row: GoalRow, /) -> GoalChecked: ...
+
+
+def goal_check_within(port: GoalCheckPort, row: GoalRow, *, calls_left: int) -> GoalChecked:
+    """[V2.110] (4): with no model call left the port is not called: `unknown`, no call, no
+    usage, and the failure `no_calls_left`, so the ask can say the check did not run and why."""
+    if calls_left <= 0:
+        return GoalChecked(
+            "unknown",
+            TokenUsage(input_tokens=0, output_tokens=0),
+            calls=0,
+            latency_ms=0.0,
+            failure=NO_CALLS_LEFT,
+        )
+    return port(row)
 
 
 class LedgerPort(Protocol):

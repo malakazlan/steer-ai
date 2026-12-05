@@ -38,6 +38,7 @@ from steerai.loop2.consent import (
     input_after_answer,
     refusal_kind,
 )
+from steerai.loop2.loop import NO_CALLS_LEFT, GoalChecked, TokenUsage
 from steerai.loop2.runner import REFUSAL_KIND
 from steerai.loop2.task import Commit
 from steerai.orchestrator.contracts import GateDecision, Risk
@@ -60,6 +61,9 @@ REQUEST = GateRequest(
 )
 
 
+ZERO = TokenUsage(input_tokens=0, output_tokens=0)
+
+
 def yes(ask: Ask) -> str:
     return f"yes:{ask.decision_id}"
 
@@ -71,6 +75,8 @@ class Script:
     checks: RefusalToken | None = None
     admission: Admission = "fresh"
     verdict: Verdict = "serves"
+    failure: str | None = None
+    """[V2.110] (1): the goal check's failure token, only with an `unknown` verdict."""
     answer: Callable[[Ask], str] = yes
     after: RefusalToken | None = None
     recheck: GateRequest | None = None
@@ -111,10 +117,11 @@ class Script:
         self.events.append("admit")
         return self.admission
 
-    def _goal(self, row: GoalRow) -> Verdict:
+    def _goal(self, row: GoalRow) -> GoalChecked:
         self.events.append("goal_check")
         self.rows.append(row)
-        return self.verdict
+        failure = None if self.verdict != "unknown" else self.failure
+        return GoalChecked(self.verdict, ZERO, calls=1, latency_ms=1.0, failure=failure)
 
     def _ask(self, ask: Ask) -> str:
         self.events.append("ask")
@@ -858,6 +865,16 @@ def test_no_verdict_blocks(verdict: Verdict) -> None:
 )
 def test_each_verdict_maps_to_its_reason(verdict: Verdict, reasons: tuple[str, ...]) -> None:
     assert goal_reasons(verdict) == reasons
+
+
+@pytest.mark.parametrize("failure", ["timeout", "refusal", "malformed_output", NO_CALLS_LEFT])
+def test_a_goal_check_that_failed_asks_with_goal_unknown_and_never_blocks(failure: str) -> None:
+    """[V2.110] (3), (4): a failed check, or one not run for want of calls, is `unknown`: the
+    ask carries `goal_unknown` and a yes still dispatches."""
+    script = Script(verdict="unknown", failure=failure)
+    end = run(script)
+    assert "goal_unknown" in script.asks[0].reasons
+    assert end.kind == "dispatched"
 
 
 def test_the_goal_row_holds_only_the_action_facts() -> None:
