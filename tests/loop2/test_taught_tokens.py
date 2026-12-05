@@ -265,8 +265,8 @@ def test_done_already_stays_a_model_fault() -> None:
 
 
 STRICT_ONLY: Final = _words(ClaimToken) - _words(ClaimCheck) - _words(RunnerClaim)
-"""Claim results only the strict tier (`loop2.consent` / `claims.py`, step 4) gives: the runner
-does not use it (the tripwire above), so no claim line carries them yet."""
+"""Claim results only step 4's checks (`loop2.consent` / `claims.py`) give: the step 3 runner does
+not use them (the tripwire below), so no step 3 claim line carries them."""
 
 
 def _claim_results_the_model_can_get() -> frozenset[str]:
@@ -283,9 +283,9 @@ def test_every_claim_result_the_model_can_get_is_explained_in_the_prompt() -> No
     assert unexplained == [], f"no meaning line in the prompt: {unexplained}"
 
 
-def test_the_strict_claim_tokens_are_left_out_only_while_step_3_cannot_emit_them() -> None:
-    """Tripwire: fails once the runner uses `loop2.claims` or its checks stop being pending
-    (built in step 4); the strict tokens must then be explained, and `STRICT_ONLY` is emptied."""
+def test_the_step_4_claim_tokens_are_left_out_only_while_step_3_cannot_emit_them() -> None:
+    """Tripwire: fails once the runner uses `loop2.claims` or the strict tier stops being
+    pending (4c.3); the strict tokens must then be explained in the step 4 legend."""
     import inspect  # noqa: PLC0415
 
     from steerai.loop2 import runner  # noqa: PLC0415
@@ -294,9 +294,5 @@ def test_the_strict_claim_tokens_are_left_out_only_while_step_3_cannot_emit_them
     source = inspect.getsource(runner)
     assert "loop2.claims" not in source
     assert "loop2 import claims" not in source
-    assert {
-        "steerai.loop2.claims.check_content",
-        "steerai.loop2.claims.closes",
-        "steerai.loop2.claims.strict_reason",
-    } <= PENDING
+    assert {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} <= PENDING
     assert STRICT_ONLY, "no strict-only token left: delete STRICT_ONLY and this test"

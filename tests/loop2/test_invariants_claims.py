@@ -18,7 +18,7 @@ from steerai.loop2.task import GoalSpan
 from steerai.world.elements import Element
 from steerai.world.landmarks import Landmark
 from steerai.world.model import Snapshot
-from tests.loop2.world_fakes import DOC, FIELD, GOAL, PAGE, element, pending, snapshot
+from tests.loop2.world_fakes import DOC, FIELD, GOAL, PAGE, element, snapshot
 
 TEXT = GoalSpan.of(GOAL, 20, 29)
 """`red shoes`."""
@@ -77,7 +77,6 @@ def check(
     )
 
 
-@pending("§3.1 content_present standard", step=4)
 def test_a_new_element_in_the_scope_holding_the_words_is_a_standard_proof() -> None:
     result = check(claim(RESULT.id), [RESULT])
     assert result.tokens == ()
@@ -86,70 +85,58 @@ def test_a_new_element_in_the_scope_holding_the_words_is_a_standard_proof() -> N
     assert "in_delta" in result.proof.signals
 
 
-@pending("[V2.15] amendment 1: every param word, in any order", step=4)
 def test_the_words_in_any_order_pass() -> None:
     reordered = element(11, "Text", "Shoes, red", (9, 11), 1)
     assert check(claim(reordered.id), [reordered]).proof is not None
 
 
-@pending("[V2.15] amendment 1: every param word, in one cited name", step=4)
 def test_a_missing_word_is_words_missing() -> None:
     boots = element(11, "Text", "Red boots", (9, 11), 1)
     assert "words_missing" in check(claim(boots.id), [boots]).tokens
 
 
-@pending("[V2.15] amendment 1: every param word, in one cited name", step=4)
 def test_words_split_over_two_names_are_words_missing() -> None:
     red = element(11, "Text", "Red", (9, 11), 1)
     shoes = element(12, "Text", "Shoes", (9, 12), 1)
     assert "words_missing" in check(claim(red.id, shoes.id), [red, shoes]).tokens
 
 
-@pending("[V2.15] amendment 1: whole tokens, casefolded", step=4)
 def test_a_word_inside_another_word_is_words_missing() -> None:
     joined = element(11, "Text", "Redshoes", (9, 11), 1)
     assert "words_missing" in check(claim(joined.id), [joined]).tokens
 
 
-@pending("§3.1 rule 1 param_missing", step=4)
 def test_a_claim_without_a_param_is_param_missing() -> None:
     assert "param_missing" in check(claim(RESULT.id, param=None), [RESULT]).tokens
 
 
-@pending("§3.1 rule 1 param_missing", step=4)
 def test_a_param_the_subgoal_lacks_is_param_missing() -> None:
     assert "param_missing" in check(claim(RESULT.id, param="other"), [RESULT]).tokens
 
 
-@pending("§3.1 rule 2 evidence_missing", step=4)
 def test_no_evidence_is_evidence_missing() -> None:
     assert "evidence_missing" in check(claim(), [RESULT]).tokens
 
 
-@pending("§3.1 rule 2 too_much_evidence", step=4)
 def test_more_than_four_ids_is_too_much_evidence() -> None:
     many = [element(20 + i, "Text", "Red shoes", (9, 20 + i), 1) for i in range(5)]
     assert "too_much_evidence" in check(claim(*(e.id for e in many)), many).tokens
 
 
-@pending("§3.1 rule 3 id_not_listed", step=4)
 def test_an_id_not_in_the_snapshot_is_not_listed() -> None:
     assert "id_not_listed" in check(claim(99), [RESULT]).tokens
 
 
-@pending("§3.1 rule 4 outside_scope ([V2.3])", step=4)
 def test_a_tab_name_holding_the_words_is_outside_scope() -> None:
     tab = element(30, "TabItem", "Red shoes - results", (9, 30), None)
     assert "outside_scope" in check(claim(tab.id), [tab]).tokens
 
 
-@pending("§3.1 rule 4 outside_scope ([V2.3])", step=4)
 def test_the_address_bar_is_outside_scope() -> None:
     bar = element(31, "Edit", "red shoes", (9, 31), None)
     assert "outside_scope" in check(claim(bar.id), [bar]).tokens
 
 
-@pending("§3.1 rule 5 not_in_delta; [V2.72] One: the task's first full observation", step=4)
 def test_words_on_the_page_at_the_tasks_first_observation_never_close_on_that_alone() -> None:
     old = element(11, "Text", "Red shoes", (9, 11), 1)
     subgoal = facts(baseline=snapshot([*PAGE, old]))
@@ -167,7 +154,6 @@ CLOSED_ON = snapshot([*PAGE, RESULT])
 """The observation another page subgoal sharing the `red shoes` span closed on."""
 
 
-@pending("[V2.72] Two: one content_present proof never closes two page subgoals", step=4)
 def test_one_proof_does_not_close_two_page_subgoals_sharing_a_span() -> None:
     """`search red shoes` closed citing RESULT; `open the red shoes page` shares the span, so it
     was rebased to the observation of that close, and the same element proves nothing more."""
@@ -177,14 +163,12 @@ def test_one_proof_does_not_close_two_page_subgoals_sharing_a_span() -> None:
     assert "not_in_delta" in result.tokens
 
 
-@pending("[V2.72] Two: after a rebase, only newer evidence closes", step=4)
 def test_after_a_rebase_newer_evidence_closes_the_second_subgoal() -> None:
     newer = element(12, "Heading", "Red shoes", (9, 12), 1)
     result = check(claim(newer.id), [RESULT, newer], facts(baseline=CLOSED_ON))
     assert result.proof is not None
 
 
-@pending("§3.1 rule 5: a changed name is in the delta", step=4)
 def test_an_element_whose_name_changed_since_the_baseline_is_in_the_delta() -> None:
     before = element(11, "Text", "Loading", (9, 11), 1)
     after = element(11, "Text", "Red shoes", (9, 11), 1)
@@ -192,7 +176,6 @@ def test_an_element_whose_name_changed_since_the_baseline_is_in_the_delta() -> N
     assert check(claim(after.id), [after], subgoal).proof is not None
 
 
-@pending("§3.1 rule 5: a replaced top Document", step=4)
 def test_a_replaced_top_document_gives_the_new_top_document_signal() -> None:
     page = element(40, "Document", "Results", (8, 40), None)
     line = element(41, "Text", "Red shoes", (8, 41), 40)
@@ -203,7 +186,6 @@ def test_a_replaced_top_document_gives_the_new_top_document_signal() -> None:
     assert "new_top_document" in result.proof.signals
 
 
-@pending("§3.1 rule 6 inside_field; [V2.38]: every field typed in the task", step=4)
 def test_an_element_inside_a_typed_fields_container_is_inside_field() -> None:
     """The field was typed into under another subgoal: the echo guards are task-wide."""
     group = element(50, "Group", "", (9, 50), 1)
@@ -213,7 +195,6 @@ def test_an_element_inside_a_typed_fields_container_is_inside_field() -> None:
     assert "inside_field" in check(claim(hint.id), [group, field, hint], subgoal).tokens
 
 
-@pending("[V2.88] L10, [V2.90] (2): a field Steer typed into is never evidence", step=4)
 def test_a_field_steer_typed_never_counts_even_when_its_name_holds_the_words() -> None:
     typed = element(53, "Edit", "red shoes", (9, 53), 1)
     result = check(claim(typed.id), [typed], facts(typed_fields=(typed.runtime_id,)))
@@ -221,7 +202,6 @@ def test_a_field_steer_typed_never_counts_even_when_its_name_holds_the_words() -
     assert "inside_field" in result.tokens
 
 
-@pending("§3.1 rule 10 too_short", step=4)
 def test_a_single_token_under_three_characters_is_too_short() -> None:
     ox = element(11, "Text", "ox", (9, 11), 1)
     subgoal = facts(params={"short": SHORT})
@@ -233,7 +213,6 @@ def test_a_single_token_under_three_characters_is_too_short() -> None:
 NAMED_GROUP = element(55, "Group", "Red shoes", (9, 55), 1)
 
 
-@pending("[V2.88] L10: the element's own name only, never its group name", step=4)
 def test_words_only_in_the_group_name_are_words_missing() -> None:
     inside = element(56, "Text", "In stock", (9, 56), 55)
     result = check(claim(inside.id), [NAMED_GROUP, inside])
@@ -241,7 +220,6 @@ def test_words_only_in_the_group_name_are_words_missing() -> None:
     assert "words_missing" in result.tokens
 
 
-@pending("[V2.88] L10: an unnamed element never takes its group's name", step=4)
 def test_an_unnamed_element_in_a_named_group_is_words_missing() -> None:
     unnamed = element(57, "Text", "", (9, 57), 55)
     result = check(claim(unnamed.id), [NAMED_GROUP, unnamed])
@@ -258,33 +236,28 @@ HATS = element(91, "Text", "Blue hats on sale", (9, 91), 1)
 BOTH = element(92, "Text", "Red shoes and blue hats", (9, 92), 1)
 
 
-@pending("[V2.39]: a page subgoal never closes on a subset of its params", step=4)
 def test_a_claim_holding_one_of_two_params_is_param_unproven() -> None:
     result = check(claim(SHOES.id), [SHOES, HATS], PAIR)
     assert result.proof is None
     assert "param_unproven" in result.tokens
 
 
-@pending("[V2.39]: every param proven on the same observation", step=4)
 def test_each_param_held_by_its_own_element_on_one_observation_is_a_proof() -> None:
     assert check(claim(SHOES.id, HATS.id), [SHOES, HATS], PAIR).proof is not None
 
 
-@pending("[V2.39]: a param shown only on an earlier observation proves nothing now", step=4)
 def test_a_param_whose_element_is_gone_from_this_observation_is_unproven() -> None:
     result = check(claim(SHOES.id, HATS.id), [HATS], PAIR)
     assert result.proof is None
     assert "id_not_listed" in result.tokens
 
 
-@pending("[V2.40]: one element proves at most one param", step=4)
 def test_one_element_holding_two_params_is_evidence_reused() -> None:
     result = check(claim(BOTH.id), [BOTH], PAIR)
     assert result.proof is None
     assert "evidence_reused" in result.tokens
 
 
-@pending("[V2.40]: one element per param, whichever params the element also holds", step=4)
 def test_an_element_holding_both_params_and_one_holding_one_is_a_proof() -> None:
     assert check(claim(BOTH.id, HATS.id), [BOTH, HATS], PAIR).proof is not None
 
@@ -297,7 +270,6 @@ OTHER_DOC = element(96, "Document", "Other", (7, 96), None)
 """A second top Document, holding nothing Steer acted on."""
 
 
-@pending("[V2.73] (1): nothing acted in the task, the scope is the top Document", step=4)
 def test_with_nothing_acted_the_scope_is_the_top_document() -> None:
     result = check_content(
         claim(RESULT.id), snapshot([*PAGE, RESULT]), facts(), scope_document=None
@@ -305,7 +277,6 @@ def test_with_nothing_acted_the_scope_is_the_top_document() -> None:
     assert result.proof is not None
 
 
-@pending("[V2.73] (1): with nothing acted, a tab name is still outside the scope", step=4)
 def test_with_nothing_acted_a_tab_name_is_outside_scope() -> None:
     tab = element(30, "TabItem", "Red shoes - results", (9, 30), None)
     after = snapshot([*PAGE, tab])
@@ -314,7 +285,6 @@ def test_with_nothing_acted_a_tab_name_is_outside_scope() -> None:
     )
 
 
-@pending("[V2.73] (1): nothing acted and no single top Document fails closed", step=4)
 def test_with_nothing_acted_and_two_top_documents_there_is_no_scope() -> None:
     after = snapshot([*PAGE, RESULT, OTHER_DOC])
     result = check_content(claim(RESULT.id), after, facts(), scope_document=None)
@@ -322,19 +292,16 @@ def test_with_nothing_acted_and_two_top_documents_there_is_no_scope() -> None:
     assert "no_scope" in result.tokens
 
 
-@pending("[V2.73] (1): the outermost Document holding the acted element is the scope", step=4)
 def test_an_element_in_a_document_nested_in_the_scope_is_in_scope() -> None:
     review = element(97, "Text", "Red shoes fit well", (9, 97), 95)
     assert check(claim(review.id), [FRAME, review]).proof is not None
 
 
-@pending("[V2.73] (1): another Document than the acted element's is outside the scope", step=4)
 def test_an_element_in_another_top_document_is_outside_scope() -> None:
     elsewhere = element(98, "Text", "Red shoes", (7, 98), 96)
     assert "outside_scope" in check(claim(elsewhere.id), [OTHER_DOC, elsewhere]).tokens
 
 
-@pending("§3.1: a proof and reject tokens never come together", step=4)
 def test_a_rejected_claim_has_no_proof() -> None:
     result = check(claim(99), [RESULT])
     assert result.proof is None
@@ -349,7 +316,6 @@ COMBO_LIST = element(62, "List", "", (9, 62), 60)
 COMBO_ITEM = element(63, "Text", "red shoes", (9, 63), 62)
 
 
-@pending("[V2.21] #9 rule 1: a list under the field's ComboBox ancestor is field-owned", step=4)
 def test_a_list_under_the_fields_combobox_ancestor_is_under_suggestions() -> None:
     subgoal = facts(typed_fields=(COMBO_FIELD.runtime_id,))
     shown = [COMBO, COMBO_FIELD, COMBO_LIST, COMBO_ITEM]
@@ -358,7 +324,6 @@ def test_a_list_under_the_fields_combobox_ancestor_is_under_suggestions() -> Non
     assert "owned_by_combobox" in tokens
 
 
-@pending("[V2.21] #9 rule 2: a list named by the field's ControllerFor is field-owned", step=4)
 def test_a_list_named_by_controller_for_is_under_suggestions() -> None:
     popup = element(64, "List", "", (9, 64), 1)
     line = element(65, "Text", "red shoes", (9, 65), 64)
@@ -369,21 +334,18 @@ def test_a_list_named_by_controller_for_is_under_suggestions() -> None:
     assert "owned_by_parent" not in tokens, "the field's parent is the scope Document"
 
 
-@pending("[V2.21] #9: field-owned is decided by these rules, not by the effect class", step=4)
 def test_a_field_owned_list_is_rejected_even_when_not_a_revealed_root() -> None:
     subgoal = facts(typed_fields=(COMBO_FIELD.runtime_id,), revealed_roots=())
     shown = [COMBO, COMBO_FIELD, COMBO_LIST, COMBO_ITEM]
     assert "under_suggestions" in check(claim(COMBO_ITEM.id), shown, subgoal).tokens
 
 
-@pending("§3.1 rule 7: a Menu ancestor", step=4)
 def test_an_element_under_a_menu_is_under_suggestions() -> None:
     menu = element(66, "Menu", "", (9, 66), 1)
     entry = element(67, "MenuItem", "red shoes", (9, 67), 66)
     assert "under_suggestions" in check(claim(entry.id), [menu, entry]).tokens
 
 
-@pending("§3.1 rule 7: a ToolTip ancestor", step=4)
 def test_an_element_under_a_tooltip_is_under_suggestions() -> None:
     tip = element(68, "ToolTip", "", (9, 68), 1)
     words = element(69, "Text", "red shoes", (9, 69), 68)
@@ -396,7 +358,6 @@ FORM_FIELD = element(72, "Edit", "Search", (9, 72), 71)
 FORM_LIST = element(73, "List", "", (9, 73), 70)
 
 
-@pending("[V2.21] #9 rule 4: a list under the field's grandparent only is not field-owned", step=4)
 def test_a_list_that_only_shares_a_container_with_the_field_is_not_field_owned() -> None:
     """The list sits under the field's grandparent, not its parent container."""
     row = element(74, "ListItem", "Red shoes", (9, 74), 73)
@@ -425,7 +386,6 @@ SEARCH_HINT = element(114, "Text", "red shoes", (9, 114), 113)
 IN_SEARCH = Landmark(kind="search", runtime_id=SEARCH_AREA.runtime_id)
 
 
-@pending("[V2.21] #9 rule 3: sharing the field's nearest Search landmark is field-owned", step=4)
 def test_a_list_sharing_the_fields_search_landmark_is_field_owned() -> None:
     subgoal = facts(typed_fields=(SEARCH_INPUT.runtime_id,))
     shown = [SEARCH_AREA, SEARCH_INNER, SEARCH_INPUT, SEARCH_HINTS, SEARCH_HINT]
@@ -435,7 +395,6 @@ def test_a_list_sharing_the_fields_search_landmark_is_field_owned() -> None:
     assert fired(tokens) == {"owned_by_search_landmark"}
 
 
-@pending("[V2.21] #9 rule 4: under the field's parent container is field-owned", step=4)
 def test_a_list_under_the_fields_parent_container_is_field_owned() -> None:
     box = element(120, "Group", "", (9, 120), 1)
     typed = element(121, "Edit", "Search", (9, 121), 120)
@@ -447,7 +406,6 @@ def test_a_list_under_the_fields_parent_container_is_field_owned() -> None:
     assert fired(tokens) == {"owned_by_parent"}
 
 
-@pending("[V2.21] #9: anything merely below the Document is not field-owned", step=4)
 def test_a_result_under_the_scope_document_beside_the_field_is_not_field_owned() -> None:
     subgoal = facts(typed_fields=(FIELD.runtime_id,))
     result = check(claim(RESULT.id), [RESULT], subgoal)
@@ -455,7 +413,6 @@ def test_a_result_under_the_scope_document_beside_the_field_is_not_field_owned()
     assert fired(result.tokens) == set()
 
 
-@pending("[V2.21] #9 rule 4: a parent that is a Main landmark is not a field's container", step=4)
 def test_a_result_under_the_main_landmark_beside_the_field_is_not_field_owned() -> None:
     main = element(130, "Group", "", (9, 130), 1)
     typed = element(131, "Edit", "Search", (9, 131), 130)
@@ -467,9 +424,6 @@ def test_a_result_under_the_main_landmark_beside_the_field_is_not_field_owned() 
     assert result.proof is not None
 
 
-@pending(
-    "[V2.21] #9 sample: the suggestion list under the field's search Group hits rules 2-4", step=4
-)
 def test_the_suggestion_sample_hits_controller_for_landmark_and_parent() -> None:
     group = element(140, "Group", "Search", (9, 140), 1)
     typed = element(141, "Edit", "Search", (9, 141), 140)
@@ -487,7 +441,6 @@ def test_the_suggestion_sample_hits_controller_for_landmark_and_parent() -> None
     ], "[V2.23] C: every rule that fires, in a stable order"
 
 
-@pending("[V2.21] #9 sample: results directly under the Document (cp1) hit no rule", step=4)
 def test_the_results_under_the_document_sample_hits_no_rule() -> None:
     form = element(150, "Group", "Search", (9, 150), 1)
     typed = element(151, "Edit", "Search", (9, 151), 150)
@@ -505,7 +458,6 @@ def test_the_results_under_the_document_sample_hits_no_rule() -> None:
     assert fired(result.tokens) == set()
 
 
-@pending("[V2.23] B: no landmark map with a typed field fails closed, landmarks_unread", step=4)
 def test_a_missing_landmark_map_with_a_typed_field_fails_closed() -> None:
     subgoal = facts(typed_fields=(FIELD.runtime_id,))
     result = check(claim(RESULT.id), [RESULT], subgoal, landmarks_read=False)
@@ -514,16 +466,12 @@ def test_a_missing_landmark_map_with_a_typed_field_fails_closed() -> None:
     assert fired(result.tokens) == set(), "not read is never owned"
 
 
-@pending("[V2.23] B: with no typed field there is nothing to own", step=4)
 def test_a_missing_landmark_map_without_a_typed_field_is_no_reject() -> None:
     result = check(claim(RESULT.id), [RESULT], facts(), landmarks_read=False)
     assert result.proof is not None
     assert "landmarks_unread" not in result.tokens
 
 
-@pending(
-    "[V2.23] B: an unread ControllerFor is not observed by design and never fails closed", step=4
-)
 def test_an_unread_controller_for_never_fails_closed() -> None:
     subgoal = facts(typed_fields=(FIELD.runtime_id,), controlled=())
     result = check(claim(RESULT.id), [RESULT], subgoal)
@@ -538,7 +486,6 @@ BOX_HINT = element(173, "Text", "red shoes", (9, 173), 172)
 TWO_FIELDS = [COMBO, COMBO_FIELD, COMBO_LIST, COMBO_ITEM, BOX, BOX_FIELD, BOX_HINTS, BOX_HINT]
 
 
-@pending("[V2.90] (2): the step 3 field-owned rules apply to every field typed in the task", step=4)
 @pytest.mark.parametrize(
     ("cited", "rule"),
     [(COMBO_ITEM, "owned_by_combobox"), (BOX_HINT, "owned_by_parent")],
@@ -561,7 +508,6 @@ NO_RESULTS = element(180, "Text", "No results for red shoes", (9, 180), 1)
 name holds every typed word."""
 
 
-@pending("[V2.90] (2), [V2.91], #511 must-not-prove: 'No results for <typed words>'", step=4)
 def test_a_no_results_line_echoing_the_typed_words_never_proves_content_present() -> None:
     """#511, closed by [V2.91] once this passes: every word of the param is a word Steer typed
     in the task, so `content_present` cannot prove it, whatever element holds them. Pending
@@ -576,7 +522,6 @@ def test_a_no_results_line_echoing_the_typed_words_never_proves_content_present(
     assert "typed_words_only" in result.tokens
 
 
-@pending("[V2.91]: a param of typed words only is never proven, an honest result included", step=4)
 def test_a_real_result_holding_only_typed_words_is_typed_words_only() -> None:
     """The accepted consequence: such a search closes by the page or address kind instead."""
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
@@ -585,7 +530,6 @@ def test_a_real_result_holding_only_typed_words_is_typed_words_only() -> None:
     assert "typed_words_only" in result.tokens
 
 
-@pending("[V2.91]: a param with a word Steer did not type stays provable", step=4)
 def test_a_param_mixing_typed_and_untyped_words_is_proven_by_an_element_holding_all() -> None:
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red"}))
     result = check(claim(RESULT.id), [RESULT], subgoal)
@@ -593,7 +537,6 @@ def test_a_param_mixing_typed_and_untyped_words_is_proven_by_an_element_holding_
     assert "typed_words_only" not in result.tokens
 
 
-@pending("[V2.91]: the echo lacks the untyped word, so it never proves the param", step=4)
 def test_an_echo_of_the_typed_words_only_does_not_prove_a_mixed_param() -> None:
     echo = element(181, "Text", "No results for red", (9, 181), 1)
     subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red"}))
@@ -602,7 +545,6 @@ def test_an_echo_of_the_typed_words_only_does_not_prove_a_mixed_param() -> None:
     assert "words_missing" in result.tokens
 
 
-@pending("[V2.21] #9: the option rule stays on top of the field-owned rules", step=4)
 def test_the_option_rule_comes_before_the_field_owned_rules() -> None:
     box = element(160, "Group", "", (9, 160), 1)
     typed = element(161, "Edit", "Search", (9, 161), 160)
@@ -621,7 +563,6 @@ def test_the_option_rule_comes_before_the_field_owned_rules() -> None:
     assert tokens[0] == "option_evidence"
 
 
-@pending("[V2.17].2, [V2.38]: a selectable ListItem is never evidence for typed text", step=4)
 def test_a_selectable_list_item_is_option_evidence_for_typed_text() -> None:
     option = Element(
         id=75,
@@ -638,7 +579,6 @@ def test_a_selectable_list_item_is_option_evidence_for_typed_text() -> None:
     assert "option_evidence" in check(claim(option.id), shown, subgoal).tokens
 
 
-@pending("[V2.17].2: a selected ListItem is a listbox option too", step=4)
 def test_a_selected_list_item_is_option_evidence_for_typed_text() -> None:
     option = Element(
         id=76,
@@ -655,7 +595,6 @@ def test_a_selected_list_item_is_option_evidence_for_typed_text() -> None:
     assert "option_evidence" in check(claim(option.id), shown, subgoal).tokens
 
 
-@pending("[V2.17].2, [V2.38]: the option rule covers only words Steer typed in the task", step=4)
 def test_a_list_option_is_evidence_for_words_steer_never_typed() -> None:
     """Steer typed other text in the task (the field-owned rules are on), never these words."""
     option = Element(
@@ -673,7 +612,6 @@ def test_a_list_option_is_evidence_for_words_steer_never_typed() -> None:
     assert check(claim(option.id), shown, subgoal).proof is not None
 
 
-@pending("[V2.3]: under a revealed root that is not field-owned, with under_revealed", step=4)
 def test_a_revealed_list_that_is_not_field_owned_passes_with_under_revealed() -> None:
     panel = element(80, "Group", "Details", (9, 80), 1)
     words = element(81, "Text", "Red shoes", (9, 81), 80)
@@ -683,8 +621,88 @@ def test_a_revealed_list_that_is_not_field_owned_passes_with_under_revealed() ->
     assert "under_revealed" in result.proof.signals
 
 
-@pending("[V2.3]: under_revealed is only set under a revealed root", step=4)
 def test_evidence_outside_any_revealed_root_has_no_under_revealed() -> None:
     result = check(claim(RESULT.id), [RESULT])
     assert result.proof is not None
     assert "under_revealed" not in result.proof.signals
+
+
+# ---- typed words and generated text: record-only facts ([V2.91], [V2.94] (2)) ------------------
+
+
+def test_typed_words_only_comes_after_param_missing() -> None:
+    """[V2.91]: it is decided for the subgoal's params, so a claim naming no param is refused
+    first."""
+    subgoal = facts(typed_words=frozenset({"red", "shoes"}))
+    assert check(claim(RESULT.id, param=None), [RESULT], subgoal).tokens == ("param_missing",)
+
+
+def test_typed_words_only_is_the_claims_one_result_with_no_other_token() -> None:
+    """[V2.91]: its own claim result, never mixed with refusal tokens."""
+    subgoal = facts(typed_words=frozenset({"red", "shoes"}))
+    assert check(claim(99), [RESULT], subgoal).tokens == ("typed_words_only",)
+
+
+def test_a_typed_words_only_param_records_that_it_would_have_been_proven() -> None:
+    """[V2.91]: the record-only count of how often the rule held back a proof."""
+    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"red", "shoes"}))
+    result = check(claim(RESULT.id), [RESULT], subgoal)
+    assert (result.proof, result.withheld) == (None, "typed_words")
+
+
+def test_a_typed_words_only_param_that_would_not_have_been_proven_records_nothing() -> None:
+    old = element(11, "Text", "Red shoes", (9, 11), 1)
+    subgoal = facts(baseline=snapshot([*PAGE, old]), typed_words=frozenset({"red", "shoes"}))
+    result = check(claim(old.id), [old], subgoal)
+    assert result.tokens == ("typed_words_only",)
+    assert result.withheld is None
+
+
+def test_a_proof_or_another_rejection_records_nothing_withheld() -> None:
+    assert check(claim(RESULT.id), [RESULT]).withheld is None
+    assert check(claim(99), [RESULT]).withheld is None
+
+
+def test_once_generated_text_was_typed_every_param_is_typed_words_only() -> None:
+    """[V2.94] (2): the generated words are never kept, so the check fails closed on one
+    boolean; a param holding a word Steer never typed is held back too."""
+    subgoal = dataclasses.replace(facts(typed_words=frozenset({"red"})), generated_typed=True)
+    result = check(claim(RESULT.id), [RESULT], subgoal)
+    assert result.proof is None
+    assert result.tokens == ("typed_words_only",)
+    assert result.withheld == "generated_text", "counted as the generated-text rule's block"
+
+
+def test_generated_text_and_a_param_of_typed_words_counts_as_typed_words() -> None:
+    """[V2.91] held it back whatever the generated rule says, so the generated count, the tasks
+    where that rule blocked a proof, does not take it."""
+    subgoal = dataclasses.replace(
+        facts(typed_words=frozenset({"red", "shoes"})), generated_typed=True
+    )
+    assert check(claim(RESULT.id), [RESULT], subgoal).withheld == "typed_words"
+
+
+def test_with_no_generated_text_the_flag_is_off_by_default() -> None:
+    assert BASE.generated_typed is False
+
+
+def test_one_param_of_two_holding_only_typed_words_holds_the_whole_subgoal_back() -> None:
+    """[V2.39]: a page subgoal closes only when every param is proven, so one param that can
+    never be proven by content_present keeps the claim from closing it."""
+    subgoal = dataclasses.replace(PAIR, typed_words=frozenset({"blue", "hats"}))
+    result = check(claim(SHOES.id, HATS.id), [SHOES, HATS], subgoal)
+    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+
+
+def test_a_proof_cites_its_evidence_and_has_no_action_id() -> None:
+    result = check(claim(RESULT.id), [RESULT])
+    assert result.proof is not None
+    assert result.proof.action_id is None
+    assert result.proof.claim == claim(RESULT.id)
+
+
+def test_an_empty_param_is_too_short() -> None:
+    """Packet §3.1 rule 10: the span has text."""
+    blank = GoalSpan(text="...", start=0, end=3)
+    subgoal = facts(params={"blank": blank})
+    assert "too_short" in check(claim(RESULT.id, param="blank"), [RESULT], subgoal).tokens

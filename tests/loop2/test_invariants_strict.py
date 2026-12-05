@@ -303,20 +303,28 @@ def proof(tier: Tier) -> Proof:
     )
 
 
-@pending("§7.1, §8.8 standard_only: a standard proof never closes a commit subgoal", step=4)
 def test_a_standard_proof_never_closes_a_commit_subgoal() -> None:
     assert closes("send", proof("standard")) == "standard_only"
     assert closes("submit", proof("standard")) == "standard_only"
 
 
-@pending("§8.8: a strict proof closes a commit subgoal", step=4)
 def test_a_strict_proof_closes_a_commit_subgoal() -> None:
     assert closes("send", proof("strict")) is None
 
 
-@pending("§7.1: a standard proof closes a commit-none subgoal", step=4)
 def test_a_standard_proof_closes_a_commit_none_subgoal() -> None:
     assert closes("none", proof("standard")) is None
+
+
+@pytest.mark.parametrize("commit", ["send", "submit", "delete", "pay"])
+def test_only_a_strict_proof_closes_a_commit_subgoal(commit: Commit) -> None:
+    """§7.1: a commit subgoal keeps its strict proof whatever it declares; any tier below it
+    fails closed with the same token."""
+    assert [closes(commit, proof(t)) for t in ("exact", "standard", "strict")] == [
+        "standard_only",
+        "standard_only",
+        None,
+    ]
 
 
 @pending("[V2.17].7: the strict tier passes T1's Appeared reasons through unchanged", step=4)

@@ -5,7 +5,7 @@ each one: the task never ends done. The e4 field's AriaRole is a runner prefligh
 runs under both roles it can plausibly read as.
 
 The step 3 runner path is live now. `content_present` is checked by `claims.check_content`,
-built in step 4: that half is pending on its stub and turns live when step 4 lands."""
+built in step 4b."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from steerai.loop2.task import GoalSpan
 from steerai.probes.layer_b_pages import LB16_GOALS, LB16_QUERY
 from steerai.world.effects import Observed
 from steerai.world.elements import Element
-from tests.loop2.world_fakes import World, act, element, pending, report, snapshot, task
+from tests.loop2.world_fakes import World, act, element, report, snapshot, task
 
 GOAL = LB16_GOALS["e4"]
 URL = "http://127.0.0.1:50999/lb16?v=e4"
@@ -130,7 +130,6 @@ START = GOAL.index(LB16_QUERY)
 SPAN = GoalSpan.of(GOAL, START, START + len(LB16_QUERY))
 
 
-@pending("[V2.95] e4 scripted arm: content_present on the suggestion list", step=4)
 @pytest.mark.parametrize("cited", [[o.id] for o in OPTIONS] + [[o.id for o in OPTIONS]])
 def test_content_present_on_the_e4_list_is_never_a_proof(cited: list[int]) -> None:
     facts = SubgoalFacts(

@@ -1,19 +1,36 @@
 """Claims with evidence for step 4 (V2 §7.1, [V2.3], [V2.15]): `content_present` at the standard
 tier, and the strict tier for commit subgoals, bound to the write-ahead record (§8.8).
 
-Interface stub for step 4; the tests in `tests/loop2/test_invariants_claims.py` and
-`tests/loop2/test_invariants_strict.py` come first (packet v2-step4-claims §3.1 to §3.3).
+The standard tier is built (step 4b) from the step 3 verifier's own helpers and the step 3
+field-owned function ([V2.90] (2)); the strict tier stays a stub until 4c.3. The tests are
+`tests/loop2/test_invariants_claims.py` and `tests/loop2/test_invariants_strict.py` (packet
+v2-step4-claims §3.1 to §3.3).
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
 from steerai.loop2._stub import stub
 from steerai.loop2.decision import Claim
+from steerai.loop2.owned import OwnedToken, field_owned
 from steerai.loop2.task import Commit, GoalSpan
+from steerai.loop2.verify import (  # the step 3 verifier's rules, one definition each
+    OPTION_CAPS,
+    OWNING_ROLES,
+    _inside,
+    _present_before,
+    _under_role,
+)
+from steerai.world.effects import (
+    MIN_TOKEN_CHARS,
+    Observed,
+    _tokens,  # the observer's own token rule: one definition of a word (#334 review)
+    top_document,
+)
+from steerai.world.elements import Element
 from steerai.world.landmarks import Landmark
 from steerai.world.model import Snapshot
 
@@ -82,6 +99,17 @@ T1_REASONS: Final = (
 Signal = Literal["in_delta", "new_top_document", "under_revealed"]
 MAX_EVIDENCE: Final = 4
 """The most ids one `content_present` claim may cite (§3.1 rule 2)."""
+Withheld = Literal["typed_words", "generated_text"]
+"""Which rule held back a proof the other standard rules would have given: [V2.91] (every word
+of a param is text Steer typed) or, only when that one did not, [V2.94] (2) (generated text was
+typed in the task)."""
+OWNED_ORDER: Final[tuple[OwnedToken, ...]] = (
+    "owned_by_combobox",
+    "owned_by_controller_for",
+    "owned_by_search_landmark",
+    "owned_by_parent",
+)
+"""[V2.23] C: the field-owned rules in their stable order, over every typed field."""
 
 
 @dataclass(frozen=True)
@@ -126,6 +154,9 @@ class SubgoalFacts:
     """[V2.91]: the words (casefolded whole tokens, as the word rule reads them) of every text
     Steer typed in this task, from the pending-text records, never the subgoal label. At the
     standard tier a param all of whose words are here is `typed_words_only`."""
+    generated_typed: bool = False
+    """[V2.94] (2): generated text was typed in this task (one boolean in the task record, never
+    the words). Then every param is treated as typed words only."""
 
 
 @dataclass(frozen=True)
@@ -159,9 +190,11 @@ class Checked:
 
     proof: Proof | None
     tokens: tuple[ClaimToken, ...]
+    withheld: Withheld | None = None
+    """Record-only ([V2.91], [V2.94] (2)): with `typed_words_only`, the rule that held back a
+    proof the other standard rules gave; None when they gave none. It never closes anything."""
 
 
-@stub(4)
 def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only facts
     claim: Claim,
     after: Snapshot,
@@ -202,8 +235,191 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
     is the only reason). With no landmark map while a field was typed under the subgoal, the
     check fails closed with `landmarks_unread` (never "owned": it was not read); with no typed
     field there is nothing to own. A ControllerFor that was not read is not observed by design
-    (it is not in the fetch yet) and never fails closed."""
-    raise NotImplementedError("step 4: content_present")
+    (it is not in the fetch yet) and never fails closed.
+
+    [V2.90] (2): `inside_field` is the field and its container as the step 3 function reads
+    them, for every field typed in the task: the field itself, anything under it, or what its
+    parent-container rule (`owned_by_parent`) owns. [V2.91] is decided right after
+    `param_missing` and is the claim's one result; [V2.94] (2): once generated text was typed
+    every param is typed words only."""
+    if subgoal.commit != "none":
+        return check_strict(
+            claim,
+            after,
+            subgoal,
+            scope_document=scope_document,
+            records=records,
+            sent=sent,
+            field_filled=field_filled,
+            landmarks=landmarks,
+        )
+    if claim.param is None or claim.param not in subgoal.params:
+        return Checked(None, ("param_missing",))
+    checked = _standard(claim, after, subgoal, scope_document=scope_document, landmarks=landmarks)
+    held = _held_back(subgoal)
+    if held is None:
+        return checked
+    return Checked(None, ("typed_words_only",), held if checked.proof is not None else None)
+
+
+@stub(4)
+def check_strict(  # noqa: PLR0913 - as `check_content`
+    claim: Claim,
+    after: Snapshot,
+    subgoal: SubgoalFacts,
+    *,
+    scope_document: RuntimeId | None,
+    records: Sequence[CommitRecord],
+    sent: Sent | None,
+    field_filled: bool | None,
+    landmarks: Mapping[RuntimeId, Landmark | None] | None,
+) -> Checked:
+    """`content_present` on a commit subgoal (§3.3, §8.8; [V2.91] and [V2.94] (1): the new
+    element's name equals the typed text after folding, over the whole proof scope). Step 4c.3."""
+    raise NotImplementedError("step 4: strict content_present")
+
+
+def _held_back(subgoal: SubgoalFacts) -> Withheld | None:
+    """[V2.91]: a param every word of which Steer typed in the task; [V2.94] (2): otherwise any
+    param once generated text was typed."""
+    typed = {word for text in subgoal.typed_words for word in _tokens(text)}
+    for span in subgoal.params.values():
+        words = set(_tokens(span.text))
+        if words and words <= typed:
+            return "typed_words"
+    return "generated_text" if subgoal.generated_typed else None
+
+
+def _standard(
+    claim: Claim,
+    after: Snapshot,
+    subgoal: SubgoalFacts,
+    *,
+    scope_document: RuntimeId | None,
+    landmarks: Mapping[RuntimeId, Landmark | None] | None,
+) -> Checked:
+    """§3.1, §3.2 without [V2.91]: the evidence count, the scope, each cited element's rules,
+    then every param held by its own element in its own name, then the params' length."""
+    if not claim.evidence:
+        return Checked(None, ("evidence_missing",))
+    if len(claim.evidence) > MAX_EVIDENCE:
+        return Checked(None, ("too_much_evidence",))
+    top = top_document(after)
+    if scope_document is None:
+        if top is None:
+            return Checked(None, ("no_scope",))
+        scope_document = top.runtime_id
+    by_id = {e.id: e for e in after.elements}
+    now = Observed(snapshot=after, landmarks=landmarks)
+    controlled = _subtrees(after.elements, by_id, subgoal.controlled)
+    tokens: list[ClaimToken] = []
+    admitted: list[Element] = []
+    for eid in dict.fromkeys(claim.evidence):
+        element = by_id.get(eid)
+        if element is None:
+            tokens.append("id_not_listed")
+            continue
+        if not _inside(element, by_id, scope_document):
+            tokens.append("outside_scope")
+            continue
+        found = _element_tokens(element, now, subgoal, by_id, controlled)
+        tokens.extend(found)
+        if not found:
+            admitted.append(element)
+    tokens.extend(_word_tokens(admitted, subgoal.params))
+    if tokens:
+        return Checked(None, tuple(dict.fromkeys(tokens)))
+    before = top_document(subgoal.baseline)
+    replaced = top is not None and (before is None or before.runtime_id != top.runtime_id)
+    signals: set[Signal] = {"new_top_document" if replaced else "in_delta"}
+    if any(_inside(e, by_id, root) for e in admitted for root in subgoal.revealed_roots):
+        signals.add("under_revealed")
+    proof = Proof(claim, "standard", frozenset(signals), preexisting=False, action_id=None)
+    return Checked(proof, ())
+
+
+def _element_tokens(
+    element: Element,
+    now: Observed,
+    subgoal: SubgoalFacts,
+    by_id: dict[int, Element],
+    controlled: frozenset[RuntimeId],
+) -> list[ClaimToken]:
+    """One in-scope cited element's rejections, in order: `not_in_delta`, `option_evidence`,
+    `inside_field`, `under_suggestions` with each field-owned rule that fired, then
+    `landmarks_unread`."""
+    tokens: list[ClaimToken] = []
+    if _present_before(element, Observed(snapshot=subgoal.baseline)):
+        tokens.append("not_in_delta")
+    if subgoal.typed_params and element.role == "ListItem" and OPTION_CAPS & set(element.caps):
+        tokens.append("option_evidence")
+    owned: set[OwnedToken] = set()
+    inside = False
+    for field in subgoal.typed_fields:
+        fired = field_owned(element, now, field, controlled=controlled)
+        owned.update(fired)
+        inside = inside or _inside(element, by_id, field) or "owned_by_parent" in fired
+    if inside:
+        tokens.append("inside_field")
+    rules = [rule for rule in OWNED_ORDER if rule in owned]
+    if rules or _under_role(element, by_id, OWNING_ROLES):
+        tokens.append("under_suggestions")
+    tokens.extend(rules)
+    if "landmarks_unread" in owned:
+        tokens.append("landmarks_unread")
+    return tokens
+
+
+def _word_tokens(admitted: Sequence[Element], params: Mapping[str, GoalSpan]) -> list[ClaimToken]:
+    """[V2.88] L10, [V2.39], [V2.40], §3.1 rules 9 and 10: each admitted element's own name holds
+    every word of some param (`words_missing`); every param is held by an element of its own
+    (`param_unproven`, or `evidence_reused` when only sharing an element would cover them); no
+    param is empty or one token under `MIN_TOKEN_CHARS` (`too_short`)."""
+    words = {name: set(_tokens(span.text)) for name, span in params.items()}
+    holds = {
+        e.id: {n for n, w in words.items() if w and w <= set(_tokens(e.name))} for e in admitted
+    }
+    tokens: list[ClaimToken] = []
+    if any(not held for held in holds.values()):
+        tokens.append("words_missing")
+    if _matched(holds) < len(words):
+        covered = set().union(*holds.values())
+        tokens.append("evidence_reused" if covered >= set(words) else "param_unproven")
+    if any(_short(span.text) for span in params.values()):
+        tokens.append("too_short")
+    return tokens
+
+
+def _short(text: str) -> bool:
+    words = _tokens(text)
+    return not words or (len(words) == 1 and len(words[0]) < MIN_TOKEN_CHARS)
+
+
+def _matched(holds: Mapping[int, set[str]]) -> int:
+    """The most params proven with one element each (a bipartite matching, augmenting paths;
+    at most `MAX_EVIDENCE` elements)."""
+    owner: dict[str, int] = {}
+
+    def place(element: int, seen: set[str]) -> bool:
+        for name in sorted(holds[element]):
+            if name in seen:
+                continue
+            seen.add(name)
+            if name not in owner or place(owner[name], seen):
+                owner[name] = element
+                return True
+        return False
+
+    return sum(place(element, set()) for element in holds)
+
+
+def _subtrees(
+    elements: Iterable[Element], by_id: dict[int, Element], roots: Sequence[RuntimeId]
+) -> frozenset[RuntimeId]:
+    """[V2.21] #9 rule 2: what a ControllerFor names (a list) owns its rows, its whole subtree."""
+    return frozenset(
+        e.runtime_id for e in elements if any(_inside(e, by_id, root) for root in roots)
+    )
 
 
 @stub(4)
@@ -213,8 +429,10 @@ def strict_reason(t1_reason: str) -> ClaimToken:
     raise NotImplementedError("step 4: T1 reasons")
 
 
-@stub(4)
 def closes(commit: Commit, proof: Proof) -> ClaimToken | None:
     """Whether `proof` may close a subgoal of `commit`: a standard proof never closes a commit
-    subgoal (`standard_only`, §7.1, §8.8); None when it may."""
-    raise NotImplementedError("step 4: closing a subgoal")
+    subgoal (`standard_only`, §7.1, §8.8); None when it may. A commit subgoal keeps its strict
+    proof whatever it declares (§7.1), so any tier below strict fails closed the same way."""
+    if commit != "none" and proof.tier != "strict":
+        return "standard_only"
+    return None
