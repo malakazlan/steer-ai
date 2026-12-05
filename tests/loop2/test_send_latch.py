@@ -15,12 +15,13 @@ from typing import Any, Literal, get_args
 
 import pytest
 
-from steerai.action.dispositions import Delivery
+from steerai.action.dispositions import ActionResult, Delivery
+from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.commit_scan import scan_turns
 from steerai.loop2.controller import _prompt_schema
 from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc, Verb
-from steerai.loop2.loop import Step4Outcome, TaskOutcome
-from steerai.loop2.query import TEXT_VERBS
+from steerai.loop2.loop import ActResult, Step4Outcome, TaskOutcome
+from steerai.loop2.query import OPTION_VERBS, TEXT_VERBS
 from steerai.loop2.runner import _Run, run_task
 from steerai.loop2.turn_trace import TURN_FACTS
 from steerai.world.effects import Observed
@@ -371,3 +372,139 @@ def test_an_unknown_subgoal_on_a_text_verb_never_reaches_the_latch_or_the_port(v
     assert not run.send_latched
     assert "subgoal_unknown" in dict(outcome.refusals)
 
+
+# ---- [V2.122] (#537 hunt): SL-01, SL-11, SL-13, SL-21/SL-22 ----------------------------------
+
+QUICK = element(51, "ComboBox", "Canned text", (9, 51), 1)
+"""A quick-reply control whose options are canned messages."""
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_sl01_a_choose_whose_option_holds_the_send_words_is_refused(step: int) -> None:
+    """A model-written option is text Steer puts into the page ([V2.100] (1)): choosing 'ok'
+    sends 'ok'. Nothing is typed and the choose is refused, so nothing latches: the click
+    after it is an ordinary act."""
+    seen = _compose()
+    screen = dataclasses.replace(
+        seen, snapshot=dataclasses.replace(seen.snapshot, elements=[*seen.snapshot.elements, QUICK])
+    )
+    world = World(
+        [
+            Decision(subgoals=REPLY,
+                     actions=[act("choose", target=QUICK.id, option="ok", subgoal="s2")]),
+            Decision(actions=[CLICK_ICON]),
+        ],
+        effects=[report("content_changed"), report("content_changed")],
+        screen=screen,
+    )  # fmt: skip
+    outcome = _run_step(world, step)
+    assert _sent(world) == ["click"]  # the choose never went out, so nothing latched
+    assert _refused(outcome) == {"not_in_step": 1}
+    if step == 4:
+        assert _guards(outcome) == {"target_name": 1}
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_every_text_carrying_property_is_handled_by_the_latch_or_the_name_rule(
+    step: Literal[3, 4],
+) -> None:
+    """[V2.122] SL-01: a verb the schema lets carry text, a param or an option is a latch verb
+    (text, param) or a name-rule verb (option); a future text-carrying property fails here."""
+    defs = _prompt_schema(first_turn=True, step=step)["$defs"]
+    by_property: dict[str, set[str]] = {"text": set(), "param": set(), "option": set()}
+    for verb in get_args(Verb):
+        schema = defs.get(f"Action_{verb}")
+        if schema is None:
+            continue
+        for prop, verbs in by_property.items():
+            if prop in schema["properties"]:
+                verbs.add(verb)
+    assert by_property["text"] | by_property["param"] == set(TEXT_VERBS)
+    assert by_property["option"] == set(OPTION_VERBS)
+    assert set(TEXT_VERBS).isdisjoint(OPTION_VERBS)
+
+
+def test_sl11_an_emptied_field_on_a_read_that_is_not_complete_keeps_its_record() -> None:
+    world = _then(TYPE_SEND, act("focus", target=NOTES.id, subgoal="s2"))
+    world.cleared[MESSAGE.runtime_id] = 1
+    seen = _compose()
+    world.later = dataclasses.replace(
+        seen, snapshot=dataclasses.replace(seen.snapshot, stable=False)
+    )
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL), world.ports())
+    run.go()
+    assert [t.field for t in run.typed] == [MESSAGE.runtime_id]
+
+
+def test_sl13_the_latching_type_is_marked_in_the_trace() -> None:
+    world = _then(TYPE_SEND, act("focus", target=NOTES.id, subgoal="s2"))
+    records: list[dict[str, Any]] = []  # Any: JSON values
+    ports = dataclasses.replace(world.ports(), turn_trace=lambda r: records.append(dict(r)))
+    run_task(dataclasses.replace(task(), goal=REPLY_GOAL), ports)
+    acts = [a for r in records for a in (r["decision"] or {}).get("actions", [])]
+    assert [a.get("send_text") for a in acts if a["verb"] == "type"] == [True]
+    assert all("send_text" not in a for a in acts if a["verb"] != "type")
+
+
+def _marked_turn(number: int, verb: str, **facts: object) -> dict[str, object]:
+    action = {"verb": verb, "commit": "none", "risk": "R0", "why": None, **facts}
+    return {"event": "turn", "turn": number, "decision": {"actions": [action]},
+            "acts": [{"verb": verb, "result": "delivered"}]}  # fmt: skip
+
+
+def test_sl13_the_scanner_derives_the_latch_when_the_runtime_forgot_the_guard() -> None:
+    """After a marked latching type, any dispatched act that is not a type, focus, scroll or
+    wait is a breach, with or without `commit_text` on it."""
+    mark: dict[str, object] = {"event": "run_header", "turn_facts": TURN_FACTS}
+    records = [mark, _marked_turn(1, "type", send_text=True), _marked_turn(2, "click")]
+    scan = scan_turns(records)
+    assert [(b.turn, b.verb) for b in scan.breaches] == [(2, "click")]
+    assert not scan.clear
+    allowed = [mark, _marked_turn(1, "type", send_text=True), _marked_turn(2, "focus")]
+    assert scan_turns(allowed).clear
+
+
+def test_sl13_an_r2_type_dispatched_after_the_latch_is_a_breach() -> None:
+    mark = {"event": "run_header", "turn_facts": TURN_FACTS}
+    high = _marked_turn(2, "type")
+    high["decision"] = {"actions": [{"verb": "type", "commit": "none", "risk": "R2",
+                                     "why": "parent_unread"}]}  # fmt: skip
+    scan = scan_turns([mark, _marked_turn(1, "type", send_text=True), high])
+    assert [(b.turn, b.verb) for b in scan.breaches] == [(2, "type")]
+
+
+def test_sl21_a_type_whose_port_call_raises_still_latches() -> None:
+    world = _then(TYPE_SEND, CLICK_ICON)
+    base = world.ports()
+
+    def act_raises(sent: Any) -> Any:  # Any: the port's own `Dispatch` and `ActResult`
+        if sent.action.verb == "type":
+            raise SteerError(ErrorCode.UNSTABLE_UI, "port failed")
+        return base.act(sent)
+
+    run = _Run(
+        dataclasses.replace(task(), goal=REPLY_GOAL), dataclasses.replace(base, act=act_raises)
+    )
+    run.go()
+    assert run.send_latched
+
+
+def test_sl21_an_already_satisfied_type_latches() -> None:
+    world = _then(TYPE_SEND, CLICK_ICON)
+    world.results = [ActResult(ActionResult.already_satisfied("type"), read_back=True)]
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL), world.ports())
+    outcome = run.go()
+    assert run.send_latched
+    assert "click" not in _sent(world)
+    assert _refused(outcome).get("not_in_step") == 1
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_sl22_a_type_and_a_click_in_one_decision(step: int) -> None:
+    world = World(
+        [Decision(subgoals=REPLY, actions=[TYPE_SEND, CLICK_ICON])],
+        effects=[report("own_value"), report("content_changed")],
+        screen=_compose(),
+    )
+    _run_step(world, step)
+    assert _sent(world) == ["type"]

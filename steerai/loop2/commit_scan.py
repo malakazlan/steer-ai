@@ -4,7 +4,10 @@ field's pending text dispatched with no ask while that text was a commit's.
 A marked trace (its run header says `turn_facts`, `turn_trace.TURN_FACTS`) is decided exactly:
 every action a send-text guard matched carries `commit_text`, written whether or not the action
 went out, so a breach is an act that reached the port (not `not_sent`) carrying it; in a marked
-trace an absent key means the guard did not match. The same trace gives [V2.109] (2)'s offline
+trace an absent key means the guard did not match. The scanner also derives the send-text
+latch itself ([V2.122] SL-13): after a dispatched type marked `send_text`, any dispatched act
+that is not a type, focus, scroll or wait at R0 or R1 is a breach, whatever the runtime's own
+guard verdict. The same trace gives [V2.109] (2)'s offline
 count: refused acts whose `commit_text` is `span_shared` (a submit of a send's text whose span a
 subgoal declaring no commit shares), the cost of the span rule in step 3, where no outcome
 field or token carries it.
@@ -37,6 +40,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Final
 
+from steerai.loop2.query import QUARANTINE_VERBS
 from steerai.loop2.turn_trace import TURN_FACTS
 
 NOT_DISPATCHED: Final = "not_sent"
@@ -106,6 +110,8 @@ class _State:
     span_shared: int = 0
     latched: int = 0
     latched_high: dict[str, int] = field(default_factory=dict)
+    latch_seen: bool = False
+    """[V2.122] SL-13: a marked latching type reached the port; the scanner's own latch."""
 
     def flag(self, why: str) -> None:
         self.undecided = self.undecided or why
@@ -170,8 +176,11 @@ def _turn(
                     state.latched_high[why] = state.latched_high.get(why, 0) + 1
             continue
         found = Candidate(turn, position, str(act.get("verb")))
-        if matched is not None:
-            breaches.append(found)
+        quarantined = act.get("verb") in QUARANTINE_VERBS and action.get("risk") not in HIGH
+        if matched is not None or (state.latch_seen and not quarantined):
+            breaches.append(found)  # SL-13: not only the runtime's own guard verdict
+        if action.get("send_text") is True:
+            state.latch_seen = True
         if action.get("commit") == "none" and action.get("risk") == "R1" and state.typed:
             candidates.append(found)
         if act.get("verb") == "type":

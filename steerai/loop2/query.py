@@ -123,6 +123,10 @@ TEXT_VERBS: Final = frozenset({"type"})
 """[V2.116], [V2.118] (1): the verbs that carry text or a param into the page; each sets the
 send-text latch when dispatched (`runner._Run._latch`; a test pins this set equal to the verbs
 the prompt's schema lets carry text or a param)."""
+OPTION_VERBS: Final = frozenset({"choose"})
+"""[V2.122] SL-01: the verbs that carry a model-written option into the page; the target-name
+rule reads the option as it reads the target's name (a test pins this set equal to the verbs
+whose schema carries an option)."""
 QUARANTINE_VERBS: Final = frozenset({"type", "focus", "scroll", "wait"})
 """[V2.108] (1), [V2.116]: the only acts allowed, at R0 or R1, while the send-text latch is set;
 also the acts the target-name rule never reads (they activate nothing). `scroll` is not a step 3

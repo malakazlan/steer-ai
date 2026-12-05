@@ -124,6 +124,7 @@ from steerai.loop2.loop import (
     watch_kind,
 )
 from steerai.loop2.query import (
+    OPTION_VERBS,
     QUARANTINE_VERBS,
     TEXT_VERBS,
     CommitGuard,
@@ -1763,8 +1764,8 @@ class _Run:
         if self.task.step == 4 and element is not None and (clicked or submit):
             self._foreign_values(element, observed)
         self._check_budgets()
-        if action.verb in TEXT_VERBS:
-            self._latch(action)  # set as the text is dispatched, whatever its result
+        if action.verb in TEXT_VERBS and self._latch(action):  # whatever the type's result
+            self.turn.facts.setdefault(self.turn.at, {})["send_text"] = True  # [V2.122] SL-13
         sent = Dispatch(
             action=action,
             runtime_id=() if element is None else element.runtime_id,
@@ -2008,24 +2009,28 @@ class _Run:
             return "latched"
         if high or action.verb in QUARANTINE_VERBS:
             return None
-        if names_send(element.name, self._commits()):
+        scope = self._commits()
+        option = action.option if action.verb in OPTION_VERBS else None
+        if names_send(element.name, scope) or (option is not None and names_send(option, scope)):
             return "target_name"
         return None
 
-    def _latch(self, action: ActionDoc) -> None:
+    def _latch(self, action: ActionDoc) -> bool:
         """[V2.116] ROOT FIX: set the task's send-text latch when Steer dispatches a type whose
         span is a send param (`query.send_spans`: step 3 any param of a send subgoal, step 4 the
         content param), or any free-text type while a send is declared, whatever the delivery or
         read-back result. Nothing lifts it in this step (the declared send's own dispatch will,
         4c.4c2): not a dropped record, an emptied or re-mounted field, a replaced top Document, a
-        navigation or a retype."""
+        navigation or a retype. True: this type is send text (marked in the trace)."""
         scope = self._commits()
         if not scope.sends:
-            return
+            return False
         param = action.param
         span = None if param is None else self._subgoal(action.subgoal).params.get(param)
-        if span is None or is_send_text(span, scope):
+        latches = span is None or is_send_text(span, scope)
+        if latches:
             self.send_latched = True
+        return latches
 
     def _pending(self, observed: Observed) -> list[PendingText]:
         """[V2.37] P2, [V2.38] RT-03: every field typed into in this task that may still hold the
@@ -2061,8 +2066,8 @@ class _Run:
                 continue
             field = matches[0]
             now = None if len(matches) > 1 else self._read_value(field, observed)
-            if now is not None and not now.filled:
-                continue  # emptied: the text is no longer pending
+            if now is not None and not now.filled and complete:
+                continue  # emptied: no longer pending ([V2.122] SL-11: on a complete read only)
             kept.append(typed)
             found.append(_Pending(typed, field if len(matches) == 1 else None, now))
             out.append(
