@@ -124,14 +124,20 @@ from steerai.loop2.loop import (
     watch_kind,
 )
 from steerai.loop2.query import (
+    QUARANTINE_VERBS,
+    CommitScope,
+    CommitText,
     EnterOutcome,
     FieldState,
     SearchFacts,
     field_state,
     folded,
+    is_send_text,
+    names_send,
     query_outcome,
     search_facts,
     search_landmark_of,
+    send_spans,
     spans_shared,
     top_document_replaced,
 )
@@ -230,7 +236,6 @@ REFUSAL_KIND: Final[Mapping[str, RefusalKind]] = {
     "composer_unreadable": "world",
     "composer_differs": "world",
     "keys_held": "world",
-    "commit_span_shared": "step",
     "ask_empty": "model",
     "ask_with_actions": "model",
     "ask_with_stop": "model",
@@ -292,6 +297,8 @@ _R2: Final = RISKS.index("R2")
 Identity = tuple[str, str, str]
 """[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
 _ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
+CommitGuard = CommitText | Literal["quarantine", "target_name"]
+"""[V2.106], [V2.108]: why a send-text guard refused an action (`_Run.commit_guards`)."""
 """[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
 
 
@@ -673,6 +680,10 @@ class _Run:
         """[V2.64] Two: counted at each non-field click (`_pre_task_draft`)."""
         """[V2.35]: model calls made on a growing or young observation (`_decide`)."""
         self.refusal_counts: dict[RefusalWord, int] = {}
+        self.commit_guards: dict[CommitGuard, int] = {}
+        """[V2.106], [V2.108]: each `not_in_step` a send-text guard gave, by its rule; internal
+        (the model sees `not_in_step`), on step 4's outcome only (a `TaskOutcome` field moves
+        the pinned step 3 outcome)."""
         """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
         self.submit_parents: dict[ParentKind, int] = dict.fromkeys(PARENT_KINDS, 0)
         """[V2.25]: the submit rule's firings by the field's parent kind (`_risk`)."""
@@ -783,6 +794,7 @@ class _Run:
             claims_ended=self.step4.claims_ended,
             partial_matches=self.step4.partial_matches,
             not_settled=self.step4.not_settled,
+            commit_guards=tuple(self.commit_guards.items()),
         )
 
     def _cost(self) -> float | None:
@@ -1952,7 +1964,7 @@ class _Run:
             goal=self.task.goal,
             observed=observed,
             pending=self._pending(observed),
-            subgoals=self.subgoals,
+            commits=self._commits(),
         )
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
         if verdict.submit_parent is not None:  # [V2.25]: counted where it fires, once an action
@@ -1960,16 +1972,34 @@ class _Run:
         if verdict.refusal is not None:
             self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
             return None
-        if verdict.commit_text is not None:
-            # [V2.106], [V2.103] Q2: a commit's text submitted by an action declaring no commit
-            # is never sent unasked, in either step: a step limit, the shared span counted
-            shared = verdict.commit_text == "span_shared"
-            tokens: tuple[RefusalWord, ...] = (
-                ("not_in_step", "commit_span_shared") if shared else ("not_in_step",)
-            )
-            self._refuse(*tokens, subgoal=action.subgoal, handle=self._handle_of(element))
+        guard = verdict.commit_text or self._send_guard(action, element, verdict.risk)
+        if guard is not None:
+            # [V2.106], [V2.108]: a send's text never leaves by another route, in either step:
+            # refused as a step limit (the token controller-15 explains); why, counted apart
+            self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
+            self._refuse("not_in_step", subgoal=action.subgoal, handle=self._handle_of(element))
             return None
         return verdict.risk, verdict.submit, verdict.trigger  # #350: one classification
+
+    def _commits(self) -> CommitScope:
+        """[V2.106], [V2.108]: the frozen subgoals and the spans a send will transmit."""
+        return CommitScope(self.subgoals, send_spans(self.subgoals, step=self.task.step))
+
+    def _send_guard(self, action: ActionDoc, element: Element, risk: Risk) -> CommitGuard | None:
+        """[V2.108] for an action every other rule rated below R2 (an R2 or R3 one keeps its own
+        path: step 3 ends `commit_not_in_step` as before): (1) the quarantine: while a send's
+        text is pending anywhere (a field kept but unseen included), only a type, a focus, a
+        scroll or a wait goes out, whatever the target, anywhere in the scope Document; (2) the
+        target-name rule: an activation of an element whose name holds every word of a send
+        param, with or without pending text."""
+        if RISKS.index(risk) >= _R2 or action.verb in QUARANTINE_VERBS:
+            return None
+        scope = self._commits()
+        if any(is_send_text(p.typed.span, scope) for p in self.pending):
+            return "quarantine"
+        if names_send(element.name, scope):
+            return "target_name"
+        return None
 
     def _pending(self, observed: Observed) -> list[PendingText]:
         """[V2.37] P2, [V2.38] RT-03: every field typed into in this task that may still hold the
@@ -1989,6 +2019,17 @@ class _Run:
                 if not _complete(observed):
                     kept.append(typed)  # gone is not proven on a read that may be partial
                     found.append(_Pending(typed, None, None))
+                    out.append(  # #530 CS-04: still pending, its place unknown
+                        PendingText(
+                            typed.field,
+                            typed.typed,
+                            None,
+                            typed.search,
+                            typed.goal_span,
+                            typed.span,
+                            seen=False,
+                        )
+                    )
                 continue
             field = matches[0]
             now = None if len(matches) > 1 else self._read_value(field, observed)

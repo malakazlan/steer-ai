@@ -15,7 +15,13 @@ from typing import Final, Literal
 from steerai.loop2.form import form_facts
 from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.orchestrator.contracts import Risk
-from steerai.world.effects import EffectReport, Observed, ValueFact, top_document
+from steerai.world.effects import (
+    EffectReport,
+    Observed,
+    ValueFact,
+    _tokens,  # the observer's own token rule: one definition of a word (#334 review)
+    top_document,
+)
 from steerai.world.model import normalise_name
 
 QueryOutcome = Literal["expected", "back_to_controller", "unexpected_effect"]
@@ -106,10 +112,35 @@ def search_facts(observed: Observed, field: tuple[int, ...]) -> SearchFacts:
 
 
 CommitText = Literal["subgoal", "span", "span_shared"]
-"""[V2.106] (#528), [V2.103] Q2: why a submit of a field's pending text is a commit's text: the
-submit's own subgoal declares a commit (`subgoal`), or the text's span is a param of a
-commit-declared subgoal (`span`), and a subgoal with no commit has a param sharing it too
-(`span_shared`, counted on its own)."""
+"""[V2.106], [V2.108]: why a submit of a field's pending text is a commit's: the submit's own
+subgoal declares any commit (`subgoal`), or the text's span is a send's (`span`), and a subgoal
+with no commit has a param sharing it too (`span_shared`, counted on its own)."""
+QUARANTINE_VERBS: Final = frozenset({"type", "focus", "scroll", "wait"})
+"""[V2.108] (1): the only acts allowed while a send's text is pending; also the acts the
+target-name rule never reads (they activate nothing)."""
+
+
+@dataclass(frozen=True)
+class CommitScope:
+    """[V2.106], [V2.108]: the task's frozen subgoals and the spans a send will transmit
+    (`send_spans`), for the rules that keep a send's text from leaving by another route."""
+
+    subgoals: tuple[Subgoal, ...] = ()
+    sends: tuple[GoalSpan, ...] = ()
+
+
+def send_spans(subgoals: Sequence[Subgoal], *, step: int) -> tuple[GoalSpan, ...]:
+    """[V2.108]: the params of every subgoal declared as a send. Step 3 cannot tell a send's
+    params apart, so all count; step 4 counts only the content param, a send with exactly one
+    param (any other shape is refused at its declared send, `no_strict_shape`, and errs safe
+    here: all its params count). Delete and pay params name a target and never count."""
+    out: list[GoalSpan] = []
+    for sub in subgoals:
+        if sub.commit != "send":
+            continue
+        params = tuple(sub.params.values())
+        out.extend(params if step != 4 or len(params) != 1 else params[:1])
+    return tuple(out)
 
 
 def folded(text: str) -> str:
@@ -125,32 +156,35 @@ def spans_shared(a: GoalSpan, b: GoalSpan) -> bool:
     return overlap or folded(a.text) == folded(b.text)
 
 
+def is_send_text(span: GoalSpan | None, scope: CommitScope) -> bool:
+    """[V2.108] (1): a pending text is a send's when its span shares a send span; generated
+    text (no span) never is."""
+    return span is not None and any(spans_shared(span, s) for s in scope.sends)
+
+
 def commit_text(
-    *, span: GoalSpan | None, subgoal: str, subgoals: Sequence[Subgoal]
+    *, span: GoalSpan | None, subgoal: str, scope: CommitScope
 ) -> tuple[Commit, CommitText] | None:
-    """[V2.106], [V2.103] Q2, one rule for steps 3 and 4: a submit of a field whose pending text
-    has `span` (None: generated text, never a query anyway), by an action under `subgoal`, is a
-    commit's text when the span shares a span (`spans_shared`) with a param of any
-    commit-declared subgoal, whichever subgoal's label the type or the submit used (by span,
-    never by label alone), or when `subgoal` itself declares a commit. The commit kind is
-    returned with the reason; None: neither holds. Never a query, so never R1."""
-    if span is not None:
-        hit = next(
-            (
-                s.commit
-                for s in subgoals
-                if s.commit != "none" and any(spans_shared(span, p) for p in s.params.values())
-            ),
-            None,
+    """[V2.106] as [V2.108] narrows it, one rule for steps 3 and 4: a submit of a field whose
+    pending text has `span`, by an action under `subgoal`, is a commit's text when the span is
+    a send's (`is_send_text`), whichever label the type or the submit used (by span, never by
+    label alone), or when `subgoal` itself declares any commit. The commit kind is returned with
+    the reason; None: neither holds. Never a query, so never R1."""
+    if is_send_text(span, scope) and span is not None:
+        shared = any(
+            s.commit == "none" and any(spans_shared(span, p) for p in s.params.values())
+            for s in scope.subgoals
         )
-        if hit is not None:
-            shared = any(
-                s.commit == "none" and any(spans_shared(span, p) for p in s.params.values())
-                for s in subgoals
-            )
-            return hit, "span_shared" if shared else "span"
-    own: Commit = next((s.commit for s in subgoals if s.id == subgoal), "none")
+        return "send", "span_shared" if shared else "span"
+    own: Commit = next((s.commit for s in scope.subgoals if s.id == subgoal), "none")
     return None if own == "none" else (own, "subgoal")
+
+
+def names_send(name: str, scope: CommitScope) -> bool:
+    """[V2.108] (2): a target whose name holds every word of a send param (the observer's
+    folded whole tokens): activating it may send that text ("ok 👍" still sends "ok")."""
+    held = set(_tokens(name))
+    return any((words := set(_tokens(s.text))) and words <= held for s in scope.sends)
 
 
 def classify(*, field: SearchFacts, goal_span: bool, commit: Commit, deny_word: bool) -> Risk:
