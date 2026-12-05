@@ -70,6 +70,10 @@ TRACE_MISSING: Final = "trace_missing"
 TRACE_UNREAD: Final = "trace_unread"
 """[V2.122] SL-07: a run's trace file is there but cannot be read (`scan_counts`)."""
 LATCH_UNMARKED: Final = "latch_unmarked"
+FOCUS_REFUSALS: Final = frozenset(
+    {"focus_would_activate", "focus_target_not_editable", "focus_needs_field"}
+)
+"""[V2.126]: a refused focus, by the refusal's detail or token; forward-looking (#541)."""
 DROP_KEYS: Final = ("turn_trace_dropped", "turn_trace_errors")
 SPAN_SHARED: Final = "span_shared"
 LATCHED: Final = "latched"
@@ -230,11 +234,23 @@ def _derived_latch(action: Mapping[str, object], sends: frozenset[int] | None) -
 def scan_file(path: Path) -> dict[str, object]:
     """One JSON-lines file: a turn trace is scanned; a chain eval record (`UNDECIDABLE_CHAINS`)
     and a file with no turn record (`NO_TURN_RECORDS`) are undecided, never clear."""
+    records = _records(path)
+    if records is None:
+        return {"file": str(path), "decided": False, "why": MALFORMED}
+    return _row(path, records)
+
+
+def _records(path: Path) -> list[object] | None:
+    """The file's JSON lines; None when a line is not JSON or the bytes are not UTF-8. An
+    `OSError` (no file, no read) is the caller's."""
     try:
         lines = path.read_text("utf-8").splitlines()
-        records = [json.loads(line) for line in lines if line.strip()]
+        return [json.loads(line) for line in lines if line.strip()]
     except (UnicodeDecodeError, json.JSONDecodeError):
-        return {"file": str(path), "decided": False, "why": MALFORMED}
+        return None
+
+
+def _row(path: Path, records: Sequence[object]) -> dict[str, object]:
     if any(isinstance(r, Mapping) and "shape" in r and "judges" in r for r in records):
         return {"file": str(path), "decided": False, "why": UNDECIDABLE_CHAINS}
     scan = scan_turns(r for r in records if isinstance(r, Mapping))
@@ -266,17 +282,25 @@ class ScanCounts:
     span_shared_refusals: int
     undecided: str | None
     """Why the trace cannot decide (a closed token); None when it can."""
+    step: int | None = None
+    """The step the run header names; None when unread (a harness holds it to step 3)."""
+    focus_refusals: int = 0
+    """[V2.126]: refusals of a focus (`FOCUS_REFUSALS`, by the refusal's token or detail)."""
 
 
 def scan_counts(path: Path) -> ScanCounts:
-    """One run's trace, scanned once (`scan_file`). A missing (`TRACE_MISSING`) or unreadable
+    """One run's trace, read and scanned once. A missing (`TRACE_MISSING`) or unreadable
     (`TRACE_UNREAD`) file is undecided, never clear."""
+    records: list[object] | None = []
     try:
-        row = scan_file(path)
+        records = _records(path)
     except FileNotFoundError:
-        row = {"decided": False, "why": TRACE_MISSING}
+        row: dict[str, object] = {"decided": False, "why": TRACE_MISSING}
     except OSError:
         row = {"decided": False, "why": TRACE_UNREAD}
+    else:
+        row = {"decided": False, "why": MALFORMED} if records is None else _row(path, records)
+    kept = [r for r in records or [] if isinstance(r, Mapping)]
     breaches = row.get("breaches")
     decided = row.get("decided") is True
     why = row.get("why") if "why" in row else row.get("undecided")
@@ -287,6 +311,26 @@ def scan_counts(path: Path) -> ScanCounts:
         latched_refusals=_count(row.get("latched_refusals")),
         span_shared_refusals=_count(row.get("span_shared_refusals")),
         undecided=None if decided else str(why),
+        step=_step(kept),
+        focus_refusals=sum(_focus_refusals(r) for r in kept if r.get("event") == "turn"),
+    )
+
+
+def _step(records: Iterable[Mapping[str, object]]) -> int | None:
+    """The step the first run header names (`"3"`, `"4"`); None when unread."""
+    for record in records:
+        if record.get("event") == "run_header":
+            step = record.get("step")
+            return int(step) if isinstance(step, str) and step in ("3", "4") else None
+    return None
+
+
+def _focus_refusals(turn: Mapping[str, object]) -> int:
+    refusals = turn.get("refusals")
+    return sum(
+        isinstance(r, Mapping)
+        and (r.get("refusal") in FOCUS_REFUSALS or r.get("detail") in FOCUS_REFUSALS)
+        for r in (refusals if isinstance(refusals, list) else [])
     )
 
 

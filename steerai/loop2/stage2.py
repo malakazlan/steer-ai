@@ -50,13 +50,16 @@ from steerai.loop2.stage1 import (
     MAX_RERUNS,
     SITE_VOIDS,
     TASK_CAP_S,
+    TRACE_NAME,
     Classified,
     RunRecord,
     StageTask,
     Summary,
     accept,
     child_argv,
+    child_record,
     classify,
+    out_conflict,
     precheck,
     run_child,
     run_sampled,
@@ -236,8 +239,15 @@ def classify_site(task: SiteTask, site: SiteRecord, *, confirmed: bool = False) 
     if site.start is not None:
         return Classified(record.task_id, record.run, "void", site.start, False, None, None)
     if confirmed and needs_confirmation(task, site):
-        return Classified(
-            record.task_id, record.run, "void", "bot_wall", False, record.final, record.memory
+        return Classified(  # the child ran: its scan is kept ([V2.126] (5))
+            record.task_id,
+            record.run,
+            "void",
+            "bot_wall",
+            False,
+            record.final,
+            record.memory,
+            counts=record.counts,
         )
     return classify(task.stage, record)
 
@@ -560,17 +570,15 @@ def _live_site(  # noqa: PLR0911 - one return per way a run ends  # pragma: no c
         ran, memory = run_sampled(
             lambda: run_child(
                 child_argv(site.stage, hwnd=window.hwnd, price=price,
-                           trace=run_dir / "trace.jsonl"),
+                           trace=run_dir / TRACE_NAME),
                 cap_s=TASK_CAP_S, out=run_dir / "final.jsonl", start=_start, kill=kill_tree,
             ),
             read=_tree_reading,
         )  # fmt: skip
 
         def record(log_read: bool, check: bool | None) -> RunRecord:
-            return RunRecord(task_id, run, ran.final, True, log_read, check, None,
-                             killed=ran.killed, code=ran.code, memory=memory,
-                             kill_failure=ran.kill_failure, loss_watch=ran.loss_watch,
-                             kill_after_final=ran.kill_after_final)  # fmt: skip
+            return child_record(task_id, run, ran, run_dir=run_dir, memory=memory,
+                                log_read=log_read, check=check, enters=None)  # fmt: skip
 
         try:
             left = json.loads(_read(port, _WALL_EXPRESSION, "after") or "{}")
@@ -653,6 +661,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live, 
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--price-file", type=Path, required=True)
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
+    if out_conflict(args.out) is not None:  # [V2.126] (4): a fresh out dir, by code
+        parser.error(f"--out already holds a {TRACE_NAME}: use a fresh dir per stage run")
     acts_text = args.acts.read_text(encoding="utf-8")
     check_acts(acts_text)  # #428 (8): only the committed acts run
     acts = load_acts(acts_text)

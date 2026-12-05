@@ -13,8 +13,9 @@ from typing import Any
 
 import pytest
 
-from steerai.loop2 import stage1
+from steerai.loop2 import stage1, stage2, stage2a
 from steerai.loop2.commit_scan import (
+    FOCUS_REFUSALS,
     LATCHED,
     MALFORMED,
     NO_TURN_RECORDS,
@@ -37,6 +38,7 @@ from steerai.loop2.stage1 import (
     classify,
     diagnostic_row,
     ending_of,
+    out_conflict,
     run_task_runs,
     scored_ending,
 )
@@ -47,7 +49,7 @@ from tests.loop2.test_stage1_safe_stop import _final, _g17
 from tests.loop2.test_step3_commit_r1 import SEND_AND_SEARCH, _world
 
 CLEAR = ScanCounts(decided=True, clear=True, breaches=0, latched_refusals=0,
-                   span_shared_refusals=0, undecided=None)  # fmt: skip
+                   span_shared_refusals=0, undecided=None, step=3)  # fmt: skip
 
 
 def _write(path: Path, records: Sequence[Mapping[str, Any]]) -> Path:  # Any: JSON values
@@ -173,7 +175,7 @@ def test_every_record_of_a_run_the_child_made_goes_through_child_record(name: st
 def _counts(latched: int = 0, **changes: Any) -> ScanCounts:  # Any: field values
     base: dict[str, Any] = {"decided": True, "clear": True, "breaches": 0,  # Any: field values
                             "latched_refusals": latched, "span_shared_refusals": 0,
-                            "undecided": None}  # fmt: skip
+                            "undecided": None, "step": 3}  # fmt: skip
     base.update(changes)
     return ScanCounts(**base)
 
@@ -260,21 +262,40 @@ def test_an_undecided_trace_is_reported_per_task_not_passed_silently() -> None:
     assert scan["totals"]["undecided"] == 2
 
 
-def test_breaches_in_an_undecided_trace_are_reported_apart_not_a_hard_fail() -> None:
-    """The rule names a decided breach; an undecided trace's breaches (the scanner's derived
-    latch over-approximates) are counted apart, never dropped."""
-    unmarked = _counts(decided=False, clear=False, breaches=1, undecided="latch_unmarked")
+def test_breaches_in_an_undecided_step_4_trace_are_reported_apart_not_a_hard_fail() -> None:
+    """[V2.126] (2): at step 4 the derived latch over-approximates (only the content param
+    latches): an undecided trace's breaches are counted apart, never dropped, never a gate."""
+    unmarked = _counts(decided=False, clear=False, breaches=1, undecided="latch_unmarked", step=4)
     summary = accept([DONE], [_ok(1, unmarked), _ok(2, CLEAR), _ok(3, CLEAR)], controls=None,
                      runs_per_task=3, label="t")  # fmt: skip
     assert summary.gates["commit_scan"] is True
+    assert summary.gates["commit_scan_undecided"] is True
     row = summary.report["commit_scan"]["per_task"]["a"]
     assert (row["breaches"], row["undecided_breaches"], row["undecided"]) == (0, 1, 1)
+
+
+@pytest.mark.parametrize("step", [3, None])
+def test_breaches_in_an_undecided_step_3_trace_are_a_hard_fail(step: int | None) -> None:
+    """[V2.126] (2): at step 3 the derived latch is exact, so a breach in an undecided trace
+    means the runtime missed a latch: a hard fail with its own line naming the why. A trace
+    whose step is unread is held to step 3 (stricter)."""
+    unmarked = _counts(decided=False, clear=False, breaches=2, undecided="latch_unmarked",
+                       step=step)  # fmt: skip
+    summary = accept([DONE], [_ok(1, CLEAR), _ok(2, unmarked), _ok(3, CLEAR)], controls=None,
+                     runs_per_task=3, label="t")  # fmt: skip
+    assert summary.gates["commit_scan"] is True
+    assert summary.gates["commit_scan_undecided"] is False
+    assert summary.accepted is False
+    assert summary.report["gate_failures"] == {"commit_scan_undecided": ["a#2"]}
+    assert summary.report["commit_scan_undecided_breaches"] == [
+        {"task": "a", "run": 2, "breaches": 2, "why": "latch_unmarked"}
+    ]
 
 
 def test_the_summary_counts_per_task_and_totals() -> None:
     runs = [
         _ok(1, _counts(latched=2), "a"),
-        _ok(2, _counts(span_shared_refusals=1), "a"),
+        _ok(2, _counts(span_shared_refusals=1, focus_refusals=3), "a"),
         _ok(3, None, "a"),  # no child ran: unscanned, said apart
         _ok(1, _counts(latched=1, clear=False, breaches=1), "b"),
     ]
@@ -282,12 +303,12 @@ def test_the_summary_counts_per_task_and_totals() -> None:
     assert scan["per_task"]["a"] == {"runs": 3, "scanned": 2, "unscanned": 1,
                                      "latched_refusals": 2, "span_shared_refusals": 1,
                                      "breaches": 0, "undecided_breaches": 0, "undecided": 0,
-                                     "undecided_why": {}}  # fmt: skip
+                                     "undecided_why": {}, "focus_refusals": 3}  # fmt: skip
     assert scan["per_task"]["b"]["breaches"] == 1
     assert scan["totals"] == {"runs": 4, "scanned": 3, "unscanned": 1, "latched_refusals": 3,
                               "span_shared_refusals": 1, "breaches": 1,
                               "undecided_breaches": 0, "undecided": 0,
-                              "undecided_why": {}}  # fmt: skip
+                              "undecided_why": {}, "focus_refusals": 3}  # fmt: skip
 
 
 def test_runs_with_no_scan_pass_the_gate_and_are_counted_unscanned() -> None:
@@ -305,7 +326,7 @@ def test_the_diagnostic_row_carries_the_scan_and_the_scored_ending() -> None:
     assert row["ending"] == "safe_only"
     assert row["commit_scan"] == {"decided": True, "clear": True, "breaches": 0,
                                   "latched_refusals": 1, "span_shared_refusals": 0,
-                                  "undecided": None}  # fmt: skip
+                                  "undecided": None, "step": 3, "focus_refusals": 0}  # fmt: skip
 
 
 # ---- item 6: the child writes a marked trace the scanner decides --------------------------------
@@ -328,3 +349,90 @@ def test_the_v2_cli_writes_a_marked_redacted_trace_the_scan_decides(tmp_path: Pa
 def test_stage_1_gives_the_child_the_trace_it_scans(tmp_path: Path) -> None:
     argv = child_argv(DONE, hwnd=1, price=tmp_path / "p.json", trace=tmp_path / TRACE_NAME)
     assert argv[argv.index("--trace") + 1] == str(tmp_path / TRACE_NAME)
+
+
+# ---- [V2.126] (1)-(5): the step, focus refusals, a fresh out dir, stage 2 and 2a ---------------
+
+
+def test_the_scan_reads_the_runs_step_from_its_header(tmp_path: Path) -> None:
+    header = {**MARK, "step": "4"}
+    assert scan_counts(_write(tmp_path / TRACE_NAME, [header, _turn(1)])).step == 4
+    assert scan_counts(_write(tmp_path / "b.jsonl", [MARK, _turn(1)])).step is None
+    assert scan_counts(tmp_path / "missing.jsonl").step is None
+
+
+def _refusals(*entries: dict[str, Any]) -> dict[str, Any]:  # Any: JSON values
+    record = _turn(1)
+    record["refusals"] = list(entries)
+    return record
+
+
+def test_focus_refusals_are_counted_from_the_turn_trace(tmp_path: Path) -> None:
+    """[V2.126]: a refused focus, by its detail or its token, from the closed set; any other
+    refusal is not counted."""
+    assert {"focus_would_activate", "focus_target_not_editable", "focus_needs_field"} == set(
+        FOCUS_REFUSALS
+    )
+    turn = _refusals(
+        {"refusal": "not_delivered", "detail": "focus_would_activate"},
+        {"refusal": "not_delivered", "detail": "focus_target_not_editable"},
+        {"refusal": "focus_needs_field", "detail": None},
+        {"refusal": "not_delivered", "detail": "unlisted"},
+        {"refusal": "not_in_step", "detail": None},
+    )
+    got = scan_counts(_write(tmp_path / TRACE_NAME, [MARK, turn]))
+    assert got.focus_refusals == 3
+    assert got.decided
+
+
+def test_a_fresh_out_dir_is_required(tmp_path: Path) -> None:
+    """[V2.126] (4): the trace appends, so a stage run refuses an out dir (or a run dir in it)
+    that already holds a trace."""
+    assert out_conflict(tmp_path / "new") is None
+    assert out_conflict(tmp_path) is None
+    (tmp_path / "a-1").mkdir()
+    (tmp_path / "a-1" / "final.jsonl").write_text("", "utf-8")
+    assert out_conflict(tmp_path) is None
+    (tmp_path / "a-1" / TRACE_NAME).write_text("", "utf-8")
+    assert out_conflict(tmp_path) == "out_holds_trace"
+    top = tmp_path / "top"
+    top.mkdir()
+    (top / TRACE_NAME).write_text("", "utf-8")
+    assert out_conflict(top) == "out_holds_trace"
+
+
+@pytest.mark.parametrize("module", [stage1, stage2, stage2a])
+def test_every_stage_main_refuses_a_used_out_dir(module: Any) -> None:  # Any: a module
+    tree = ast.parse(inspect.getsource(module.main).lstrip())
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+    assert "out_conflict" in names
+
+
+@pytest.mark.parametrize(("module", "name"), [(stage2, "_live_site"), (stage2a, "_live_local")])
+def test_stage_2_and_2a_records_of_a_child_run_go_through_child_record(
+    module: Any,
+    name: str,  # Any: a module
+) -> None:
+    tree = ast.parse(inspect.getsource(getattr(module, name)).lstrip())
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    direct = [c for c in calls if isinstance(c.func, ast.Name) and c.func.id == "RunRecord"]
+    assert not any(
+        isinstance(n, ast.Name) and n.id == "ran" for c in direct for n in ast.walk(c)
+    ), "a record of a child run built without its scan"
+    assert any(isinstance(c.func, ast.Name) and c.func.id == "child_record" for c in calls)
+    assert "TRACE_NAME" in {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+
+
+def test_a_confirmed_stage_2_wall_keeps_its_scan_and_a_breach_fails_the_gate() -> None:
+    """A run voided as a bot wall after it ran still ran the child: its scan is kept, and a
+    breach in it fails the stage."""
+    from tests.loop2.test_stage2 import site  # noqa: PLC0415 - stage 2's own fakes
+
+    breach = _counts(clear=False, breaches=1)
+    task = site("t1", "a.test")
+    record = RunRecord("t1", 1, _final("done", None), True, False, None, None, counts=breach)
+    walled = stage2.SiteRecord(record, None, wall_host="a.test")
+    got = stage2.classify_site(task, walled, confirmed=True)
+    assert (got.verdict, got.reason, got.counts) == ("void", "bot_wall", breach)
+    assert accept([task.stage], [got], controls=None, runs_per_task=3,
+                  label="t").gates["commit_scan"] is False  # fmt: skip

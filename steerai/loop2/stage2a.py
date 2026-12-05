@@ -34,12 +34,15 @@ from typing import Any, Final
 from steerai.loop2.stage1 import (
     FLOOR_MB,
     TASK_CAP_S,
+    TRACE_NAME,
     Classified,
     RunRecord,
     StageTask,
     Summary,
     accept,
     child_argv,
+    child_record,
+    out_conflict,
     precheck,
     run_child,
     run_sampled,
@@ -486,7 +489,7 @@ def _live_local(  # pragma: no cover - live
         with opened as (hwnd, port):
             ran, memory = run_sampled(
                 lambda: run_child(
-                    child_argv(stage, hwnd=hwnd, price=price, trace=run_dir / "trace.jsonl"),
+                    child_argv(stage, hwnd=hwnd, price=price, trace=run_dir / TRACE_NAME),
                     cap_s=TASK_CAP_S, out=run_dir / "final.jsonl", start=_start, kill=kill_tree,
                 ),
                 read=_tree_reading,
@@ -496,9 +499,8 @@ def _live_local(  # pragma: no cover - live
                 log_read = True
             except (InvalidRun, OSError, RuntimeError, ValueError):
                 check, log_read = None, False
-            return RunRecord(task.task_id, run, ran.final, True, log_read, check, None,
-                             killed=ran.killed, code=ran.code, memory=memory,
-                             kill_failure=ran.kill_failure)  # fmt: skip
+            return child_record(task.task_id, run, ran, run_dir=run_dir, memory=memory,
+                                log_read=log_read, check=check, enters=None)  # fmt: skip
     except (InvalidRun, OSError, TimeoutError, RuntimeError):
         return RunRecord(task.task_id, run, None, False, False, None, None)
 
@@ -525,6 +527,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live, 
         return 0
     if args.table is None or args.out is None or args.price_file is None:
         parser.error("--table, --out and --price-file are required for a run")
+    if out_conflict(args.out) is not None:  # [V2.126] (4): a fresh out dir, by code
+        parser.error(f"--out already holds a {TRACE_NAME}: use a fresh dir per stage run")
     table_text = args.table.read_text(encoding="utf-8")
     check_table(table_text)  # #408 blocker 1: only the committed table runs
     unrated = load_unrated(table_text)
