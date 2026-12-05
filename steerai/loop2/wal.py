@@ -29,10 +29,27 @@ a second handle in one process is refused with EACCES). The remarks add that the
 a process ends is timed by the OS, so a start right after a crash may be refused
 `ledger_locked`: that fails closed.
 
-**No resume (Q9).** `start` reads the file under the lock; a record whose key is not settled
-refuses the start and names its verb and role, and nothing is written. An open record is never
-read as `not delivered` at a start ([V2.90] (3)): only the gate's `void`, written on the branch
-where the dispatch was never called, closes a record that way.
+**No resume (Q9), over the user's ledger ([V2.93] Q4).** `start` reads its own file under the
+lock and every other `.v2wal` file under the same root without it: a record whose key is
+unsettled (`record.key_state` over all the key's records) in any of them refuses the start and
+names its verb and role, and nothing is written. An unsettled commit is a fact about the user's
+account, not about the task id the CLI made up for one run. The ledger serves step 4 only. An
+open record is never read as `not delivered` at a start ([V2.90] (3)): only the gate's `void`,
+written in-process on the branch where the dispatch was never called, closes a record that way.
+
+**One rule set ([V2.92]; WAL-11).** Every live write runs `_apply`, the function replay runs on
+each line, against a copy of the state, before the line is written: what the live path accepts
+replay accepts, and what replay refuses the live path refuses (`record_refused`). One record in
+flight per task; one record closed once.
+
+**The dispatch ([V2.92] W3, W4, W5; [V2.93] Q1, Q7).** `V2Ledger.dispatch` runs the order: input
+check, `acting` on disk, a second check of input, the foreground window and the kill flag right
+before the dispatch call, the call. A failed check writes the void on that branch. A call that
+raised may have acted: `delivery_uncertain`, never retried. One retry only when the actuator
+proves nothing was sent, after the same check, under the same record and the same yes.
+
+**A damaged ledger ([V2.93] Q5).** It refuses every start under its root. The operator command
+`--retire` moves it aside and records that in a marker; the retired task id is then refused.
 """
 
 from __future__ import annotations
@@ -42,26 +59,36 @@ import base64
 import binascii
 import contextlib
 import hashlib
+import hmac
 import json
 import os
 import re
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any, Final, Literal, get_args
 
+from steerai.action.dispositions import Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.claims import Phase
 from steerai.loop2.decision import ActionDoc, Verb
 from steerai.loop2.record import (
+    CAUTION_ONLY,
+    DONE,
+    KINDS,
     OUTCOMES,
-    SETTLED,
+    RELEASED,
+    KeyState,
+    Kind,
     StartRefusal,
     V2Record,
     admission,
+    done_kind,
     key_for,
+    key_state,
     on_kill,
     open_record,
     start_refusal,
@@ -98,9 +125,13 @@ else:
 FORMAT: Final = 1
 _ENTROPY: Final = b"steer-ledger-v2"
 _SHA256: Final = re.compile("[0-9a-f]{64}")
+_STEM: Final = re.compile("[0-9a-f]{16}")
 _VERBS: Final = frozenset(get_args(Verb))
+_CONTENT: Final = b"steer-v2-content\x00"
 EXIT_UNREADABLE: Final = 3
-"""`--list-unsettled`: the file could not be read (torn, malformed, another task's)."""
+"""`--list-unsettled`: a file could not be read (torn, malformed, another task's)."""
+EXIT_REFUSED: Final = 4
+"""`--retire`: refused (no such ledger, a readable one, or held by a runner)."""
 
 WalToken = Literal[
     "wal_unavailable",
@@ -110,11 +141,16 @@ WalToken = Literal[
     "record_unknown",
     "record_refused",
     "decision_refused",
+    "ledger_retired",
+    "ledger_readable",
+    "ledger_absent",
 ]
 
 _FIELDS: Final[dict[str, frozenset[str]]] = {
     "head": frozenset({"v", "e", "task", "secret"}),
-    "write": frozenset({"v", "e", "seq", "key", "subgoal", "decision", "verb", "role", "before"}),
+    "write": frozenset(
+        {"v", "e", "seq", "key", "subgoal", "decision", "verb", "role", "before", "kind", "digest"}
+    ),
     "acting": frozenset({"v", "e", "seq"}),
     "void": frozenset({"v", "e", "seq"}),
     "outcome": frozenset({"v", "e", "seq", "outcome"}),
@@ -146,14 +182,26 @@ DPAPI: Final = Codec(
 
 @dataclass(frozen=True)
 class UnsettledRow:
-    """One unsettled record for the operator: closed facts and ids only, never a name or text."""
+    """One unsettled record for the operator: closed facts and ids only, never a name or text.
+    `ledger` is the file's digest name, the handle `--retire` takes."""
 
+    ledger: str
     seq: int
     subgoal: str
     verb: str
     role: str
     phase: Phase
     outcome: str | None
+
+
+@dataclass(frozen=True)
+class Dispatched:
+    """What `V2Ledger.dispatch` did: the record as it stands, whether the dispatch call was made,
+    and the actuator's delivery (None when the record was voided)."""
+
+    record: V2Record
+    called: bool
+    delivery: Delivery | None
 
 
 @dataclass
@@ -168,13 +216,21 @@ def _task_digest(task_id: str) -> str:
     return hashlib.sha256(task_id.encode()).hexdigest()
 
 
+def _stem(task_id: str) -> str:
+    return _task_digest(task_id)[:16]
+
+
 def ledger_path(root: Path, task_id: str) -> Path:
     """The task's v2 file under `root`; its name is a digest, never the task id."""
-    return root / f"{_task_digest(task_id)[:16]}.v2wal"
+    return root / f"{_stem(task_id)}.v2wal"
 
 
-def _lock_path(root: Path, task_id: str) -> Path:
-    return root / f"{_task_digest(task_id)[:16]}.v2lock"
+def _lock_path(root: Path, stem: str) -> Path:
+    return root / f"{stem}.v2lock"
+
+
+def _retired_path(root: Path, stem: str) -> Path:
+    return root / f"{stem}.v2retired"
 
 
 # ---- the rules every event obeys, live and on replay -------------------------------------------
@@ -187,21 +243,20 @@ def _acting(entry: _Entry) -> None:
 
 
 def _void(entry: _Entry) -> None:
-    if entry.record.phase != "written" or entry.outcome is not None:
-        raise ValueError("only a written record with no outcome can be voided")
+    if entry.outcome is not None:
+        raise ValueError("a record is closed once: a closed record is never voided")
     entry.outcome = void_token(entry.record)
 
 
 def _outcome(entry: _Entry, outcome: str) -> None:
     if outcome not in OUTCOMES:
         raise ValueError("the outcome is not in the closed set")
-    if entry.record.phase == "written" and outcome != "unknown":
-        # only the kill settles a written record, and as `unknown` ([V2.17] item 5)
+    if entry.outcome is not None:
+        raise ValueError("a record is closed once")
+    if entry.record.phase != "acting":
         raise ValueError("an outcome needs the record acting: the dispatch was not called")
-    if entry.outcome in SETTLED:
-        raise ValueError("a settled outcome is final")
-    if outcome == "not_delivered" and entry.outcome is not None:
-        raise ValueError("not_delivered is only a record's first outcome")
+    if outcome in CAUTION_ONLY and entry.record.kind == "commit":
+        raise ValueError("a declared commit is never released by what was observed")
     entry.outcome = outcome
     entry.record = replace(entry.record, phase="verified")
 
@@ -211,12 +266,15 @@ class _State:
     secret: bytes
     entries: list[_Entry] = field(default_factory=list)
 
-    def outcomes(self) -> dict[str, str | None]:
-        """Each key's outcome, from its latest record."""
-        return {e.record.action_key: e.outcome for e in self.entries}
+    def copy(self) -> _State:
+        """The trial a live write runs `_apply` on; `issued` is shared, appended on success."""
+        return _State(self.secret, [_Entry(e.record, e.outcome, e.issued) for e in self.entries])
+
+    def key_state(self, key: str) -> KeyState:
+        return key_state(e.outcome for e in self.entries if e.record.action_key == key)
 
     def refusal(self) -> StartRefusal | None:
-        return start_refusal([e.record for e in self.entries], self.outcomes())
+        return start_refusal([(e.record, e.outcome) for e in self.entries])
 
 
 def _seq(event: dict[str, Any], state: _State) -> _Entry:
@@ -232,24 +290,36 @@ def _text(value: object, *, limit: int = 128) -> str:
     return value
 
 
-def _apply(event: dict[str, Any], state: _State) -> None:
+def _written(event: dict[str, Any], state: _State, before: Snapshot | None) -> V2Record:
+    if type(event["seq"]) is not int or event["seq"] != len(state.entries):
+        raise ValueError("records are numbered in order")
+    if any(e.outcome is None for e in state.entries):
+        raise ValueError("a record is in flight: one at a time per task")
+    key, verb, kind = _text(event["key"]), _text(event["verb"]), event["kind"]
+    if not _SHA256.fullmatch(key) or verb not in _VERBS or kind not in KINDS:
+        raise ValueError("a record's key, verb or kind is malformed")
+    digest = event["digest"]
+    if digest is not None and not _SHA256.fullmatch(_text(digest)):
+        raise ValueError("a record's content digest is malformed")
+    return V2Record(
+        action_key=key,
+        subgoal=_text(event["subgoal"]),
+        decision_id=_text(event["decision"]),
+        verb=verb,
+        role=_text(event["role"]),
+        phase="written",
+        before=before if before is not None else snapshot_from_json(json.dumps(event["before"])),
+        kind=kind,
+        digest=digest,
+    )
+
+
+def _apply(event: dict[str, Any], state: _State, *, before: Snapshot | None = None) -> None:
+    """One event against `state`, live and on replay alike; ValueError when the rules refuse
+    it. `before` spares the live write a parse of the snapshot it already holds."""
     kind = event["e"]
     if kind == "write":
-        if type(event["seq"]) is not int or event["seq"] != len(state.entries):
-            raise ValueError("records are numbered in order")
-        key, verb = _text(event["key"]), _text(event["verb"])
-        if not _SHA256.fullmatch(key) or verb not in _VERBS:
-            raise ValueError("a record's key or verb is malformed")
-        record = V2Record(
-            action_key=key,
-            subgoal=_text(event["subgoal"]),
-            decision_id=_text(event["decision"]),
-            verb=verb,
-            role=_text(event["role"]),
-            phase="written",
-            before=snapshot_from_json(json.dumps(event["before"])),
-        )
-        state.entries.append(_Entry(record=record))
+        state.entries.append(_Entry(record=_written(event, state, before)))
     elif kind == "acting":
         _acting(_seq(event, state))
     elif kind == "void":
@@ -269,16 +339,19 @@ def _decode(line: bytes, codec: Codec) -> dict[str, Any]:
     return payload
 
 
-def _replay(path: Path, task_id: str, codec: Codec) -> _State:
+def _replay(path: Path, codec: Codec, *, task_id: str | None) -> _State:
     """The file's state, every line checked; anything torn or malformed raises
-    `ledger_unreadable`, never skipped."""
+    `ledger_unreadable`, never skipped. With no task id (another task's file, read for the scan
+    or the operator), the head must match the file's digest name."""
     try:
         data = path.read_bytes()
         if not data.endswith(b"\n"):
             raise ValueError("the file is empty or its last line is torn")
         lines = data[:-1].split(b"\n")
         head = _decode(lines[0], codec)
-        if head["e"] != "head" or head["task"] != _task_digest(task_id):
+        task = _text(head["task"])
+        owner = _task_digest(task_id) == task if task_id is not None else task[:16] == path.stem
+        if head["e"] != "head" or not _SHA256.fullmatch(task) or not owner:
             raise ValueError("the file is not this task's")
         secret = bytes.fromhex(_text(head["secret"]))
         if len(secret) != 32:
@@ -327,13 +400,33 @@ class V2Ledger:
         return key_for(self._state.secret, action, element, text=text)
 
     def admit(self, key: str, risk: Risk) -> Admission:
-        """`record.admission` from the key's latest record in this task's file."""
-        outcomes = self._state.outcomes()
-        return admission(risk, outcomes.get(key), recorded=key in outcomes)
+        """`record.admission` from the key's state over all its records in this task's file."""
+        return admission(risk, self._state.key_state(key))
 
     def refusal(self) -> StartRefusal | None:
         """The unsettled record that would refuse the next start, if any."""
         return self._state.refusal()
+
+    def done_kind(
+        self, key: str, *, content: str | None
+    ) -> tuple[str, Literal["model_fault", "limit"]]:
+        """[V2.92] W16, [V2.93] Q6: a done key asked again, split by the content digest: the
+        same as a done record's is `done_already` (model fault), another is a limit, no
+        strike. ValueError when the key is not done."""
+        if self._state.key_state(key) != "done":
+            raise ValueError("the key is not done")
+        digest = self._digest(content)
+        same = any(
+            e.record.digest == digest
+            for e in self._state.entries
+            if e.record.action_key == key and e.outcome in DONE
+        )
+        return done_kind(same_digest=same)
+
+    def _digest(self, content: str | None) -> str | None:
+        if content is None:
+            return None
+        return hmac.new(self._state.secret, _CONTENT + content.encode(), "sha256").hexdigest()
 
     # ---- write-ahead -------------------------------------------------------------------------
 
@@ -346,12 +439,14 @@ class V2Ledger:
         role: str,
         before: Snapshot,
         decision: GateDecision,
+        kind: Kind,
+        content: str | None,
     ) -> V2Record:
-        """§3.4 step 10: consume `decision` and put the record on disk before returning. A
-        failure raises `WalError` and the caller dispatches nothing (blocked
-        `wal_unavailable`)."""
+        """§3.4 step 10: consume `decision` and put the record on disk before returning.
+        `content` is what the action carries (the pending text a commit submits): only its
+        keyed digest is kept. A failure raises `WalError` and the caller dispatches nothing;
+        a record refused by the rules leaves the decision unconsumed."""
         self._writable()
-        before_json = json.loads(snapshot_to_json(before))
         event: dict[str, Any] = {
             "v": FORMAT,
             "e": "write",
@@ -361,11 +456,14 @@ class V2Ledger:
             "decision": decision.decision_id,
             "verb": verb,
             "role": role,
-            "before": before_json,
+            "before": json.loads(snapshot_to_json(before)),
+            "kind": kind,
+            "digest": self._digest(content),
         }
         size = len(json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode())
         if size > self._max_record_bytes:
             raise WalError("record_too_large", "the before snapshot is over the record cap")
+        trial = self._trial(event, before=before)
         try:
             record = open_record(
                 action_key=action_key,
@@ -374,58 +472,101 @@ class V2Ledger:
                 role=role,
                 before=before,
                 decision=decision,
+                kind=kind,
+                digest=event["digest"],
             )
         except ValueError as exc:
             raise WalError("decision_refused", str(exc)) from exc
         self._append(event)
-        self._state.entries.append(_Entry(record=record, issued=[record]))
+        trial.entries[-1] = _Entry(record=record, issued=[record])
+        self._state = trial
         return record
 
     def mark_acting(self, record: V2Record) -> V2Record:
-        """Written durably just before the dispatch is called: from here on, nothing proves the
-        dispatch did not run."""
-        return self._step(record, {"e": "acting"}, _acting)
+        """Written durably just before the dispatch is called: from here on, only an in-process
+        check on the no-dispatch branch proves the dispatch did not run."""
+        return self._step(record, {"e": "acting"})
 
     def void(self, record: V2Record) -> V2Record:
-        """[V2.90] (3): the dispatch was never called (input after the write-ahead, a
-        takeover): close the record `not_delivered`. The decision stays consumed."""
-        return self._step(record, {"e": "void"}, _void)
+        """[V2.90] (3), [V2.92] W5, [V2.93] Q7: the dispatch was never called (a check before
+        or after `acting` failed, or the kill was handled first): close the record
+        `not_delivered`. Call it only on that branch, in-process. The decision stays
+        consumed."""
+        return self._step(record, {"e": "void"})
 
     def close_record(self, record: V2Record, outcome: str) -> V2Record:
-        """§3.4 step 11: the delivery token, then the effect's or the proof's; a settled
-        outcome is final."""
-        return self._step(
-            record, {"e": "outcome", "outcome": outcome}, lambda e: _outcome(e, outcome)
-        )
+        """§3.4 step 11: the one outcome of an acting record ([V2.92] W3: closed once)."""
+        return self._step(record, {"e": "outcome", "outcome": outcome})
+
+    def dispatch(
+        self,
+        record: V2Record,
+        *,
+        clear: Callable[[], bool],
+        killed: Callable[[], bool],
+        send: Callable[[], Delivery],
+    ) -> Dispatched:
+        """[V2.92] W3, W4, W5; [V2.93] Q1, Q7: run one written record's dispatch on the loop
+        thread. `clear` is the cheap check (no input since the answer: the takeover counter;
+        the same foreground window handle); `killed` reads the kill flag; `send` is the
+        actuator's one dispatch call. A delivered dispatch returns the record still `acting`,
+        for the effect's outcome (`close_record`)."""
+        if not clear() or killed():
+            return Dispatched(self.void(record), called=False, delivery=None)
+        acting = self.mark_acting(record)
+        called = False
+        for _ in range(2):  # W3: one retry, only after a send that provably sent nothing
+            if not clear() or killed():
+                return Dispatched(self.void(acting), called=called, delivery=None)
+            called = True
+            try:
+                delivery = send()
+            except BaseException:
+                self.close_record(acting, "delivery_uncertain")  # it may have acted
+                raise
+            if killed():  # the dispatch went out before the flag was seen
+                return Dispatched(self.close_record(acting, "unknown"), True, delivery)
+            if delivery is Delivery.DELIVERY_UNCERTAIN:
+                return Dispatched(self.close_record(acting, "delivery_uncertain"), True, delivery)
+            if delivery is not Delivery.NOT_DELIVERED:
+                return Dispatched(acting, called=True, delivery=delivery)
+        closed = self.close_record(acting, "not_delivered")
+        return Dispatched(closed, called=True, delivery=Delivery.NOT_DELIVERED)
 
     def settle_on_kill(self) -> int:
-        """[V2.17] item 5: every record with no outcome closes `unknown`; how many did."""
-        settled = 0
-        for entry in self._state.entries:
-            if entry.outcome is None:
-                self.close_record(entry.record, on_kill(entry.record))
-                settled += 1
-        return settled
+        """[V2.93] Q1, [V2.92] W4: the kill handled on the loop thread. A `written` record never
+        reached the dispatch call: voided. An `acting` one may have: `unknown`. How many."""
+        open_records = [e.record for e in self._state.entries if e.outcome is None]
+        for record in open_records:
+            if on_kill(record) == "not_delivered":
+                self.void(record)
+            else:
+                self.close_record(record, on_kill(record))
+        return len(open_records)
 
-    def _step(
-        self, record: V2Record, fields: dict[str, Any], rule: Callable[[_Entry], None]
-    ) -> V2Record:
-        self._writable()
-        seq, entry = self._find(record)
-        trial = _Entry(record=entry.record, outcome=entry.outcome)
+    def _trial(self, event: dict[str, Any], *, before: Snapshot | None = None) -> _State:
+        trial = self._state.copy()
         try:
-            rule(trial)
+            _apply(event, trial, before=before)
         except ValueError as exc:
             raise WalError("record_refused", str(exc)) from exc
-        self._append({"v": FORMAT, **fields, "seq": seq})
-        entry.record, entry.outcome = trial.record, trial.outcome
-        entry.issued.append(trial.record)
-        return trial.record
+        return trial
 
-    def _find(self, record: V2Record) -> tuple[int, _Entry]:
+    def _step(self, record: V2Record, fields: dict[str, Any]) -> V2Record:
+        self._writable()
+        seq = self._find(record)
+        event = {"v": FORMAT, **fields, "seq": seq}
+        trial = self._trial(event)
+        self._append(event)
+        self._state = trial
+        entry = trial.entries[seq]
+        entry.issued.append(entry.record)
+        return entry.record
+
+    def _find(self, record: V2Record) -> int:
         for seq, entry in enumerate(self._state.entries):
             if entry.record is record or any(r is record for r in entry.issued):
-                return seq, entry
+                return seq
         raise WalError("record_unknown", "the record was not written by this ledger")
 
     # ---- the file ----------------------------------------------------------------------------
@@ -438,13 +579,7 @@ class V2Ledger:
         if self._fd is None:  # `_writable` ran first; kept for the type checker
             raise WalError("wal_unavailable", "the v2 ledger is closed")
         try:
-            view = memoryview(_line(event, self._codec))
-            while view:
-                written = os.write(self._fd, view)
-                if written <= 0:
-                    raise OSError("a write made no progress")
-                view = view[written:]
-            os.fsync(self._fd)
+            _write_all(self._fd, _line(event, self._codec))
         except OSError as exc:
             self._broken = True  # a tail may be torn: the next start reads it and refuses
             raise WalError("wal_unavailable", f"not durable: {type(exc).__name__}") from exc
@@ -474,9 +609,9 @@ def _release(lock_fd: int) -> None:
         os.close(lock_fd)
 
 
-def _take_lock(root: Path, task_id: str) -> int:
+def _take_lock(root: Path, stem: str) -> int:
     try:
-        lock_fd = os.open(_lock_path(root, task_id), os.O_RDWR | os.O_CREAT | _BINARY)
+        lock_fd = os.open(_lock_path(root, stem), os.O_RDWR | os.O_CREAT | _BINARY)
     except OSError as exc:
         raise WalError("wal_unavailable", f"no lock file: {type(exc).__name__}") from exc
     try:
@@ -485,6 +620,16 @@ def _take_lock(root: Path, task_id: str) -> int:
         os.close(lock_fd)
         raise WalError("ledger_locked", "another runner holds this task") from exc
     return lock_fd
+
+
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        written = os.write(fd, view)
+        if written <= 0:
+            raise OSError("a write made no progress")
+        view = view[written:]
+    os.fsync(fd)
 
 
 def _create(path: Path, task_id: str, codec: Codec) -> tuple[int, _State]:
@@ -499,17 +644,15 @@ def _create(path: Path, task_id: str, codec: Codec) -> tuple[int, _State]:
     except OSError as exc:
         raise WalError("wal_unavailable", f"no ledger file: {type(exc).__name__}") from exc
     try:
-        view = memoryview(head)
-        while view:
-            written = os.write(fd, view)
-            if written <= 0:
-                raise OSError("a write made no progress")
-            view = view[written:]
-        os.fsync(fd)
+        _write_all(fd, head)
     except OSError as exc:
         os.close(fd)
         raise WalError("wal_unavailable", f"not durable: {type(exc).__name__}") from exc
     return fd, state
+
+
+def _others(root: Path, own: Path | None) -> list[Path]:
+    return sorted(p for p in root.glob("*.v2wal") if p != own)
 
 
 def start(
@@ -519,23 +662,29 @@ def start(
     codec: Codec = DPAPI,
     max_record_bytes: int = DEFAULT_MAX_RECORD_BYTES,
 ) -> V2Ledger | StartRefusal:
-    """Take the task's lock and read its file under `root`: the ledger, or the refusal naming
-    the first unsettled action (Q9: no resume; the lock is released and nothing is written).
-    Raises `WalError`: `ledger_locked`, `ledger_unreadable` (torn or malformed: fails closed)
-    or `wal_unavailable` (no directory, no codec, no durable write)."""
+    """Take the task's lock and read every v2 file under `root` (its own under the lock): the
+    ledger, or the refusal naming the first unsettled action in any of them (Q9, [V2.93] Q4: no
+    resume; the lock is released and nothing is written). Raises `WalError`: `ledger_retired`,
+    `ledger_locked`, `ledger_unreadable` (torn or malformed, any file: fails closed) or
+    `wal_unavailable` (no directory, no codec, no durable write)."""
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise WalError("wal_unavailable", f"no ledger directory: {type(exc).__name__}") from exc
-    lock_fd = _take_lock(root, task_id)
+    stem = _stem(task_id)
+    if _retired_path(root, stem).exists():
+        raise WalError("ledger_retired", "the operator retired this task's ledger")
+    lock_fd = _take_lock(root, stem)
     path = ledger_path(root, task_id)
     try:
-        if path.exists():
-            state = _replay(path, task_id, codec)
-            refusal = state.refusal()
-            if refusal is not None:
-                _release(lock_fd)
-                return refusal
+        state = _replay(path, codec, task_id=task_id) if path.exists() else None
+        refusals = [state.refusal()] if state is not None else []
+        refusals += [_replay(p, codec, task_id=None).refusal() for p in _others(root, path)]
+        refusal = next((r for r in refusals if r is not None), None)
+        if refusal is not None:
+            _release(lock_fd)
+            return refusal
+        if state is not None:
             fd = os.open(path, os.O_WRONLY | os.O_APPEND | _BINARY)
         else:
             fd, state = _create(path, task_id, codec)
@@ -550,36 +699,99 @@ def start(
     )
 
 
-def unsettled(root: Path, task_id: str, *, codec: Codec = DPAPI) -> list[UnsettledRow]:
-    """For the operator, read-only: every record of the task whose outcome is not settled. No
-    lock, no write, nothing created; a file that does not decode raises `ledger_unreadable`."""
-    path = ledger_path(root, task_id)
+def unsettled(
+    root: Path, task_id: str | None = None, *, codec: Codec = DPAPI
+) -> list[UnsettledRow]:
+    """For the operator, read-only: every record not released whose key is unsettled, in the
+    task's file, or with no task id in every v2 file under `root`. No lock, no write, nothing
+    created; a file that does not decode raises `ledger_unreadable`."""
+    files: list[tuple[Path, str | None]]
+    if task_id is not None:
+        own = ledger_path(root, task_id)
+        files = [(own, task_id)] if own.exists() else []
+    else:
+        files = [(p, None) for p in _others(root, None)] if root.is_dir() else []
+    rows: list[UnsettledRow] = []
+    for path, owner in files:
+        state = _replay(path, codec, task_id=owner)
+        rows += [
+            UnsettledRow(
+                ledger=path.stem,
+                seq=seq,
+                subgoal=e.record.subgoal,
+                verb=e.record.verb,
+                role=e.record.role,
+                phase=e.record.phase,
+                outcome=e.outcome,
+            )
+            for seq, e in enumerate(state.entries)
+            if e.outcome not in RELEASED and state.key_state(e.record.action_key) == "unsettled"
+        ]
+    return rows
+
+
+def _readable(path: Path, codec: Codec) -> bool:
+    try:
+        _replay(path, codec, task_id=None)
+    except WalError:  # the answer sought: the file is damaged
+        return False
+    return True
+
+
+def retire(root: Path, ledger: str, *, codec: Codec = DPAPI) -> Path:
+    """[V2.93] Q5, the operator command: move a damaged ledger (`ledger`, its digest name)
+    aside and record that in a marker beside it, written first, so its task id is refused from
+    then on and the scan no longer reads it. A readable ledger is refused: an unknown is
+    cleared only by a command that records what the operator found (Q1). Returns the new
+    path."""
+    if not _STEM.fullmatch(ledger):
+        raise WalError("ledger_absent", "a ledger is named by its 16-hex digest name")
+    path = root / f"{ledger}.v2wal"
     if not path.exists():
-        return []
-    state = _replay(path, task_id, codec)
-    return [
-        UnsettledRow(
-            seq=seq,
-            subgoal=e.record.subgoal,
-            verb=e.record.verb,
-            role=e.record.role,
-            phase=e.record.phase,
-            outcome=e.outcome,
-        )
-        for seq, e in enumerate(state.entries)
-        if e.outcome not in SETTLED
-    ]
+        raise WalError("ledger_absent", "no v2 ledger of that name under the root")
+    lock_fd = _take_lock(root, ledger)
+    try:
+        if _readable(path, codec):
+            raise WalError("ledger_readable", "only a damaged ledger is retired")
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+        moved = root / f"{ledger}.retired-{stamp}.v2old"
+        marker = {"v": FORMAT, "ledger": ledger, "moved_to": moved.name, "retired_at": stamp}
+        try:
+            fd = os.open(
+                _retired_path(root, ledger), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _BINARY
+            )
+            try:
+                _write_all(fd, (json.dumps(marker) + "\n").encode())
+            finally:
+                os.close(fd)
+            path.replace(moved)
+        except OSError as exc:
+            raise WalError("wal_unavailable", f"not retired: {type(exc).__name__}") from exc
+    finally:
+        _release(lock_fd)
+    return moved
 
 
 def main(argv: Sequence[str], *, codec: Codec = DPAPI) -> int:
-    """`python -m steerai.loop2.wal --list-unsettled --ledger-dir DIR --task-id ID`: one JSON
-    line per unsettled record on stdout; exit 0, or `EXIT_UNREADABLE` with the token on
-    stderr."""
+    """`python -m steerai.loop2.wal --list-unsettled --ledger-dir DIR [--task-id ID]`: one JSON
+    line per unsettled record on stdout; exit 0, or `EXIT_UNREADABLE` with the token on stderr.
+    `--retire LEDGER --ledger-dir DIR`: move a damaged ledger aside; exit 0 with the marker's
+    `moved_to` on stdout, or `EXIT_REFUSED` with the token on stderr."""
     parser = argparse.ArgumentParser(prog="python -m steerai.loop2.wal")
-    parser.add_argument("--list-unsettled", action="store_true", required=True)
+    command = parser.add_mutually_exclusive_group(required=True)
+    command.add_argument("--list-unsettled", action="store_true")
+    command.add_argument("--retire", metavar="LEDGER")
     parser.add_argument("--ledger-dir", type=Path, required=True)
-    parser.add_argument("--task-id", required=True)
+    parser.add_argument("--task-id")
     args = parser.parse_args(list(argv))
+    if args.retire is not None:
+        try:
+            moved = retire(args.ledger_dir, args.retire, codec=codec)
+        except WalError as exc:
+            sys.stderr.write(json.dumps({"error": exc.token}) + "\n")
+            return EXIT_REFUSED
+        sys.stdout.write(json.dumps({"moved_to": moved.name}) + "\n")
+        return 0
     try:
         rows = unsettled(args.ledger_dir, args.task_id, codec=codec)
     except WalError as exc:

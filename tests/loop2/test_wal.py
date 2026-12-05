@@ -15,12 +15,21 @@ from pathlib import Path
 
 import pytest
 
+from steerai.action.dispositions import Delivery
 from steerai.loop2 import wal
-from steerai.loop2.record import UNSETTLED, StartRefusal, V2Record, key_for
-from steerai.loop2.wal import Codec, V2Ledger, WalError, ledger_path, start, unsettled
+from steerai.loop2.record import UNSETTLED, Kind, StartRefusal, V2Record, key_for
+from steerai.loop2.wal import (
+    Codec,
+    V2Ledger,
+    WalError,
+    ledger_path,
+    retire,
+    start,
+    unsettled,
+)
 from steerai.orchestrator.contracts import GateDecision
 from steerai.world.elements import Element
-from tests.loop2.world_fakes import FIELD, PAGE, SEND, act, snapshot
+from tests.loop2.world_fakes import FIELD, GO, PAGE, SEND, act, snapshot
 
 REPO = Path(__file__).resolve().parents[2]
 MARK = b"FAKE"
@@ -61,7 +70,14 @@ def _yes(key: str) -> GateDecision:
     return GateDecision(decision_id=f"d-{next(_DECISIONS):012d}", action_key=key, outcome="confirm")
 
 
-def _write(ledger: V2Ledger, element: Element = SEND, *, text: str | None = None) -> V2Record:
+def _write(
+    ledger: V2Ledger,
+    element: Element = SEND,
+    *,
+    text: str | None = None,
+    kind: Kind = "commit",
+    content: str | None = None,
+) -> V2Record:
     action = act("type", target=element.id, text=text) if text else act("click", target=element.id)
     key = ledger.key_for(action, element, text=text)
     return ledger.write_ahead(
@@ -71,6 +87,8 @@ def _write(ledger: V2Ledger, element: Element = SEND, *, text: str | None = None
         role=element.role,
         before=snapshot(PAGE),
         decision=_yes(key),
+        kind=kind,
+        content=content,
     )
 
 
@@ -91,6 +109,8 @@ def _send_once(ledger: V2Ledger, dispatched: list[str], *, crash: str | None) ->
         role="Button",
         before=snapshot(PAGE),
         decision=_yes(key),
+        kind="commit",
+        content=None,
     )
     if crash == "after_write":
         raise CrashError
@@ -173,7 +193,8 @@ codec = Codec(protect=lambda d: MARK + xor(d), unprotect=lambda b: xor(b[len(MAR
 ledger = start(Path(sys.argv[1]), "t-1", codec=codec)
 key = ledger.key_for(act("click", target=SEND.id), SEND, text=None)
 record = ledger.write_ahead(action_key=key, subgoal="s1", verb="click", role="Button",
-    before=snapshot(PAGE), decision=GateDecision("d-1", key, "confirm"))
+    before=snapshot(PAGE), decision=GateDecision("d-1", key, "confirm"), kind="commit",
+    content=None)
 if sys.argv[2] == "acting":
     ledger.mark_acting(record)
 os._exit(3)
@@ -225,6 +246,8 @@ def test_the_void_keeps_the_yes_consumed(ledger: V2Ledger) -> None:
         role="Button",
         before=snapshot(PAGE),
         decision=yes,
+        kind="commit",
+        content=None,
     )
     ledger.void(record)
     assert yes.consumed
@@ -236,11 +259,14 @@ def test_the_void_keeps_the_yes_consumed(ledger: V2Ledger) -> None:
             role="Button",
             before=snapshot(PAGE),
             decision=yes,
+            kind="commit",
+            content=None,
         )
 
 
-def test_an_acting_record_is_never_voided(ledger: V2Ledger) -> None:
+def test_a_closed_record_is_never_voided(ledger: V2Ledger) -> None:
     record = ledger.mark_acting(_write(ledger))
+    ledger.close_record(record, "delivered")
     with pytest.raises(WalError, match="void"):
         ledger.void(record)
 
@@ -531,17 +557,29 @@ def test_a_record_keeps_the_key_not_the_typed_text(ledger: V2Ledger) -> None:
     head, written = events
     assert set(head) == {"v", "e", "task", "secret"}
     assert TYPED not in str(head["task"])
-    assert set(written) == {"v", "e", "seq", "key", "subgoal", "decision", "verb", "role", "before"}
+    assert set(written) == {
+        "v",
+        "e",
+        "seq",
+        "key",
+        "subgoal",
+        "decision",
+        "verb",
+        "role",
+        "before",
+        "kind",
+        "digest",
+    }
     assert written["key"] == record.action_key
 
 
 def test_the_operator_listing_names_closed_facts_only(ledger: V2Ledger) -> None:
-    record = ledger.mark_acting(_write(ledger, FIELD, text=TYPED))
     settled = ledger.mark_acting(_write(ledger))
     ledger.close_record(settled, "delivered_verified")
+    record = ledger.mark_acting(_write(ledger, FIELD, text=TYPED))
     rows = unsettled(ledger.path.parent, "t-1", codec=FAKE)
     assert [(r.seq, r.subgoal, r.verb, r.role, r.phase, r.outcome) for r in rows] == [
-        (0, "s1", "type", "Edit", "acting", None)
+        (1, "s1", "type", "Edit", "acting", None)
     ]
     assert record.phase == "acting"
 
@@ -565,6 +603,7 @@ def test_the_list_unsettled_command_prints_json_lines(
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert rows == [
         {
+            "ledger": ledger.path.stem,
             "seq": 0,
             "subgoal": "s1",
             "verb": "click",
@@ -593,26 +632,33 @@ def test_a_close_needs_the_record_acting(ledger: V2Ledger) -> None:
         ledger.close_record(_write(ledger), "delivered_verified")
 
 
-def test_a_settled_outcome_is_final(ledger: V2Ledger) -> None:
-    record = ledger.mark_acting(_write(ledger))
-    ledger.close_record(record, "delivered_verified")
-    with pytest.raises(WalError, match="settled"):
-        ledger.close_record(record, "unknown")
+@pytest.mark.parametrize(
+    "first",
+    ["delivered_verified", "unknown", "delivery_uncertain", "not_delivered", "weak_only"],
+)
+@pytest.mark.parametrize("then", ["delivered_verified", "unknown", "no_effect", "not_delivered"])
+def test_a_record_is_closed_once(ledger: V2Ledger, first: str, then: str) -> None:
+    """[V2.92] W3: one record closed once; nothing after `not_delivered`; WAL-09: an
+    `unknown` (what a kill writes) accepts nothing after."""
+    record = ledger.mark_acting(_write(ledger, kind="caution"))
+    ledger.close_record(record, first)
+    with pytest.raises(WalError, match=r"record_refused.*closed once"):
+        ledger.close_record(record, then)
 
 
-def test_an_unsettled_outcome_is_replaced_by_a_later_one(ledger: V2Ledger) -> None:
-    """A delivery token first, then the effect's (`close_token`) or the proof's."""
-    record = ledger.mark_acting(_write(ledger))
-    ledger.close_record(record, "delivered_unverified")
+def test_a_declared_commit_is_never_closed_no_effect(ledger: V2Ledger) -> None:
+    """[V2.93] Q3: after a real dispatch, nothing observed releases only a caution key."""
+    record = ledger.mark_acting(_write(ledger, kind="commit"))
+    with pytest.raises(WalError, match=r"record_refused.*commit"):
+        ledger.close_record(record, "no_effect")
+    ledger.close_record(record, "delivery_uncertain")
+    assert ledger.admit(record.action_key, "R2") == "confirm"
+
+
+def test_a_caution_key_is_released_by_a_proven_none(ledger: V2Ledger) -> None:
+    record = ledger.mark_acting(_write(ledger, kind="caution"))
     ledger.close_record(record, "no_effect")
     assert ledger.admit(record.action_key, "R2") == "fresh"
-
-
-def test_nothing_delivered_never_follows_another_outcome(ledger: V2Ledger) -> None:
-    record = ledger.mark_acting(_write(ledger))
-    ledger.close_record(record, "delivery_uncertain")
-    with pytest.raises(WalError, match="not_delivered"):
-        ledger.close_record(record, "not_delivered")
 
 
 def test_an_outcome_off_the_closed_set_is_refused(ledger: V2Ledger) -> None:
@@ -636,8 +682,8 @@ def test_an_open_record_asks_again_and_a_done_key_is_done(ledger: V2Ledger) -> N
 
 
 def test_a_second_record_under_one_key_after_an_unknown(ledger: V2Ledger) -> None:
-    """[V2.17] item 4: an unknown keeps the key consumed; a fresh yes opens a second record,
-    and the key's admission follows the latest record."""
+    """[V2.17] item 4: an unknown keeps the key consumed; a fresh yes opens a second record;
+    a done record makes the key done ([V2.93] Q3 roll-up)."""
     first = ledger.mark_acting(_write(ledger))
     ledger.close_record(first, "unknown")
     second = ledger.mark_acting(_write(ledger))
@@ -647,15 +693,409 @@ def test_a_second_record_under_one_key_after_an_unknown(ledger: V2Ledger) -> Non
     assert ledger.refusal() is None
 
 
-def test_the_kill_settles_every_open_record_unknown(tmp_path: Path) -> None:
+# ---- the key's state is over all its records (principal 2, 3; WAL-01) -------------------------
+
+
+@pytest.mark.parametrize("earlier", ["unknown", "delivery_uncertain", "weak_only", "delivered"])
+@pytest.mark.parametrize("later", ["no_effect", "not_delivered"])
+def test_a_released_record_never_replaces_an_unsettled_one(
+    tmp_path: Path, earlier: str, later: str
+) -> None:
+    ledger = _open(tmp_path)
+    first = ledger.mark_acting(_write(ledger, kind="caution"))
+    ledger.close_record(first, earlier)
+    second = _write(ledger, kind="caution")
+    if later == "not_delivered":
+        ledger.void(second)
+    else:
+        ledger.close_record(ledger.mark_acting(second), later)
+    assert ledger.admit(first.action_key, "R2") == "confirm"
+    assert ledger.refusal() == StartRefusal(token=UNSETTLED, verb="click", role="Button")
+    ledger.close()
+    assert isinstance(start(tmp_path, "t-1", codec=FAKE), StartRefusal)
+    assert [r.outcome for r in unsettled(tmp_path, "t-1", codec=FAKE)] == [earlier]
+
+
+# ---- one record in flight (WAL-10) -------------------------------------------------------------
+
+
+def test_a_second_write_ahead_while_a_record_is_open_is_refused(ledger: V2Ledger) -> None:
+    _write(ledger)
+    key = ledger.key_for(act("click", target=GO.id), GO, text=None)
+    yes = _yes(key)
+    with pytest.raises(WalError, match=r"record_refused.*in flight"):
+        ledger.write_ahead(
+            action_key=key,
+            subgoal="s1",
+            verb="click",
+            role="Button",
+            before=snapshot(PAGE),
+            decision=yes,
+            kind="commit",
+            content=None,
+        )
+    assert not yes.consumed
+    assert len(unsettled(ledger.path.parent, "t-1", codec=FAKE)) == 1
+
+
+# ---- live validation is replay validation (principal 1; WAL-11) --------------------------------
+
+
+def test_every_live_write_runs_the_replay_rules(
+    ledger: V2Ledger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    applied: list[str] = []
+    real = wal._apply
+
+    def spy(event: dict[str, object], state: object, **kw: object) -> None:
+        applied.append(str(event["e"]))
+        real(event, state, **kw)  # type: ignore[arg-type]  # the spy forwards as called
+
+    monkeypatch.setattr("steerai.loop2.wal._apply", spy)
+    record = ledger.mark_acting(_write(ledger))
+    ledger.close_record(record, "delivered")
+    assert applied == ["write", "acting", "outcome"]
+
+
+ILLEGAL_LIVE: dict[str, Callable[[V2Ledger], object]] = {
+    "outcome_before_acting": lambda led: led.close_record(_write(led), "delivered"),
+    "acting_twice": lambda led: led.mark_acting(led.mark_acting(_write(led))),
+    "second_outcome": lambda led: led.close_record(
+        led.close_record(led.mark_acting(_write(led)), "unknown"), "delivered_verified"
+    ),
+    "void_after_outcome": lambda led: led.void(
+        led.close_record(led.mark_acting(_write(led)), "unknown")
+    ),
+    "commit_no_effect": lambda led: led.close_record(led.mark_acting(_write(led)), "no_effect"),
+    "second_in_flight": lambda led: (_write(led), _write(led, GO)),
+}
+
+
+def _illegal_tail(name: str) -> list[bytes]:
+    tails = {
+        "outcome_before_acting": [_event(e="outcome", seq=0, outcome="delivered")],
+        "acting_twice": [_event(e="acting", seq=0), _event(e="acting", seq=0)],
+        "second_outcome": [
+            _event(e="acting", seq=0),
+            _event(e="outcome", seq=0, outcome="unknown"),
+            _event(e="outcome", seq=0, outcome="delivered_verified"),
+        ],
+        "void_after_outcome": [
+            _event(e="acting", seq=0),
+            _event(e="outcome", seq=0, outcome="unknown"),
+            _event(e="void", seq=0),
+        ],
+        "commit_no_effect": [
+            _event(e="acting", seq=0),
+            _event(e="outcome", seq=0, outcome="no_effect"),
+        ],
+        "second_in_flight": [],
+    }
+    return tails[name]
+
+
+@pytest.mark.parametrize("name", list(ILLEGAL_LIVE))
+def test_what_the_live_path_refuses_replay_refuses(tmp_path: Path, name: str) -> None:
+    live = _open(tmp_path / "live")
+    with pytest.raises(WalError, match="record_refused"):
+        ILLEGAL_LIVE[name](live)
+    live.close()
+    root = tmp_path / "file"
+    ledger = _open(root)
+    _write(ledger)
+    ledger.close()
+    with ledger_path(root, "t-1").open("ab") as handle:
+        if name == "second_in_flight":
+            raw = _decoded(ledger_path(root, "t-1"))[1]
+            handle.write(_event(**{**raw, "seq": 1}))
+        for line in _illegal_tail(name):
+            handle.write(line)
+    with pytest.raises(WalError, match="ledger_unreadable"):
+        start(root, "t-1", codec=FAKE)
+
+
+# ---- the guarded dispatch ([V2.92] W3, W4, W5; [V2.93] Q1, Q7) --------------------------------
+
+
+class _Gate:
+    """The checks the dispatch runs, scripted: `clear` answers per call; `kill_at` sets the kill
+    flag at the named moment; the send returns the scripted deliveries in order."""
+
+    def __init__(
+        self,
+        ledger: V2Ledger,
+        *,
+        clear: list[bool] | None = None,
+        deliveries: list[Delivery | Exception] | None = None,
+        kill_at: str | None = None,
+    ) -> None:
+        self.ledger = ledger
+        self.clear_answers = list(clear or [])
+        self.deliveries = list(deliveries or [Delivery.DELIVERED_UNVERIFIED])
+        self.kill_at = kill_at
+        self.flag = False
+        self.trace: list[str] = []
+
+    def _phase_on_disk(self) -> str:
+        return str(_decoded(self.ledger.path)[-1]["e"])
+
+    def clear(self) -> bool:
+        self.trace.append(f"check:{self._phase_on_disk()}")
+        if self.kill_at == "second_check" and self._phase_on_disk() == "acting":
+            self.flag = True
+        return self.clear_answers.pop(0) if self.clear_answers else True
+
+    def killed(self) -> bool:
+        return self.flag
+
+    def send(self) -> Delivery:
+        self.trace.append(f"send:{self._phase_on_disk()}")
+        if self.kill_at == "during_send":
+            self.flag = True
+        out = self.deliveries.pop(0)
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+    def run(self, record: V2Record) -> wal.Dispatched:
+        return self.ledger.dispatch(record, clear=self.clear, killed=self.killed, send=self.send)
+
+
+def test_the_dispatch_checks_before_and_after_acting_then_sends(ledger: V2Ledger) -> None:
+    """W5, Q7: input check, `acting` on disk, second check, the dispatch call."""
+    gate = _Gate(ledger)
+    out = gate.run(_write(ledger))
+    assert gate.trace == ["check:write", "check:acting", "send:acting"]
+    assert (out.called, out.delivery, out.record.phase) == (True, "delivered_unverified", "acting")
+
+
+def test_input_before_acting_voids_the_written_record(ledger: V2Ledger) -> None:
+    gate = _Gate(ledger, clear=[False])
+    record = _write(ledger)
+    out = gate.run(record)
+    assert gate.trace == ["check:write"]
+    assert (out.called, out.delivery) == (False, None)
+    assert ledger.admit(record.action_key, "R2") == "fresh"
+    assert [e["e"] for e in _decoded(ledger.path)][1:] == ["write", "void"]
+
+
+def test_input_after_acting_voids_and_never_dispatches(ledger: V2Ledger) -> None:
+    """Q7: input in the gap between the acting write and the dispatch call still stops it."""
+    gate = _Gate(ledger, clear=[True, False])
+    record = _write(ledger)
+    out = gate.run(record)
+    assert gate.trace == ["check:write", "check:acting"]
+    assert not out.called
+    assert [e["e"] for e in _decoded(ledger.path)][1:] == ["write", "acting", "void"]
+    assert ledger.admit(record.action_key, "R2") == "fresh"
+    assert ledger.refusal() is None
+
+
+def test_the_kill_seen_after_acting_voids_and_never_dispatches(ledger: V2Ledger) -> None:
+    """W4: the flag is checked after `acting` and immediately before the dispatch."""
+    gate = _Gate(ledger, kill_at="second_check")
+    out = gate.run(_write(ledger))
+    assert not out.called
+    assert all(not step.startswith("send") for step in gate.trace)
+    assert [e["e"] for e in _decoded(ledger.path)][-1] == "void"
+
+
+def test_a_dispatch_that_went_out_before_the_kill_closes_unknown(ledger: V2Ledger) -> None:
+    """W4: never `not_dispatched` once the dispatch call was made."""
+    gate = _Gate(ledger, kill_at="during_send")
+    record = _write(ledger)
+    out = gate.run(record)
+    assert out.called
+    assert _decoded(ledger.path)[-1] == {"v": 1, "e": "outcome", "seq": 0, "outcome": "unknown"}
+    assert ledger.admit(record.action_key, "R2") == "confirm"
+
+
+def test_an_errored_invoke_is_delivery_uncertain_and_never_retried(ledger: V2Ledger) -> None:
+    """W3: an invoke that errored or timed out may have acted."""
+    gate = _Gate(ledger, deliveries=[TimeoutError("invoke"), Delivery.DELIVERED_VERIFIED])
+    record = _write(ledger)
+    with pytest.raises(TimeoutError):
+        gate.run(record)
+    assert [step for step in gate.trace if step.startswith("send")] == ["send:acting"]
+    assert _decoded(ledger.path)[-1]["outcome"] == "delivery_uncertain"
+    assert ledger.admit(record.action_key, "R2") == "confirm"
+
+
+def test_an_uncertain_delivery_closes_the_record_and_is_never_retried(ledger: V2Ledger) -> None:
+    gate = _Gate(ledger, deliveries=[Delivery.DELIVERY_UNCERTAIN, Delivery.DELIVERED_VERIFIED])
+    out = gate.run(_write(ledger))
+    assert (out.delivery, out.record.phase) == ("delivery_uncertain", "verified")
+    assert len([step for step in gate.trace if step.startswith("send")]) == 1
+
+
+def test_a_send_that_provably_sent_nothing_is_retried_once_after_the_check(
+    ledger: V2Ledger,
+) -> None:
+    """W3: the retry repeats the last check and the one yes covers it: one record, no new
+    write-ahead."""
+    gate = _Gate(ledger, deliveries=[Delivery.NOT_DELIVERED, Delivery.DELIVERED_VERIFIED])
+    out = gate.run(_write(ledger))
+    assert gate.trace == [
+        "check:write",
+        "check:acting",
+        "send:acting",
+        "check:acting",
+        "send:acting",
+    ]
+    assert out.delivery == "delivered_verified"
+    assert [e["e"] for e in _decoded(ledger.path)][1:] == ["write", "acting"]
+
+
+def test_a_retry_stopped_by_the_check_is_voided(ledger: V2Ledger) -> None:
+    gate = _Gate(ledger, clear=[True, True, False], deliveries=[Delivery.NOT_DELIVERED])
+    record = _write(ledger)
+    out = gate.run(record)
+    assert [e["e"] for e in _decoded(ledger.path)][-1] == "void"
+    assert ledger.admit(record.action_key, "R2") == "fresh"
+    assert out.delivery is None
+
+
+def test_two_sends_that_sent_nothing_close_not_delivered_and_release(ledger: V2Ledger) -> None:
+    """[V2.93] Q3: `not_delivered` as a first outcome releases either kind."""
+    gate = _Gate(ledger, deliveries=[Delivery.NOT_DELIVERED, Delivery.NOT_DELIVERED])
+    record = _write(ledger, kind="commit")
+    out = gate.run(record)
+    assert out.delivery == "not_delivered"
+    assert _decoded(ledger.path)[-1]["outcome"] == "not_delivered"
+    assert ledger.admit(record.action_key, "R2") == "fresh"
+
+
+# ---- the kill ([V2.92] W4; [V2.93] Q1) ---------------------------------------------------------
+
+
+def test_the_kill_voids_a_written_record(tmp_path: Path) -> None:
+    """Q1: handled in-process before the dispatch call: the no-dispatch branch, the void."""
+    ledger = _open(tmp_path)
+    record = _write(ledger, FIELD, text=TYPED)
+    assert ledger.settle_on_kill() == 1
+    ledger.close()
+    assert unsettled(tmp_path, "t-1", codec=FAKE) == []
+    again = _open(tmp_path)
+    assert again.admit(record.action_key, "R2") == "fresh"
+    again.close()
+
+
+def test_the_kill_settles_a_record_in_flight_unknown(tmp_path: Path) -> None:
     ledger = _open(tmp_path)
     ledger.mark_acting(_write(ledger))
-    _write(ledger, FIELD, text=TYPED)
-    assert ledger.settle_on_kill() == 2
+    assert ledger.settle_on_kill() == 1
     ledger.close()
     rows = unsettled(tmp_path, "t-1", codec=FAKE)
-    assert [(r.phase, r.outcome) for r in rows] == [("verified", "unknown")] * 2
+    assert [(r.phase, r.outcome) for r in rows] == [("verified", "unknown")]
     assert isinstance(start(tmp_path, "t-1", codec=FAKE), StartRefusal)
+
+
+# ---- the unsettled scan is over the user's ledger, not a task id ([V2.93] Q4; WAL-02) ---------
+
+
+def test_an_unsettled_record_of_another_task_id_refuses_the_start(tmp_path: Path) -> None:
+    """The CLI makes a task id up per run: a re-run under a new id is still refused."""
+    first = _open(tmp_path, "run-1")
+    first.mark_acting(_write(first))
+    first.close()
+    refusal = start(tmp_path, "run-2", codec=FAKE)
+    assert refusal == StartRefusal(token=UNSETTLED, verb="click", role="Button")
+    assert not ledger_path(tmp_path, "run-2").exists()
+
+
+def test_a_done_key_in_another_task_is_not_unsettled(tmp_path: Path) -> None:
+    first = _open(tmp_path, "run-1")
+    record = first.mark_acting(_write(first))
+    first.close_record(record, "unknown")
+    first.close_record(first.mark_acting(_write(first)), "delivered_verified")
+    first.close()
+    _open(tmp_path, "run-2").close()
+
+
+def test_a_damaged_ledger_of_another_task_refuses_the_start(tmp_path: Path) -> None:
+    _open(tmp_path, "run-1").close()
+    _torn(ledger_path(tmp_path, "run-1"))
+    with pytest.raises(WalError, match="ledger_unreadable"):
+        start(tmp_path, "run-2", codec=FAKE)
+
+
+def test_the_operator_listing_covers_every_ledger_under_the_root(tmp_path: Path) -> None:
+    both = [_open(tmp_path, "run-1"), _open(tmp_path, "run-2")]
+    for opened in both:
+        opened.mark_acting(_write(opened))
+        opened.close()
+    rows = unsettled(tmp_path, codec=FAKE)
+    assert sorted(r.ledger for r in rows) == sorted(
+        ledger_path(tmp_path, t).stem for t in ("run-1", "run-2")
+    )
+
+
+# ---- a damaged ledger is retired by the operator ([V2.93] Q5) ---------------------------------
+
+
+def test_retiring_a_damaged_ledger_moves_it_aside_and_refuses_its_task_id(tmp_path: Path) -> None:
+    _open(tmp_path, "run-1").close()
+    path = ledger_path(tmp_path, "run-1")
+    _torn(path)
+    moved = retire(tmp_path, path.stem, codec=FAKE)
+    assert not path.exists()
+    assert moved.exists()
+    assert moved.parent == tmp_path
+    marker = json.loads((tmp_path / f"{path.stem}.v2retired").read_text())
+    assert marker["moved_to"] == moved.name
+    with pytest.raises(WalError, match="ledger_retired"):
+        start(tmp_path, "run-1", codec=FAKE)
+    _open(tmp_path, "run-2").close()  # the scan no longer reads the moved file
+
+
+def test_a_readable_ledger_is_never_retired(tmp_path: Path) -> None:
+    """Q1: an unknown is cleared only by a command that records what the operator found."""
+    opened = _open(tmp_path, "run-1")
+    opened.mark_acting(_write(opened))
+    opened.close()
+    stem = ledger_path(tmp_path, "run-1").stem
+    with pytest.raises(WalError, match="ledger_readable"):
+        retire(tmp_path, stem, codec=FAKE)
+    assert ledger_path(tmp_path, "run-1").exists()
+
+
+def test_a_held_ledger_is_never_retired(ledger: V2Ledger) -> None:
+    with pytest.raises(WalError, match="ledger_locked"):
+        retire(ledger.path.parent, ledger.path.stem, codec=FAKE)
+
+
+def test_the_retire_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _open(tmp_path, "run-1").close()
+    path = ledger_path(tmp_path, "run-1")
+    _torn(path)
+    argv = ["--retire", path.stem, "--ledger-dir", str(tmp_path)]
+    assert wal.main(argv, codec=FAKE) == 0
+    assert json.loads(capsys.readouterr().out)["moved_to"].startswith(path.stem)
+
+
+# ---- the content digest ([V2.92] W16; [V2.93] Q6) ----------------------------------------------
+
+
+def test_a_record_keeps_a_keyed_digest_of_its_content_never_the_text(ledger: V2Ledger) -> None:
+    record = _write(ledger, content="see you at five")
+    assert record.digest is not None
+    assert len(record.digest) == 64
+    assert "five" not in json.dumps(_decoded(ledger.path))
+    assert _decoded(ledger.path)[1]["digest"] == record.digest
+
+
+def test_a_done_key_asked_again_is_split_by_its_digest(ledger: V2Ledger) -> None:
+    record = ledger.mark_acting(_write(ledger, content="see you at five"))
+    ledger.close_record(record, "delivered_verified")
+    key = record.action_key
+    assert ledger.done_kind(key, content="see you at five") == ("done_already", "model_fault")
+    assert ledger.done_kind(key, content="see you at six") == ("done_other_content", "limit")
+
+
+def test_a_key_that_is_not_done_has_no_done_kind(ledger: V2Ledger) -> None:
+    record = _write(ledger)
+    with pytest.raises(ValueError, match="done"):
+        ledger.done_kind(record.action_key, content=None)
 
 
 def test_a_closed_ledger_never_writes(tmp_path: Path) -> None:

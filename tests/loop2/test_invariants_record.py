@@ -9,10 +9,15 @@ import pytest
 from steerai.loop2.claims import Phase
 from steerai.loop2.record import (
     RELEASED,
+    UNNAMED_TARGET,
+    Kind,
+    UnnamedTargetError,
     V2Record,
     admission,
     close_token,
+    done_kind,
     key_for,
+    key_state,
     on_kill,
     open_record,
     start_refusal,
@@ -91,6 +96,15 @@ def test_an_unnamed_target_has_no_key() -> None:
         key_for(SECRET, act("click", target=22), icon, text=None)
 
 
+def test_an_unnamed_commit_target_is_a_limit_on_the_subgoal() -> None:
+    """[V2.93] Q2: no position key; the refusal is a limit standing on the subgoal (it never
+    clears on that page), never a world refusal, under one token the runner counts."""
+    icon = element(22, "Image", "", (9, 22), 1)
+    with pytest.raises(UnnamedTargetError) as caught:
+        key_for(SECRET, act("click", target=22, commit="send"), icon, text=None)
+    assert (caught.value.token, caught.value.kind) == (UNNAMED_TARGET, "limit")
+
+
 def test_a_type_without_its_resolved_text_has_no_key() -> None:
     with pytest.raises(ValueError, match="text"):
         key_for(SECRET, act("type", target=FIELD.id, param="text"), FIELD, text=None)
@@ -114,15 +128,25 @@ def test_the_record_holds_the_subgoal_and_the_key() -> None:
         role="Button",
         before=BEFORE,
         decision=decision(),
+        kind="commit",
+        digest="ab" * 32,
     )
     assert (record.subgoal, record.action_key, record.phase) == ("s1", "k-1", "written")
+    assert (record.kind, record.digest) == ("commit", "ab" * 32)
     assert record.decision_id == "d-000000000001"
 
 
 def test_opening_a_record_consumes_the_decision() -> None:
     granted = decision()
     open_record(
-        action_key="k-1", subgoal="s1", verb="click", role="Button", before=BEFORE, decision=granted
+        action_key="k-1",
+        kind="caution",
+        digest=None,
+        subgoal="s1",
+        verb="click",
+        role="Button",
+        before=BEFORE,
+        decision=granted,
     )
     assert granted.consumed
 
@@ -131,6 +155,8 @@ def test_a_decision_for_another_key_is_refused() -> None:
     with pytest.raises(ValueError, match="decision"):
         open_record(
             action_key="k-1",
+            kind="caution",
+            digest=None,
             subgoal="s1",
             verb="click",
             role="Button",
@@ -142,11 +168,20 @@ def test_a_decision_for_another_key_is_refused() -> None:
 def test_a_consumed_decision_never_opens_a_second_record() -> None:
     granted = decision()
     open_record(
-        action_key="k-1", subgoal="s1", verb="click", role="Button", before=BEFORE, decision=granted
+        action_key="k-1",
+        kind="caution",
+        digest=None,
+        subgoal="s1",
+        verb="click",
+        role="Button",
+        before=BEFORE,
+        decision=granted,
     )
     with pytest.raises(ValueError, match="decision"):
         open_record(
             action_key="k-1",
+            kind="caution",
+            digest=None,
             subgoal="s1",
             verb="click",
             role="Button",
@@ -159,6 +194,8 @@ def test_a_block_decision_is_refused() -> None:
     with pytest.raises(ValueError, match="decision"):
         open_record(
             action_key="k-1",
+            kind="caution",
+            digest=None,
             subgoal="s1",
             verb="click",
             role="Button",
@@ -173,6 +210,8 @@ def test_an_approve_decision_never_opens_a_record() -> None:
     with pytest.raises(ValueError, match="decision"):
         open_record(
             action_key="k-1",
+            kind="caution",
+            digest=None,
             subgoal="s1",
             verb="click",
             role="Button",
@@ -187,6 +226,8 @@ def test_a_refused_decision_is_not_consumed() -> None:
     with pytest.raises(ValueError, match="decision"):
         open_record(
             action_key="k-1",
+            kind="caution",
+            digest=None,
             subgoal="s1",
             verb="click",
             role="Button",
@@ -197,7 +238,13 @@ def test_a_refused_decision_is_not_consumed() -> None:
 
 
 def record(
-    key: str, verb: str = "click", role: str = "Button", *, phase: Phase = "acting"
+    key: str,
+    verb: str = "click",
+    role: str = "Button",
+    *,
+    phase: Phase = "acting",
+    kind: Kind = "caution",
+    digest: str | None = None,
 ) -> V2Record:
     return V2Record(
         action_key=key,
@@ -207,37 +254,110 @@ def record(
         role=role,
         phase=phase,
         before=BEFORE,
+        kind=kind,
+        digest=digest,
     )
 
 
 def test_an_open_record_refuses_the_start_and_names_the_action() -> None:
-    refusal = start_refusal([record("k-1", "press", "Edit")], {"k-1": None})
+    refusal = start_refusal([(record("k-1", "press", "Edit"), None)])
     assert refusal is not None
     assert (refusal.token, refusal.verb, refusal.role) == ("unsettled_action", "press", "Edit")
 
 
-def test_an_unknown_outcome_refuses_the_start() -> None:
-    assert start_refusal([record("k-1")], {"k-1": "unknown"}) is not None
+@pytest.mark.parametrize(
+    "outcome",
+    ["unknown", "delivery_uncertain", "weak_only", "delivered", "nothing_seen", None],
+)
+def test_an_unsettled_outcome_refuses_the_start(outcome: str | None) -> None:
+    assert start_refusal([(record("k-1"), outcome)]) is not None
 
 
 @pytest.mark.parametrize(
     "outcome", ["delivered_verified", "done_already", "not_delivered", "no_effect"]
 )
 def test_settled_records_let_the_task_start(outcome: str) -> None:
-    assert start_refusal([record("k-1")], {"k-1": outcome}) is None
+    assert start_refusal([(record("k-1"), outcome)]) is None
 
 
 def test_no_records_let_the_task_start() -> None:
-    assert start_refusal([], {}) is None
+    assert start_refusal([]) is None
 
 
-# ---- closing a record and admitting a key ([V2.17] items 4 to 6) -----------------------------
+# ---- the key's state over all its records ([V2.93] Q3; WAL-01) ---------------------------------
 
 
-def test_a_proven_none_closes_no_effect_and_releases_the_key() -> None:
-    closed = close_token(report("none"))
+@pytest.mark.parametrize(
+    ("outcomes", "state"),
+    [
+        ([], "fresh"),
+        (["not_delivered", "no_effect"], "fresh"),
+        (["unknown", "no_effect"], "unsettled"),
+        (["delivery_uncertain", "not_delivered"], "unsettled"),
+        (["weak_only", "no_effect"], "unsettled"),
+        (["delivered", "not_delivered"], "unsettled"),
+        ([None, "no_effect"], "unsettled"),
+        (["unknown", "delivered_verified"], "done"),
+        (["done_already", None], "done"),
+    ],
+    ids=[
+        "none",
+        "all_released",
+        "unknown_then_released",
+        "uncertain_then_released",
+        "weak_then_released",
+        "delivered_then_released",
+        "open_then_released",
+        "unknown_then_done",
+        "done_then_open",
+    ],
+)
+def test_a_keys_state_rolls_up_every_record(outcomes: list[str | None], state: str) -> None:
+    """Done, then unsettled, then fresh only when every record is released: a released
+    outcome never replaces unknown, delivery_uncertain, weak_only or delivered."""
+    assert key_state(outcomes) == state
+
+
+def test_an_earlier_unsettled_record_refuses_the_start_after_a_released_one() -> None:
+    """WAL-01: the latest record does not win."""
+    refusal = start_refusal(
+        [(record("k-1", "press", "Edit"), "unknown"), (record("k-1"), "no_effect")]
+    )
+    assert refusal is not None
+    assert (refusal.verb, refusal.role) == ("press", "Edit")
+
+
+def test_a_done_key_is_not_unsettled() -> None:
+    """[V2.93] Q4: the scan is over key status; a done key is not unsettled."""
+    assert (
+        start_refusal([(record("k-1"), "unknown"), (record("k-1"), "delivered_verified")]) is None
+    )
+
+
+# ---- closing a record and admitting a key ([V2.17] items 4 to 6; [V2.92] W15) -----------------
+
+
+def test_a_proven_none_on_a_caution_key_closes_no_effect_and_releases_it() -> None:
+    closed = close_token(report("none"), kind="caution", full_hold=True)
     assert closed == "no_effect"
     assert closed in RELEASED
+
+
+def test_nothing_seen_by_the_deadline_is_not_a_proven_none() -> None:
+    """W15: a read before the whole submit hold ended has another outcome name, unsettled."""
+    closed = close_token(report("none"), kind="caution", full_hold=False)
+    assert closed == "nothing_seen"
+    assert closed not in RELEASED
+    assert closed != "no_effect"
+
+
+@pytest.mark.parametrize("full_hold", [True, False])
+def test_nothing_observed_after_a_declared_commit_is_delivery_uncertain(full_hold: bool) -> None:
+    """[V2.93] Q3: for send, submit, delete or pay, nothing observed does not prove nothing
+    was sent."""
+    closed = close_token(report("none"), kind="commit", full_hold=full_hold)
+    assert closed == "delivery_uncertain"
+    assert closed not in RELEASED
 
 
 WEAK: list[tuple[tuple[EffectClass, ...], tuple[Token, ...]]] = [
@@ -251,73 +371,79 @@ WEAK: list[tuple[tuple[EffectClass, ...], tuple[Token, ...]]] = [
 def test_weak_only_keeps_the_key_consumed(
     classes: tuple[EffectClass, ...], tokens: tuple[Token, ...]
 ) -> None:
-    closed = close_token(report(*classes, tokens=tokens))
+    closed = close_token(report(*classes, tokens=tokens), kind="caution", full_hold=True)
     assert closed == "weak_only"
     assert closed not in RELEASED
 
 
 def test_unknown_keeps_the_key_consumed() -> None:
-    assert close_token(report("unknown")) not in RELEASED
-    assert close_token(report("content_changed", unread=["url"])) not in RELEASED
+    assert close_token(report("unknown"), kind="caution", full_hold=True) not in RELEASED
+    unread = report("content_changed", unread=["url"])
+    assert close_token(unread, kind="caution", full_hold=True) not in RELEASED
 
 
-@pytest.mark.parametrize("outcome", ["unknown", "weak_only", None])
-def test_a_consumed_key_at_r2_asks_again(outcome: str | None) -> None:
-    assert admission("R2", outcome, recorded=True) == "confirm"
+def test_unsettled_at_r2_asks_again() -> None:
+    assert admission("R2", "unsettled") == "confirm"
 
 
-@pytest.mark.parametrize("outcome", sorted(RELEASED))
-def test_a_released_key_is_fresh(outcome: str) -> None:
-    assert admission("R2", outcome, recorded=True) == "fresh"
+def test_a_released_key_is_fresh() -> None:
+    assert admission("R2", "fresh") == "fresh"
 
 
-@pytest.mark.parametrize("outcome", ["delivered_verified", "done_already"])
-def test_a_verified_r2_key_is_done(outcome: str) -> None:
-    assert admission("R3", outcome, recorded=True) == "done"
+def test_a_done_r2_key_is_done() -> None:
+    assert admission("R3", "done") == "done"
 
 
 @pytest.mark.parametrize(
     ("risk", "repeats"), [("R0", 2), ("R1", 3)], ids=["next_twice", "page_down_three_times"]
 )
 def test_r0_and_r1_repeats_are_always_fresh(risk: Risk, repeats: int) -> None:
-    seen = [admission(risk, "delivered_verified", recorded=True) for _ in range(repeats)]
+    seen = [admission(risk, "done") for _ in range(repeats)]
     assert seen == ["fresh"] * repeats
+
+
+def test_done_with_the_same_digest_is_a_model_fault() -> None:
+    """[V2.92] W16, [V2.93] Q6: the same key and the same content digest."""
+    assert done_kind(same_digest=True) == ("done_already", "model_fault")
+
+
+def test_done_with_another_digest_is_a_limit_with_no_strike() -> None:
+    assert done_kind(same_digest=False) == ("done_other_content", "limit")
+
+
+# ---- the kill and the void ([V2.92] W4, W5; [V2.93] Q1, Q7) ------------------------------------
 
 
 def test_a_record_in_flight_settles_unknown_on_kill() -> None:
     assert on_kill(record("k-1")) == "unknown"
 
 
-def test_a_written_record_settles_unknown_on_kill() -> None:
-    """Unclear means fail: a kill between the write-ahead and the dispatch never proves that
-    nothing was sent; only the gate's own void does (`void_token`)."""
-    assert on_kill(record("k-1", phase="written")) == "unknown"
+def test_a_written_record_is_voided_by_an_in_process_kill() -> None:
+    """Q1: a kill handled in-process before the dispatch call takes the no-dispatch branch
+    and writes the void itself; only a process death leaves the record open (read unknown)."""
+    assert on_kill(record("k-1", phase="written")) == "not_delivered"
 
 
-# ---- the void: input after the write-ahead, before the dispatch (principal review of #509) ----
-
-
-def test_a_void_closes_a_written_record_not_delivered_and_releases_the_key() -> None:
-    closed = void_token(record("k-1", phase="written"))
+@pytest.mark.parametrize("phase", ["written", "acting"])
+def test_a_void_closes_a_record_not_delivered_and_releases_the_key(phase: Phase) -> None:
+    """W5, Q7: the first check (before `acting`) or the second one (after it, right before the
+    dispatch call) failed: the dispatch was never called."""
+    closed = void_token(record("k-1", phase=phase))
     assert closed == "not_delivered"
     assert closed in RELEASED
-    assert admission("R2", closed, recorded=True) == "fresh"
 
 
 def test_a_void_closed_record_lets_the_next_start_go() -> None:
     written = record("k-1", phase="written")
-    assert start_refusal([written], {"k-1": void_token(written)}) is None
+    assert start_refusal([(written, void_token(written))]) is None
 
 
 def test_an_open_written_record_after_a_crash_refuses_the_next_start() -> None:
-    refusal = start_refusal([record("k-1", "press", "Edit", phase="written")], {"k-1": None})
+    refusal = start_refusal([(record("k-1", "press", "Edit", phase="written"), None)])
     assert refusal is not None
     assert (refusal.token, refusal.verb, refusal.role) == ("unsettled_action", "press", "Edit")
 
 
-@pytest.mark.parametrize("phase", ["acting", "verified"])
-def test_a_record_past_written_is_never_voided(phase: Phase) -> None:
-    """`acting` is written before the dispatch is called: from then on nothing proves the
-    dispatch did not happen."""
+def test_a_closed_record_is_never_voided() -> None:
     with pytest.raises(ValueError, match="void"):
-        void_token(record("k-1", phase=phase))
+        void_token(record("k-1", phase="verified"))
