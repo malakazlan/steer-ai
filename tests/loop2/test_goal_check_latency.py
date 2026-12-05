@@ -10,10 +10,10 @@ from pathlib import Path
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
+from steerai.loop2 import goal_check_latency as probe
 from steerai.loop2.decide_port import Call, Reply
 from steerai.loop2.loop import TokenUsage
 from steerai.loop2.prompt_inputs import GOAL_MAX_TOKENS
-from steerai.probes import goal_check_latency as probe
 
 PRICE = {
     "model": "claude-opus-5",

@@ -10,9 +10,11 @@ no request text, name or typed text is printed.
 `--dry-run` prints the planned calls and a cost bound (input tokens by the prompt bound's tokens
 per byte, output at the 2048 cap) and never builds a client.
 
+It lives in `loop2` because only `loop2` may import `loop2` ([V2.11] decision 8).
+
 Usage (spends one model call per row per repeat; live, never in CI):
-    uv run python -m steerai.probes.goal_check_latency --env-file <steerai/.env>
-    uv run python -m steerai.probes.goal_check_latency --dry-run
+    uv run python -m steerai.loop2.goal_check_latency --env-file <steerai/.env>
+    uv run python -m steerai.loop2.goal_check_latency --dry-run
 """
 
 from __future__ import annotations
@@ -246,7 +248,7 @@ def main(
     out: Callable[[str], object] = print,
     provider: Callable[[Path], Call | None] = _live_provider,
 ) -> int:
-    parser = argparse.ArgumentParser(prog=f"python -m steerai.probes.{PROBE}")
+    parser = argparse.ArgumentParser(prog=f"python -m steerai.loop2.{PROBE}")
     parser.add_argument("--repeat", type=int, default=REPEAT)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--price-file", type=Path, default=None)
