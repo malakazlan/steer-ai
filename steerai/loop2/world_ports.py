@@ -53,6 +53,21 @@ class LiveElements(Protocol):
     def toggle_state(self, handle: Any) -> int | None: ...  # Any: a COM element pointer
     def is_selected(self, handle: Any) -> bool | None: ...  # Any: a COM element pointer
     def expand_state(self, handle: Any) -> int | None: ...  # Any: a COM element pointer
+    def acting_patterns(self, handle: Any) -> frozenset[str]:  # Any: a COM element pointer
+        """[V2.122] SL-02: which of `focus_hit.PATTERNS` the element exposes now."""
+        ...
+
+    def value_editable(self, handle: Any) -> bool:  # Any: a COM element pointer
+        """[V2.125]: the Value pattern is present and IsReadOnly is false, now."""
+        ...
+
+    def text_pattern(self, handle: Any) -> bool:  # Any: a COM element pointer
+        """The element supports the Text pattern, now."""
+        ...
+
+    def raw_parent(self, handle: Any) -> tuple[int, ...]:  # Any: a COM element pointer
+        """[V2.125] FH-06/FH-08: the RuntimeId of the raw-view parent; () when it has none."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -278,6 +293,38 @@ class WorldPorts:
         handle = snapshot.handles[matches[0]]
         identity = self._read(lambda: self._live.identity(handle))
         return None if identity is None else identity[2]
+
+    def read_patterns(self, element: Element) -> frozenset[str] | None:
+        """[V2.122] SL-02: the element's acting patterns, read live on the element resolved as
+        `act` resolves it; None when unread (not resolved, or the read failed)."""
+        handle = self._resolved(element)
+        if handle is None:
+            return None
+        return self._read(lambda: self._live.acting_patterns(handle))
+
+    def read_editable(self, element: Element) -> bool | None:
+        """[V2.125]: Value present and not read-only, read live on the element resolved as
+        `act` resolves it; None when unread."""
+        handle = self._resolved(element)
+        if handle is None:
+            return None
+        return self._read(lambda: self._live.value_editable(handle))
+
+    def read_has_text(self, element: Element) -> bool | None:
+        """The Text pattern is present, read live on the resolved element; None when unread."""
+        handle = self._resolved(element)
+        if handle is None:
+            return None
+        return self._read(lambda: self._live.text_pattern(handle))
+
+    def read_live_parent(self, element: Element) -> tuple[int, ...] | None:
+        """[V2.125] FH-06/FH-08: the raw-view parent's RuntimeId, read live on the resolved
+        element; None when unread or empty."""
+        handle = self._resolved(element)
+        if handle is None:
+            return None
+        parent = self._read(lambda: self._live.raw_parent(handle))
+        return parent or None
 
     def _resolved(self, element: Element) -> Any:  # Any: a COM element pointer, or None
         """Resolve as `act` does (packet 2.7): the one element with this RuntimeId on the last

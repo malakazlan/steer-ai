@@ -32,6 +32,8 @@ cache/
 *.sqlite
 *.sqlite3
 *.jsonl
+# a stored chain-eval run cut for tests: closed tokens and numbers only
+!tests/data/chain_eval_6135c82/*.jsonl
 
 # OS and editors
 Thumbs.db

@@ -45,6 +45,7 @@ WORLD_START_DETAILS: Final = frozenset(
         "not_in_front",
         "nudge_refused",
         "page_hidden",
+        "patterns_unread",
         "person_active",
         "probe_unproven_at_start",
         "restore_failed",
