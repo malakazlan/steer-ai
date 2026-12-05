@@ -8,10 +8,17 @@ import json
 from pathlib import Path
 from typing import Any
 
-from steerai.loop2.commit_scan import UNDECIDABLE_CHAINS, main, scan_file, scan_turns
+from steerai.loop2.commit_scan import (
+    NO_TURN_RECORDS,
+    UNDECIDABLE_CHAINS,
+    main,
+    scan_file,
+    scan_turns,
+)
+from steerai.loop2.decision import Decision
 from steerai.loop2.runner import run_task
 from tests.loop2.test_step3_commit_r1 import SEARCH_ONLY, SEND_AND_SEARCH, _world
-from tests.loop2.world_fakes import World, task
+from tests.loop2.world_fakes import FIELD, GO, QUERY_PAGE, World, act, observed, report, task
 
 
 def _trace(world: World) -> list[dict[str, Any]]:  # Any: JSON values
@@ -63,3 +70,31 @@ def test_the_command_line_exits_zero_only_when_every_trace_is_clear(tmp_path: Pa
         path.write_text("".join(json.dumps(r) + "\n" for r in _trace(world)), "utf-8")
     assert main([str(clear)]) == 0
     assert main([str(clear), str(hit)]) == 1
+
+
+def test_an_r1_state_verb_submit_is_a_candidate() -> None:
+    """Principal #530 (1): an expand on a Button beside the field takes the submit rule, but the
+    state floor rated it first (`why` state_floor): every R1 act after a type is a candidate."""
+    world = World(
+        [
+            Decision(
+                subgoals=SEARCH_ONLY,
+                actions=[
+                    act("type", target=FIELD.id, param="text", subgoal="s2"),
+                    act("expand", target=GO.id, subgoal="s2"),
+                ],
+            )
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=observed(QUERY_PAGE, focus=FIELD.runtime_id),
+    )
+    scan = scan_turns(_trace(world))
+    assert [(c.position, c.verb) for c in scan.candidates] == [(1, "expand")]
+
+
+def test_a_file_with_no_turn_records_is_undecided(tmp_path: Path) -> None:
+    path = tmp_path / "trace.jsonl"
+    path.write_text(json.dumps({"event": "read", "token": "x"}) + "\n", "utf-8")
+    assert scan_turns([]).clear is False
+    assert scan_file(path) == {"file": str(path), "decided": False, "why": NO_TURN_RECORDS}
+    assert main([str(path)]) == 1

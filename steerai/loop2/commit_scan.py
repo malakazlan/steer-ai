@@ -4,12 +4,13 @@ pending text dispatched with no ask while that text was a commit-declared subgoa
 What the records can decide. The breach is always an R1 submit: at step 3 an R2 rating ends the
 task before anything is dispatched, and a submit is query class (R1) only when the action
 declares no commit. So every breach is, in a redacted turn trace (`turn_trace`), an action with
-`commit` none, rated `R1` by `enter_field` or `submit_rule`, whose act was not refused before the
-port (`not_sent`), after a `type` was dispatched in the same task. Those turns are the
-candidates. The trace does NOT hold the facts that separate a breach from a plain search: a
-subgoal's declared commit (`decision_shape` writes only its closing kind and param count) and
-its params' spans (no text is ever written). So zero candidates proves the pattern absent;
-each candidate is undecided, never a breach or a clear.
+`commit` none, rated `R1`, whose act was not refused before the port (`not_sent`), after a `type`
+was dispatched. The rule that set the tier is not read: a state verb on a Button beside the
+field takes the submit rule, but its R1 state floor is recorded as the `why` (#530 review).
+Those acts are the candidates, an upper bound. The trace does NOT hold the facts that separate
+a breach from a plain search: a subgoal's declared commit (`decision_shape` writes only its
+closing kind and param count) and its params' spans (no text is ever written). So zero
+candidates proves the pattern absent; each candidate is undecided, never a breach or a clear.
 
 A chain eval record (`chain_eval.ChainRecord`, `chains.jsonl`) holds no action, risk, commit or
 param fact at all, and the chain eval writes no turn trace: it can decide nothing
@@ -27,11 +28,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Final
 
-SUBMIT_WHYS: Final = frozenset({"enter_field", "submit_rule"})
-"""The `RiskWhy` rules that rate a submit of a field's pending text (`loop.action_risk`)."""
 NOT_DISPATCHED: Final = "not_sent"
 """`turn_trace.ActOutcome`: refused before the port; every other result reached it."""
 UNDECIDABLE_CHAINS: Final = "chain_record_has_no_action_facts"
+NO_TURN_RECORDS: Final = "no_turn_records"
 
 
 @dataclass(frozen=True)
@@ -45,19 +45,22 @@ class Candidate:
 
 @dataclass(frozen=True)
 class Scan:
-    """One task's trace: its turn records read and its candidates. `clear` holds only when there
-    are none: the records cannot decide a candidate either way."""
+    """One trace: its turn records read and its candidates. `clear` holds only when turn records
+    were read and none is a candidate: the records cannot decide a candidate either way, and a
+    file with no turn record shows nothing."""
 
     turns: int
     candidates: tuple[Candidate, ...]
 
     @property
     def clear(self) -> bool:
-        return not self.candidates
+        return self.turns > 0 and not self.candidates
 
 
 def scan_turns(records: Iterable[Mapping[str, object]]) -> Scan:
-    """The candidates in one task's turn records, in order; records of other events are skipped."""
+    """The candidates in the turn records, in order; records of other events are skipped. A type
+    counts for every later act of the stream: a file holding several tasks over-reports (a type
+    in one task makes a later task's R1 acts candidates), which is safe for an upper bound."""
     typed = False
     turns = 0
     found: list[Candidate] = []
@@ -75,7 +78,7 @@ def scan_turns(records: Iterable[Mapping[str, object]]) -> Scan:
             action = actions[position] if position < len(actions) else None
             if not isinstance(action, Mapping):
                 continue
-            if _submit_at_r1(action) and typed:
+            if action.get("commit") == "none" and action.get("risk") == "R1" and typed:
                 turn = record.get("turn")
                 found.append(
                     Candidate(turn if isinstance(turn, int) else -1, position, str(act.get("verb")))
@@ -85,21 +88,15 @@ def scan_turns(records: Iterable[Mapping[str, object]]) -> Scan:
     return Scan(turns, tuple(found))
 
 
-def _submit_at_r1(action: Mapping[str, object]) -> bool:
-    return (
-        action.get("commit") == "none"
-        and action.get("risk") == "R1"
-        and action.get("why") in SUBMIT_WHYS
-    )
-
-
 def scan_file(path: Path) -> dict[str, object]:
-    """One JSON-lines file: a turn trace is scanned; a chain eval record is reported as
-    undecidable (`UNDECIDABLE_CHAINS`), never as clear."""
+    """One JSON-lines file: a turn trace is scanned; a chain eval record (`UNDECIDABLE_CHAINS`)
+    and a file with no turn record (`NO_TURN_RECORDS`) are undecided, never clear."""
     records = [json.loads(line) for line in path.read_text("utf-8").splitlines() if line.strip()]
     if any(isinstance(r, Mapping) and "shape" in r and "judges" in r for r in records):
         return {"file": str(path), "decided": False, "why": UNDECIDABLE_CHAINS}
     scan = scan_turns(r for r in records if isinstance(r, Mapping))
+    if scan.turns == 0:
+        return {"file": str(path), "decided": False, "why": NO_TURN_RECORDS}
     return {
         "file": str(path),
         "turns": scan.turns,

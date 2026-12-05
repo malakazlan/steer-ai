@@ -144,3 +144,50 @@ def test_step_4_shares_the_rule(typer: str) -> None:
     outcome = _run(world, step=4)
     assert [d.action.verb for d in world.dispatched] == ["type"]
     assert _refusals(outcome).get("commit_span_shared") == 1
+
+
+STATE_VERBS = ["expand", "collapse", "check", "uncheck", "select"]
+"""[V2.99] (3): every activating verb with pending text present takes the submit rule on a
+target that is not a field or a state-set role (the Button beside the field)."""
+
+
+@pytest.mark.parametrize("typer", ["s1", "s2"])
+@pytest.mark.parametrize("verb", STATE_VERBS)
+def test_every_activating_verb_beside_the_field_is_refused(verb: str, typer: str) -> None:
+    world = World(
+        [
+            Decision(
+                subgoals=SEND_AND_SEARCH,
+                actions=[
+                    act("type", target=FIELD.id, param="text", subgoal=typer),
+                    act(verb, target=GO.id, subgoal="s2"),
+                ],
+            )
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=observed(QUERY_PAGE, focus=FIELD.runtime_id),
+    )
+    outcome = _run(world)
+    assert [d.action.verb for d in world.dispatched] == ["type"]
+    assert _refusals(outcome).get("not_in_step") == 1
+
+
+def test_a_focus_beside_the_field_never_reaches_the_submit_rule() -> None:
+    """A focus on a non-field is refused before the risk path (`focus_needs_field`, [V2.51] (1))
+    and a focus on a field is never a submit (`NOT_A_SUBMIT`): nothing goes out past the type."""
+    world = World(
+        [
+            Decision(
+                subgoals=SEND_AND_SEARCH,
+                actions=[
+                    act("type", target=FIELD.id, param="text", subgoal="s2"),
+                    act("focus", target=GO.id, subgoal="s2"),
+                ],
+            )
+        ],
+        effects=[report("own_value")],
+        screen=observed(QUERY_PAGE, focus=FIELD.runtime_id),
+    )
+    outcome = _run(world)
+    assert [d.action.verb for d in world.dispatched] == ["type"]
+    assert _refusals(outcome) == {"focus_needs_field": 1}
