@@ -189,9 +189,13 @@ REPEATED: Final = 2
 """[V2.85] (iii): the refusal on which a subgoal's `words_missing` counts as repeated."""
 STRIKE_LIMIT: Final = 3
 """[V2.4]: the pooled set runs with a limit of 3, frozen before H7."""
-HIGHLIGHT_KEYS: Final = frozenset({"Up", "Down", "PageUp", "PageDown"})
-"""#525 CR-02: keys that move a list's highlight from a text field; an Enter or Tab after one may
-accept an option whose name Steer never read."""
+HIGHLIGHT_KEYS: Final = frozenset(
+    {"Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End"}
+)
+"""#525 CR-02 and its re-review: keys that may move a selection or highlight on any target (the
+next list row, another tab, the first or last option, a completion an Enter then accepts), so
+the newly chosen item's name was never read. Tab stays out (a live-filter value change is filed
+as its own issue)."""
 SAME_RESULT_LIMIT: Final = 3
 """[V2.103] Q14: the same claim result this many times on one subgoal, with nothing changed,
 ends that subgoal's claims (step 4)."""
@@ -277,9 +281,9 @@ Document is this old, or when the wall budget is spent. The flags are still repo
 The same number as a young page ([V2.35] (2)), so the two cannot drift; provisional."""
 _R2: Final = RISKS.index("R2")
 Identity = tuple[str, str, str]
+"""[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
 _ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
 """[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
-"""[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
 
 
 @dataclass(frozen=True)
@@ -1229,11 +1233,10 @@ class _Run:
     def _acted_words(self) -> frozenset[str] | None:
         """[V2.100] (1): the words of every dispatched element's name and of every option a
         `choose` wrote into its control (#525 CR-01), whatever the label; None (unknown, #525
-        CR-02) once a highlight key went to a text field: an option it highlighted may have been
-        accepted without its name ever being read."""
+        CR-02) once any `HIGHLIGHT_KEYS` press was dispatched, whatever its target: it may have
+        chosen an item whose name was never read. `acted_words_unread` counts the cost."""
         if any(
-            d.action.verb == "press" and d.action.key in HIGHLIGHT_KEYS and d.role in ENTER_FIELDS
-            for d in self.dispatched
+            d.action.verb == "press" and d.action.key in HIGHLIGHT_KEYS for d in self.dispatched
         ):
             return None
         words = {w for d in self.dispatched for w in _tokens(d.name)}

@@ -680,3 +680,33 @@ def test_a_claim_before_any_full_read_ends_with_a_token(spy: Spy) -> None:
     run4(world)
     assert ClaimResult("s1", "tier_mismatch") in logged(world)
     assert spy.calls == []
+
+
+SHOES = element(31, "ListItem", "Shoes", (9, 31), 1)
+TAB_A = element(32, "TabItem", "Overview", (9, 32), 1)
+RED_TEXT = element(33, "Text", "Red shoes in stock", (9, 33), 1)
+
+
+@pytest.mark.parametrize(("target", "key"), [(SHOES, "Down"), (TAB_A, "Right")])
+def test_a_navigation_key_after_a_click_on_any_element_makes_the_acted_words_unread(
+    target: Any, key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#525 re-review: Down after clicking a list row selects the next row; Right on a tab shows
+    another panel. The newly chosen item's name was never read ([V2.100] (1)): fail closed."""
+    monkeypatch.setattr(runner, "STRIKE_LIMIT", 10)  # the effectless presses are strikes
+    world = World(
+        [
+            Decision(subgoals=PAGE_SUB, actions=[act("click", target=target.id)]),
+            Decision(actions=[act("press", key=key)]),
+            Decision(claims=[content("s1", RED_TEXT.id)]),
+        ],
+        screen=shown([target]),
+        later=shown([target, RED_TEXT]),
+        later_after_acts=2,
+    )
+    world.screen = dataclasses.replace(world.screen, focus=target.runtime_id)
+    outcome = run4(world)
+    assert [d.action.key for d in world.dispatched] == [None, key]
+    assert ClaimResult("s1", "input_echo") in logged(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.withheld == (("acted_words_unread", 1),)
