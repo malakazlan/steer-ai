@@ -8,8 +8,13 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from steerai.loop2.commit_scan import (
+    NO_RISK_FACTS,
     NO_TURN_RECORDS,
+    TRACE_DROPPED,
+    TURN_GAP,
     UNDECIDABLE_CHAINS,
     main,
     scan_file,
@@ -98,3 +103,35 @@ def test_a_file_with_no_turn_records_is_undecided(tmp_path: Path) -> None:
     assert scan_turns([]).clear is False
     assert scan_file(path) == {"file": str(path), "decided": False, "why": NO_TURN_RECORDS}
     assert main([str(path)]) == 1
+
+
+def _turn(number: int, *, risk: bool = True) -> dict[str, object]:
+    action: dict[str, object] = {"verb": "wait", "commit": "none"}
+    if risk:
+        action |= {"risk": "R0", "why": None}
+    return {"event": "turn", "turn": number, "decision": {"actions": [action]},
+            "acts": [{"verb": "wait", "result": "delivered"}]}  # fmt: skip
+
+
+def test_a_trace_without_risk_facts_is_undecided() -> None:
+    """#530 CS-06: a trace older than [V2.67] D has no rated tier: never clear."""
+    scan = scan_turns([_turn(1, risk=False)])
+    assert not scan.clear
+    assert scan.undecided == NO_RISK_FACTS
+
+
+def test_a_gap_in_the_turn_numbers_is_undecided() -> None:
+    """#530 CS-07: a missing turn may have held the dispatch; a new task restarts at 1."""
+    assert scan_turns([_turn(1), _turn(2), _turn(1)]).clear
+    scan = scan_turns([_turn(1), _turn(3)])
+    assert not scan.clear
+    assert scan.undecided == TURN_GAP
+
+
+@pytest.mark.parametrize("key", ["turn_trace_dropped", "turn_trace_errors"])
+def test_a_dropped_turn_record_is_undecided(key: str) -> None:
+    """#530 CS-07: a final line saying a turn record was dropped or failed."""
+    scan = scan_turns([_turn(1), {key: 1}])
+    assert not scan.clear
+    assert scan.undecided == TRACE_DROPPED
+    assert scan_turns([_turn(1), {key: 0}]).clear
