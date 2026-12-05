@@ -38,6 +38,7 @@ from steerai.loop2.claims import (
 )
 from steerai.loop2.consent import (
     CLICK_OR_PRESS,
+    CommitToken,
     commit_refusal,
     effective_commit,
     refusal_kind,
@@ -59,7 +60,7 @@ from steerai.loop2.decision import (
     SubgoalDoc,
     validate,
 )
-from steerai.loop2.form import ENTER_FIELDS, STATE_SET_VERB, scope_fields
+from steerai.loop2.form import ENTER_FIELDS, STATE_SET_VERB, beside, scope_fields
 from steerai.loop2.guards import (
     ActionKey,
     StrikeReason,
@@ -132,6 +133,7 @@ from steerai.loop2.loop import (
     WindowCovered,
     action_risk,
     calls_made,
+    deny_facts,
     type_refusal,
     url_read,
     watch_kind,
@@ -157,6 +159,7 @@ from steerai.loop2.query import (
     top_document_replaced,
 )
 from steerai.loop2.record import UNNAMED_TARGET
+from steerai.loop2.send_class import raised_outside_send
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
@@ -418,6 +421,7 @@ class _Step4Counts:
     not_settled: int = 0
     unnamed_targets: int = 0
     state_verb_deny: int = 0
+    unbound_sends: int = 0
 
 
 @dataclass(frozen=True)
@@ -839,6 +843,7 @@ class _Run:
             not_settled=self.step4.not_settled,
             unnamed_targets=self.step4.unnamed_targets,
             state_verb_deny=self.step4.state_verb_deny,
+            unbound_sends=self.step4.unbound_sends,
             commit_guards=tuple(self.commit_guards.items()),
         )
 
@@ -2068,6 +2073,13 @@ class _Run:
                 handle = self._handle_of(element)
                 self._refuse(token, subgoal=action.subgoal, handle=handle, kind=kind)
                 return None
+            if action.commit == "send":
+                bound = self._send_bound(action, element, observed, subgoal)
+                if bound is not None:
+                    kind = refusal_kind(bound, commit_on_row=False)
+                    handle = self._handle_of(element)
+                    self._refuse(bound, subgoal=action.subgoal, handle=handle, kind=kind)
+                    return None
             denied = RISKS.index(verdict.deny) >= _R2 and action.commit == "none"
             if denied and action.verb not in CLICK_OR_PRESS:
                 self.step4.state_verb_deny += 1  # [V2.116] GR-19: asked in 4c.4c2
@@ -2106,6 +2118,57 @@ class _Run:
         read = typed.typed
         same = None if read is None else read.digest == self.ports.fact_of(content.text).digest
         return Sent(field=typed.field, span=typed.span, read_back=same, landmark=typed.landmark)
+
+    def _send_bound(
+        self, action: ActionDoc, element: Element, observed: Observed, subgoal: Subgoal
+    ) -> CommitToken | None:
+        """Step 4, after the send checks: the declared send binds to its own text and target,
+        before any ask. GR-07: its target carries no deny, control, consent or billing raise
+        outside the send class (`commit_conflict`). [V2.115] (1): every pending text, free text
+        and unseen records included, is the subgoal's one content param. GR-04, [V2.118] (3):
+        an Enter-send goes to the live focused element, which is the record's own field; a
+        click-send has the record's field in its [V2.22] submit scope (an unread fact is not in
+        scope) and no other field there holding text or unread. Unbound: `commit_undeclared`,
+        counted. GR-06: the composer read again now: unread `composer_unreadable`, a digest
+        other than the typed text's `composer_differs` ([V2.90] (1))."""
+        if raised_outside_send(deny_facts(action, element, observed)):
+            return "commit_conflict"
+        (content,) = subgoal.params.values()  # `commit_refusal` passed: exactly one param
+        record = self.send_record(subgoal)
+        if record is None:  # `commit_refusal` refuses this first (`send_not_typed`)
+            raise AssertionError("send_record")
+        field = next((e for e in observed.snapshot.elements if e.runtime_id == record.field), None)
+        unbound = any(p.typed.span != content for p in self.pending)
+        if action.verb == "press":
+            unbound = unbound or observed.focus != record.field
+            unbound = unbound or element.runtime_id != record.field
+        else:
+            unbound = unbound or field is None
+            unbound = unbound or beside(observed, record.field, element) is not True
+            unbound = unbound or self._other_text_in_scope(element, record.field, observed)
+        if unbound:
+            self.step4.unbound_sends += 1
+            return "commit_undeclared"
+        now = None if field is None else self._read_value(field, observed)
+        if now is None:
+            return "composer_unreadable"
+        if now.digest != self.ports.fact_of(content.text).digest:
+            return "composer_differs"
+        return None
+
+    def _other_text_in_scope(self, target: Element, field: RuntimeId, observed: Observed) -> bool:
+        """GR-04: a field other than the send's own in the click's submit scope that holds text,
+        or whose value or secure flag was not read (a hidden mirror holding the same text
+        included): it would go out with the send."""
+        for held in scope_fields(observed, target):
+            if held.runtime_id == field:
+                continue
+            if held.secure or held.id in observed.snapshot.unread_secure:
+                return True
+            value = self._read_value(held, observed)
+            if value is None or value.filled:
+                return True
+        return False
 
     def _before_ask(self, action: ActionDoc, element: Element | None, observed: Observed) -> bool:
         """Packet 4c.4 D8, D5, step 4: the refusals between the commit refusal and the ask. A

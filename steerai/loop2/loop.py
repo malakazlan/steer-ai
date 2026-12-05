@@ -779,6 +779,10 @@ class Step4Outcome(TaskOutcome):
     state_verb_deny: int = 0
     """[V2.113] (e), [V2.116] GR-19: state-verb actions with a deny-word raise and no commit
     declared that passed every refusal toward the ask (asked in 4c.4c2, counted now)."""
+    unbound_sends: int = 0
+    """[V2.115] (1), [V2.116] GR-04: declared sends refused because the send would not carry
+    only its own text from its own field (other pending text, the focus or the click target off
+    the record's field, another filled field in the click's submit scope)."""
     unnamed_targets: int = 0
     """[V2.93] Q2, packet 4c.4 D8: R2 or R3 actions refused because their target has no name (no
     action key): decides later whether an automation id can serve as identity."""
@@ -1143,6 +1147,12 @@ def _deny(action: ActionDoc, element: Element, observed: Observed, scoping: str)
     ] or [element]
     tiers = [deny_tier_of(_deny_facts(action, m, observed, verb=verb)) for m in members]
     return _highest(*tiers)
+
+
+def deny_facts(action: ActionDoc, element: Element, observed: Observed) -> DenyFacts:
+    """The facts v1's deny patterns read for this action on `element`, with the verb whose deny
+    scoping it takes (`_scoping_verb`); read-only ([V2.116] GR-07 reads them again)."""
+    return _deny_facts(action, element, observed, verb=_scoping_verb(action, element))
 
 
 def _deny_facts(action: ActionDoc, element: Element, observed: Observed, *, verb: str) -> DenyFacts:

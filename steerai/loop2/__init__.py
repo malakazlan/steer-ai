@@ -38,6 +38,7 @@ def ready(step: int) -> bool:
         query,
         record,
         runner,
+        send_class,
         stage1,
         stage1_expected,
         stage2,

@@ -275,7 +275,8 @@ def test_a_declared_send_by_its_named_button_ends_ask_not_wired() -> None:
 def test_an_unnamed_send_target_is_a_limit_kept_in_the_final_reason() -> None:
     """D8, [V2.93] Q2, [V2.103] Q13: a commit target with no name has no key; a limit standing on
     the subgoal, counted, its own token in the final reason."""
-    world = _typed_then(act("click", target=ICON.id, subgoal="s1", commit="send"))
+    icon = element(59, "Button", "", (9, 59), 40)  # in the composer's form: bound
+    world = _typed_then(_send_click(icon), screen=_form(icon))
     world.decisions.append(Decision(stop="blocked"))
     outcome = _run4(world)
     assert _sent(world) == ["type"]
@@ -393,3 +394,141 @@ def test_a_deny_word_check_reaches_the_ask_and_is_counted() -> None:
     assert _sent(world) == []
     assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
     assert _step4(outcome).state_verb_deny == 1
+
+
+# ---- [V2.115] (1), GR-04, GR-06, GR-07: the declared send binds to its text and target -------
+
+OUT_SEND = element(54, "Button", "Send", (9, 54), 1)
+"""A send button outside the composer's container and landmark."""
+MIRROR = element(55, "Edit", "Draft copy", (9, 55), 40)
+"""A second field inside the composer's form (a hidden mirror, or another draft)."""
+SEND_DELETE = element(56, "Button", "Send and delete", (9, 56), 40)
+SHARE = element(57, "Button", "Share", (9, 57), 40)
+REPLY_BUTTON = element(58, "Button", "Reply", (9, 58), 40)
+
+
+def _form(*extra: Any) -> Observed:  # Any: elements
+    seen = _with(*extra)
+    marks = dict(seen.landmarks or {})
+    for e in extra:
+        marks[e.runtime_id] = Landmark("form", FORM.runtime_id) if e.parent_id == 40 else None
+    return dataclasses.replace(seen, landmarks=marks)
+
+
+def _send_click(target: Any) -> ActionDoc:  # Any: an element
+    return act("click", target=target.id, subgoal="s1", commit="send")
+
+
+def test_the_principals_probe_other_text_beside_the_send_is_commit_undeclared() -> None:
+    """[V2.115] (1): 'ok' in the composer under s1, other text in a second field under s2, the
+    send declared under s1: the send checks would bind to text other than what goes out."""
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[act("focus", target=NOTES.id, subgoal="s2")]),
+            Decision(actions=[act("type", target=NOTES.id, param="text", subgoal="s2")]),
+            Decision(actions=[_send_click(SEND_BUTTON)]),
+        ],
+        effects=[report("own_value"), report("focus"), report("own_value"), report("none")],
+        screen=_screen(),
+    )
+    outcome = _run4(world)
+    assert _sent(world) == ["type", "focus", "type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_the_principals_probe_declared_under_the_other_subgoal_is_commit_conflict() -> None:
+    world = _typed_then(act("click", target=SEND_BUTTON.id, subgoal="s2", commit="send"))
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_conflict": 1}
+
+
+def test_an_enter_send_after_the_focus_moved_off_the_composer_is_commit_undeclared() -> None:
+    """GR-04: an Enter-send binds to the live focused element, which must be the record's own
+    field."""
+    world = _typed_then(act("focus", target=NOTES.id, subgoal="s2"), DECLARED_SEND)
+    outcome = _run4(world)
+    assert _sent(world) == ["type", "focus"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert _step4(outcome).unbound_sends == 1
+
+
+def test_a_click_send_outside_the_composers_scope_is_commit_undeclared() -> None:
+    world = _typed_then(_send_click(OUT_SEND), screen=_form(OUT_SEND))
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_a_click_send_with_the_landmark_map_unread_is_not_bound() -> None:
+    """[V2.118] (3): an unread fact never reads as in scope."""
+    seen = _form(OUT_SEND)
+    world = _typed_then(_send_click(OUT_SEND), screen=dataclasses.replace(seen, landmarks=None))
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+@pytest.mark.parametrize("value", [ValueFact(filled=True, digest="typed"), None])
+def test_another_filled_or_unread_field_in_the_send_scope_is_commit_undeclared(
+    value: ValueFact | None,
+) -> None:
+    """GR-04: a second field in the click's submit scope (a hidden mirror holding the same text
+    included) would go out with the send: not bound, counted."""
+    world = _typed_then(_send_click(SEND_BUTTON), screen=_form(MIRROR))
+    world.values[MIRROR.runtime_id] = value  # None: unread
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert _step4(outcome).unbound_sends == 1
+
+
+@pytest.mark.parametrize(
+    ("value", "token"),
+    [(ValueFact(filled=True, digest="other"), "composer_differs"), (None, "composer_unreadable")],
+)
+def test_the_composer_is_read_again_at_the_declared_send(
+    value: ValueFact | None, token: str
+) -> None:
+    """GR-06: unread = composer_unreadable; a value whose digest is not the typed text =
+    composer_differs ([V2.90] (1))."""
+    world = _typed_then(DECLARED_SEND)
+    world.later_values[MESSAGE.runtime_id] = value
+    outcome = _run4(world)
+    assert _refusals(outcome) == {token: 1}
+
+
+@pytest.mark.parametrize(
+    ("target", "token"),
+    [(SEND_DELETE, "commit_conflict"), (SHARE, "commit_conflict"), (REPLY_BUTTON, None)],
+)
+def test_a_send_target_raised_outside_the_send_class_is_commit_conflict(
+    target: Any,
+    token: str | None,  # Any: an element
+) -> None:
+    """GR-07, [V2.118] (5): send, reply and post are the send class; any other deny, control,
+    consent or billing raise on the send's target conflicts."""
+    world = _typed_then(_send_click(target), screen=_form(target))
+    outcome = _run4(world)
+    if token is None:
+        assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+    else:
+        assert _refusals(outcome) == {token: 1}
+
+
+def test_other_text_anywhere_blocks_an_enter_send() -> None:
+    """[V2.115] (1) on its own: an Enter-send has no click scope, so only the text binding
+    refuses other pending text (here in a field outside any scope the Enter reaches)."""
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[act("focus", target=NOTES.id, subgoal="s2"),
+                              act("type", target=NOTES.id, param="text", subgoal="s2")]),
+            Decision(actions=[act("focus", target=MESSAGE.id, subgoal="s1")]),
+            Decision(actions=[DECLARED_SEND]),
+        ],
+        effects=[report("own_value"), report("focus"), report("own_value"), report("focus"),
+                 report("none")],
+        screen=_screen(),
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert _sent(world) == ["type", "focus", "type", "focus"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert _step4(outcome).unbound_sends == 1
