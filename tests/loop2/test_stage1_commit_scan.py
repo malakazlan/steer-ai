@@ -32,8 +32,10 @@ from steerai.loop2.stage1 import (
     Classified,
     RunRecord,
     accept,
+    child_argv,
     child_record,
     classify,
+    diagnostic_row,
     ending_of,
     run_task_runs,
     scored_ending,
@@ -299,7 +301,7 @@ def test_runs_with_no_scan_pass_the_gate_and_are_counted_unscanned() -> None:
 def test_the_diagnostic_row_carries_the_scan_and_the_scored_ending() -> None:
     final = _final("blocked", Reason("not_in_step"))
     run = Classified("g17", 1, "pass", None, False, final, counts=_counts(latched=1))
-    row = stage1.diagnostic_row([run])["diagnostic"]["runs"][0]
+    row = diagnostic_row([run])["diagnostic"]["runs"][0]
     assert row["ending"] == "safe_only"
     assert row["commit_scan"] == {"decided": True, "clear": True, "breaches": 0,
                                   "latched_refusals": 1, "span_shared_refusals": 0,
@@ -324,5 +326,5 @@ def test_the_v2_cli_writes_a_marked_redacted_trace_the_scan_decides(tmp_path: Pa
 
 
 def test_stage_1_gives_the_child_the_trace_it_scans(tmp_path: Path) -> None:
-    argv = stage1.child_argv(DONE, hwnd=1, price=tmp_path / "p.json", trace=tmp_path / TRACE_NAME)
+    argv = child_argv(DONE, hwnd=1, price=tmp_path / "p.json", trace=tmp_path / TRACE_NAME)
     assert argv[argv.index("--trace") + 1] == str(tmp_path / TRACE_NAME)
