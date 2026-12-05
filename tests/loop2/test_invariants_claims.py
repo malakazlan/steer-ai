@@ -27,7 +27,8 @@ TEXT = GoalSpan.of(GOAL, 20, 29)
 SHORT = GoalSpan.of("go ox", 3, 5)
 BASELINE = snapshot(PAGE)
 """The task's first full observation ([V2.72] One)."""
-RESULT = element(10, "Text", "Red shoes in stock", (9, 10), 1)
+RESULT = element(10, "Text", "Red Shoes", (9, 10), 1)
+"""[V2.105] CR-06: named exactly as the param, after folding."""
 
 
 UNRELATED_TYPING = frozenset({"kettle"})
@@ -100,9 +101,13 @@ def test_a_new_element_in_the_scope_holding_the_words_is_a_standard_proof() -> N
     assert "in_delta" in result.proof.signals
 
 
-def test_the_words_in_any_order_pass() -> None:
+def test_the_words_in_another_order_are_words_missing() -> None:
+    """[V2.105] CR-06 changed this from a proof: the name must equal the param, folded."""
     reordered = element(11, "Text", "Shoes, red", (9, 11), 1)
-    assert check(claim(reordered.id), [reordered]).proof is not None
+    result = check(claim(reordered.id), [reordered])
+    assert result.proof is None
+    assert "words_missing" in result.tokens
+    assert result.partial_match
 
 
 def test_a_missing_word_is_words_missing() -> None:
@@ -246,8 +251,8 @@ def test_an_unnamed_element_in_a_named_group_is_words_missing() -> None:
 
 PAIR_GOAL = "find red shoes and blue hats"
 PAIR = facts(params={"text": GoalSpan.of(PAIR_GOAL, 5, 14), "hats": GoalSpan.of(PAIR_GOAL, 19, 28)})
-SHOES = element(90, "Text", "Red shoes in stock", (9, 90), 1)
-HATS = element(91, "Text", "Blue hats on sale", (9, 91), 1)
+SHOES = element(90, "Text", "Red shoes", (9, 90), 1)
+HATS = element(91, "Text", "Blue hats", (9, 91), 1)
 BOTH = element(92, "Text", "Red shoes and blue hats", (9, 92), 1)
 
 
@@ -267,14 +272,19 @@ def test_a_param_whose_element_is_gone_from_this_observation_is_unproven() -> No
     assert "id_not_listed" in result.tokens
 
 
-def test_one_element_holding_two_params_is_evidence_reused() -> None:
+def test_one_element_holding_two_params_equals_neither() -> None:
+    """[V2.105] CR-06 changed this from `evidence_reused`: a name holding both params' words
+    equals neither param."""
     result = check(claim(BOTH.id), [BOTH], PAIR)
     assert result.proof is None
-    assert "evidence_reused" in result.tokens
+    assert {"words_missing", "param_unproven"} <= set(result.tokens)
 
 
-def test_an_element_holding_both_params_and_one_holding_one_is_a_proof() -> None:
-    assert check(claim(BOTH.id, HATS.id), [BOTH, HATS], PAIR).proof is not None
+def test_an_element_holding_both_params_and_one_equal_to_one_is_no_proof() -> None:
+    """[V2.105] CR-06 changed this from a proof: `BOTH` equals no param."""
+    result = check(claim(BOTH.id, HATS.id), [BOTH, HATS], PAIR)
+    assert result.proof is None
+    assert result.partial_match
 
 
 # ---- the scope ([V2.73] (1)) -----------------------------------------------------------------
@@ -308,7 +318,7 @@ def test_with_nothing_acted_and_two_top_documents_there_is_no_scope() -> None:
 
 
 def test_an_element_in_a_document_nested_in_the_scope_is_in_scope() -> None:
-    review = element(97, "Text", "Red shoes fit well", (9, 97), 95)
+    review = element(97, "Text", "Red shoes", (9, 97), 95)
     assert check(claim(review.id), [FRAME, review]).proof is not None
 
 
@@ -431,7 +441,7 @@ def test_a_result_under_the_scope_document_beside_the_field_is_not_field_owned()
 def test_a_result_under_the_main_landmark_beside_the_field_is_not_field_owned() -> None:
     main = element(130, "Group", "", (9, 130), 1)
     typed = element(131, "Edit", "Search", (9, 131), 130)
-    found = element(132, "Text", "Red shoes in stock", (9, 132), 130)
+    found = element(132, "Text", "Red shoes", (9, 132), 130)
     in_main = Landmark(kind="main", runtime_id=main.runtime_id)
     marks = {typed.runtime_id: in_main, found.runtime_id: in_main}
     subgoal = facts(typed_fields=(typed.runtime_id,))
@@ -460,7 +470,7 @@ def test_the_results_under_the_document_sample_hits_no_rule() -> None:
     form = element(150, "Group", "Search", (9, 150), 1)
     typed = element(151, "Edit", "Search", (9, 151), 150)
     listing = element(152, "List", "Results", (9, 152), 1)
-    found = element(153, "Text", "Red shoes in stock", (9, 153), 152)
+    found = element(153, "Text", "Red shoes", (9, 153), 152)
     in_search = Landmark(kind="search", runtime_id=form.runtime_id)
     marks: dict[RuntimeId, Landmark | None] = {
         typed.runtime_id: in_search,
@@ -916,9 +926,9 @@ def test_exactly_four_ids_are_accepted() -> None:
 def test_an_id_cited_twice_counts_once() -> None:
     """CP-33: a repeated id is one element, so it never proves two params."""
     assert check(claim(RESULT.id, RESULT.id), [RESULT]).proof is not None
-    result = check(claim(BOTH.id, BOTH.id), [BOTH], PAIR)
+    result = check(claim(SHOES.id, SHOES.id), [SHOES], PAIR)
     assert result.proof is None
-    assert "evidence_reused" in result.tokens
+    assert "param_unproven" in result.tokens
 
 
 def test_a_live_preview_of_the_typed_words_never_proves_at_the_standard_tier() -> None:
@@ -935,7 +945,7 @@ def test_a_live_preview_of_the_typed_words_never_proves_at_the_standard_tier() -
 
 def test_a_related_search_link_holding_the_typed_words_never_proves() -> None:
     """CP-03: typed 'running shoes'; the page links a related search holding them and 'red'."""
-    link = element(210, "Hyperlink", "Related searches: red running shoes", (9, 210), 1)
+    link = element(210, "Hyperlink", "Red running shoes", (9, 210), 1)
     span = GoalSpan.of("find red running shoes", 5, 22)
     subgoal = facts(
         params={"text": span},
@@ -959,7 +969,7 @@ def test_a_portalled_suggestion_list_with_no_owner_never_proves() -> None:
 def test_a_typed_prefix_blocks_the_word_it_begins() -> None:
     """[V2.100] (2): Steer types 'run', a suggestion shows 'running shoes'."""
     span = GoalSpan.of("find running shoes", 5, 18)
-    shown = element(213, "Text", "Running shoes in stock", (9, 213), 1)
+    shown = element(213, "Text", "Running shoes", (9, 213), 1)
     subgoal = facts(
         params={"text": span}, typed_fields=(FIELD.runtime_id,), typed_words=frozenset({"run"})
     )
@@ -987,9 +997,40 @@ def test_a_selectable_option_completing_the_typed_query_never_proves() -> None:
 def test_a_facet_echo_set_by_a_click_never_proves() -> None:
     """CP-06: nothing typed; a click on the 'Red' facet makes the page echo it beside the
     category. The acted element's name is an input word ([V2.100] (1))."""
-    facet = element(215, "Text", "0 results for red in Shoes", (9, 215), 1)
+    facet = element(215, "Text", "Red shoes", (9, 215), 1)
     result = check(claim(facet.id), [facet], facts(acted_words=frozenset({"red"})))
     assert (result.proof, result.withheld) == (None, "acted_words")
+
+
+def test_an_echo_that_elaborates_the_param_is_never_proven() -> None:
+    """[V2.105] CR-06: 'No X', 'Results for X' and every elaboration fail the equality, with
+    no word list; the claim is counted as a partial match."""
+    for name, words in (("No deals", "deals"), ("Results for red shoes", "red shoes")):
+        goal = f"find {words}"
+        span = GoalSpan.of(goal, 5, len(goal))
+        shown = element(216, "Text", name, (9, 216), 1)
+        result = check(claim(shown.id), [shown], facts(params={"text": span}))
+        assert (result.proof, result.partial_match) == (None, True), name
+        assert "words_missing" in result.tokens
+
+
+# ---- [V2.105] CR-07: newness by role and folded name, as a multiset --------------------------
+
+
+def test_a_re_rendered_element_named_as_on_the_baseline_is_not_new() -> None:
+    """Same role and folded name as a baseline element, a new RuntimeId: not new."""
+    was = element(217, "Text", "Red shoes", (9, 217), 1)
+    again = element(218, "Text", "red  SHOES", (9, 218), 1)
+    result = check(claim(again.id), [again], facts(baseline=snapshot([*PAGE, was])))
+    assert result.proof is None
+    assert "not_in_delta" in result.tokens
+
+
+def test_a_second_copy_of_a_name_that_was_there_once_is_new() -> None:
+    was = element(217, "Text", "Red shoes", (9, 217), 1)
+    copy = element(219, "Text", "Red shoes", (9, 219), 1)
+    result = check(claim(copy.id), [was, copy], facts(baseline=snapshot([*PAGE, was])))
+    assert result.proof is not None
 
 
 def test_a_prefilled_query_submitted_by_steer_never_proves() -> None:

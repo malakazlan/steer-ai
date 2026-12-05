@@ -157,6 +157,7 @@ from steerai.loop2.verify import (
     CheckToken,
     Judged,
     Readers,
+    _inside,  # the verifier's own ancestor walk, one definition
     check_claim,
     field_held,
     holds_words,
@@ -189,6 +190,11 @@ REPEATED: Final = 2
 """[V2.85] (iii): the refusal on which a subgoal's `words_missing` counts as repeated."""
 STRIKE_LIMIT: Final = 3
 """[V2.4]: the pooled set runs with a limit of 3, frozen before H7."""
+CONTENT_CHANGES: Final = frozenset(
+    {"revealed", "content_changed", "navigated", "url_changed_in_place", "dialog_opened", "unknown"}
+)
+"""[V2.105] CR-04: effect classes in which the scope's content may have changed (unknown
+included: fails closed)."""
 HIGHLIGHT_KEYS: Final = frozenset(
     {"Up", "Down", "Left", "Right", "PageUp", "PageDown", "Home", "End"}
 )
@@ -375,6 +381,8 @@ class _Step4Counts:
     selectable_cited: dict[str, int] = field(default_factory=dict)
     submitted_unread: int = 0
     claims_ended: int = 0
+    partial_matches: int = 0
+    not_settled: int = 0
 
 
 class _End(Exception):  # noqa: N818 - a control-flow signal, not an error
@@ -767,6 +775,8 @@ class _Run:
             selectable_cited=tuple(self.step4.selectable_cited.items()),
             submitted_unread=self.step4.submitted_unread,
             claims_ended=self.step4.claims_ended,
+            partial_matches=self.step4.partial_matches,
+            not_settled=self.step4.not_settled,
         )
 
     def _cost(self) -> float | None:
@@ -1198,6 +1208,10 @@ class _Run:
             self._reject(subgoal, ("tier_mismatch",))
             self._same_result(claim, subgoal, ("tier_mismatch",), observed)
             return
+        if not _complete(observed):  # [V2.105] CR-06: a stable, settled full listing only
+            self.step4.not_settled += 1
+            self._note(ClaimResult(subgoal.id, "not_settled"))  # no strike: claim again
+            return
         checked = check_content(
             self._cited(claim, observed),
             observed.snapshot,
@@ -1264,6 +1278,7 @@ class _Run:
             counts.withheld[checked.withheld] = counts.withheld.get(checked.withheld, 0) + 1
         for role in sorted(checked.selectable_cited):
             counts.selectable_cited[role] = counts.selectable_cited.get(role, 0) + 1
+        counts.partial_matches += checked.partial_match
 
     def _same_result(
         self, claim: Claim, subgoal: Subgoal, result: Sequence[ClaimWord], observed: Observed
@@ -1442,7 +1457,8 @@ class _Run:
         for other in self.subgoals:
             if other.id in self.proven or other.closes != closed.closes:
                 continue
-            if _shares_span(closed, other):
+            word = self.task.step == 4 and closed.closes == "page" and _shares_word(closed, other)
+            if _shares_span(closed, other) or word:  # [V2.105] CR-13: any shared word, step 4
                 self.baselines[other.id] = at
                 if by_claim:
                     (self.rebased if other.commit == "none" else self.rebased_commit).add(other.id)
@@ -1986,6 +2002,38 @@ class _Run:
                 self._submitted_unknown()
                 return
 
+    def _values_beside(
+        self, element: Element | None, report: EffectReport, after: Observed
+    ) -> None:
+        """[V2.105] CR-04, step 4: the scope's content changed after an action while a filled
+        field in the scope Document (the acted element's outermost Document, else the top one)
+        holds a value that is not Steer's typed text by digest: an instant-update page may have
+        read it with no submit, so the submitted words are unknown for the rest of the task
+        (counted once per action). An unread value fails closed; secure fields are never read.
+        It widens `_foreign_values` (kept: it reads the scope before a click or submit, so a
+        field a navigation then removes is still seen)."""
+        if self.task.step != 4 or not report.classes & CONTENT_CHANGES:
+            return
+        snapshot = after.snapshot
+        scope = None if element is None else _scope_document(snapshot, element.runtime_id)
+        scope = scope or top_document(snapshot)
+        if scope is None:
+            return
+        by_id = {e.id: e for e in snapshot.elements}
+        typed = {t.field: t.typed for t in self.typed}
+        for held in snapshot.elements:
+            if held.role not in ENTER_FIELDS or not _inside(held, by_id, scope.runtime_id):
+                continue
+            if held.secure or held.id in snapshot.unread_secure:
+                continue
+            value = self._read_value(held, after)
+            if value is not None and not value.filled:
+                continue
+            if value is not None and typed.get(held.runtime_id) == value:
+                continue
+            self._submitted_unknown()
+            return
+
     def _pre_task_draft(self, target: Element, observed: Observed) -> None:
         """[V2.64] Two, [V2.37]'s recorded limit: count the click once when a field in its scope
         holds text and has no pending-text record. A count only, never a refusal; secure fields
@@ -2111,6 +2159,7 @@ class _Run:
             self._judge_submit(element, before=observed, watched=watched, pending=pending_before)
         if element is not None and sent.action.verb == "type":
             self._remember_type(sent, element, observed, verified=act.read_back is True)
+        self._values_beside(element, report, watched.after)
         return self._after(watched.after), (act, report)
 
     def _count_toggles(self, act: ActResult) -> None:
@@ -2617,6 +2666,12 @@ def spans_shared(a: GoalSpan, b: GoalSpan) -> bool:
 
 def _shares_span(one: Subgoal, other: Subgoal) -> bool:
     return any(spans_shared(a, b) for a in one.params.values() for b in other.params.values())
+
+
+def _shares_word(one: Subgoal, other: Subgoal) -> bool:
+    """[V2.105] CR-13: the two subgoals' params share any word (the observer's tokens)."""
+    words = {w for span in one.params.values() for w in _tokens(span.text)}
+    return any(w in words for span in other.params.values() for w in _tokens(span.text))
 
 
 def _proved_param(claim: Claim, subgoal: Subgoal) -> str | None:

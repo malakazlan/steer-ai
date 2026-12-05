@@ -726,6 +726,12 @@ class Step4Outcome(TaskOutcome):
     claims_ended: int = 0
     """[V2.103] Q14: subgoals whose claims ended after three identical results on an unchanged
     page."""
+    partial_matches: int = 0
+    """[V2.105] CR-06: content_present claims that failed only because a cited name held a
+    param's words without equalling it (the equality rule's cost on honest claims)."""
+    not_settled: int = 0
+    """[V2.105] CR-06: content_present claims not judged because the listing was not a stable,
+    settled full read (`not_settled`, no strike)."""
 
 
 def type_refusal(

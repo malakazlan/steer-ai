@@ -70,8 +70,9 @@ RunnerClaim = Literal[
     "evidence_taken", "accepted",
 ]  # fmt: skip
 """The runner's own claim results: `_refused`'s refusals, and a param proof held (`accepted`)."""
-Step4Claim = Literal["claims_ended"]
-"""The runner's step 4 claim results ([V2.103] Q14): a subgoal's claims ended by the loop guard.
+Step4Claim = Literal["claims_ended", "not_settled"]
+"""The runner's step 4 claim results: a subgoal's claims ended by the loop guard ([V2.103] Q14);
+a content_present claim not judged on an unsettled listing ([V2.105] CR-06).
 Apart from `RunnerClaim`, so step 3's legend and vocabulary pins stay as they are."""
 PortDetail = Literal[
     # the act port's own refusals and results

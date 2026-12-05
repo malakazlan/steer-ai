@@ -38,14 +38,15 @@ from tests.loop2.world_fakes import (
 )
 
 QUERY_URL = URL + "?q=red%20shoes"
-NEWS = element(20, "Text", "Red shoes on sale", (9, 20), 1)
-"""Content holding the param's words, new since the task's first observation."""
-NEWER = element(21, "Text", "Red shoes in stock", (9, 21), 1)
+NEWS = element(20, "Text", "Red shoes", (9, 20), 1)
+"""Content named exactly as the param ([V2.105] CR-06), new since the first observation."""
+NEWER = element(21, "Text", "Red Shoes", (9, 21), 1)
+"""A second copy of the name ([V2.105] CR-07: new as a multiset)."""
 NOTES = element(30, "Edit", "Notes", (9, 30), 1)
 """A second text field."""
 PAGE_SUB = [SubgoalDoc(id="s1", desc="results", params={"text": "red shoes"}, closes="page")]
-PICKS = element(23, "Text", "The shop picks", (9, 23), 1)
-DEALS = element(24, "Text", "The shop deals", (9, 24), 1)
+PICKS = element(23, "Text", "The shop", (9, 23), 1)
+DEALS = element(24, "Text", "the shop", (9, 24), 1)
 REBASE_SUBS = [
     SubgoalDoc(id="s1", desc="search", params={"text": "red shoes", "where": "the shop"},
                closes="page"),
@@ -489,6 +490,8 @@ def test_the_step_4_counts_are_on_step_4s_final_line_only() -> None:
         "selectable_cited": {"TreeItem": 1},
         "submitted_unread": 1,
         "claims_ended": 3,
+        "partial_matches": 0,
+        "not_settled": 0,
     }
 
 
@@ -560,7 +563,7 @@ def test_an_element_acted_on_under_one_subgoal_is_an_input_word_for_another() ->
 
 HOTELS = "find hotels in Rome"
 CITY = element(26, "ComboBox", "City", (9, 26), 1)
-NO_HOTELS = element(27, "Text", "No hotels found in Rome", (9, 27), 1)
+NO_HOTELS = element(27, "Text", "Hotels in Rome", (9, 27), 1)
 
 
 def test_a_chosen_option_is_an_input_word() -> None:
@@ -582,7 +585,7 @@ def test_a_chosen_option_is_an_input_word() -> None:
 
 
 TRAIL = "search trail running gear"
-GEAR = element(28, "Text", "Running gear deals", (9, 28), 1)
+GEAR = element(28, "Text", "Running gear", (9, 28), 1)
 
 
 def test_an_arrow_key_on_a_field_makes_the_acted_words_unread(
@@ -617,7 +620,7 @@ def test_an_arrow_key_on_a_field_makes_the_acted_words_unread(
 
 
 PREFILLED = ValueFact(filled=True, digest="prefilled")
-NO_RESULTS = element(29, "Text", "No results for red shoes", (9, 29), 1)
+NO_RESULTS = element(29, "Text", "Red shoes", (9, 29), 1)
 
 
 def test_a_prefilled_field_submitted_by_a_click_makes_the_submitted_words_unread() -> None:
@@ -684,7 +687,7 @@ def test_a_claim_before_any_full_read_ends_with_a_token(spy: Spy) -> None:
 
 SHOES = element(31, "ListItem", "Shoes", (9, 31), 1)
 TAB_A = element(32, "TabItem", "Overview", (9, 32), 1)
-RED_TEXT = element(33, "Text", "Red shoes in stock", (9, 33), 1)
+RED_TEXT = element(33, "Text", "Red shoes", (9, 33), 1)
 
 
 @pytest.mark.parametrize(("target", "key"), [(SHOES, "Down"), (TAB_A, "Right")])
@@ -710,3 +713,87 @@ def test_a_navigation_key_after_a_click_on_any_element_makes_the_acted_words_unr
     assert ClaimResult("s1", "input_echo") in logged(world)
     assert isinstance(outcome, Step4Outcome)
     assert outcome.withheld == (("acted_words_unread", 1),)
+
+
+# ---- [V2.105] -----------------------------------------------------------------------------------
+
+
+def test_an_elaborated_name_is_never_proven_and_is_counted() -> None:
+    """CR-06: a name that holds the param's words without equalling it."""
+    sale = element(34, "Text", "Red shoes on sale", (9, 34), 1)
+    world = World(
+        [Decision(subgoals=PAGE_SUB, actions=[act("wait")]), Decision(claims=[content("s1", 34)])],
+        screen=start(),
+        later=shown([sale]),
+    )
+    outcome = run4(world)
+    assert ClaimResult("s1", "words_missing") in logged(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.partial_matches == 1
+
+
+def test_a_claim_on_an_unsettled_listing_is_not_judged_and_is_no_strike(spy: Spy) -> None:
+    """CR-06: judged only on a stable, settled full listing; else `not_settled`, claim again."""
+    world = World(
+        [
+            Decision(subgoals=PAGE_SUB, actions=[act("wait")]),
+            Decision(claims=[content("s1", NEWS.id)], actions=[act("wait")]),
+            Decision(claims=[content("s1", NEWS.id)]),
+        ],
+        screen=start(),
+        timeline=[(1, shown([NEWS], stable=False)), (2, shown([NEWS]))],
+    )
+    outcome = run4(world)
+    assert ClaimResult("s1", "not_settled") in list(world.views[2].log)
+    assert len(spy.calls) == 1
+    assert outcome.status == "done"
+    assert all("claim_rejected" not in reasons for reasons in outcome.strikes)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.not_settled == 1
+
+
+@pytest.mark.parametrize(("value", "proven"), [(PREFILLED, False), (None, True)])
+def test_a_page_that_changed_beside_a_prefilled_field_makes_the_submitted_words_unread(
+    value: ValueFact | None, proven: bool
+) -> None:
+    """CR-04: an instant-update page may read a prefilled field with no submit."""
+    world = World(
+        [Decision(subgoals=PAGE_SUB, actions=[act("wait")]), Decision(claims=[content("s1", 20)])],
+        screen=start(),
+        effects=[report("content_changed")],
+        later=shown([NEWS]),
+    )
+    if value is not None:
+        world.values[FIELD.runtime_id] = value
+    outcome = run4(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert (outcome.status == "done") is proven
+    assert outcome.submitted_unread == (0 if proven else 1)
+    if not proven:
+        assert outcome.withheld == (("submitted_words_unread", 1),)
+
+
+POLISH_GOAL = "find red shoes and shoes polish"
+POLISH = element(35, "Text", "Shoes polish", (9, 35), 1)
+
+
+def test_at_step_4_page_subgoals_sharing_any_word_rebase() -> None:
+    """CR-13: 'red shoes' and 'shoes polish' do not overlap in the request but share 'shoes'; one
+    close rebases the other, so content on that read proves nothing more (counted open)."""
+    subs = [
+        SubgoalDoc(id="s1", desc="found", params={"text": "red shoes"}, closes="page"),
+        SubgoalDoc(id="s2", desc="polish", params={"what": "shoes polish"}, closes="page"),
+    ]
+    world = World(
+        [
+            Decision(subgoals=subs, actions=[act("wait")]),
+            Decision(claims=[content("s1", NEWS.id), content("s2", POLISH.id, param="what")]),
+        ],
+        screen=start(),
+        later=shown([NEWS, POLISH]),
+    )
+    outcome = run4(world, goal_task=dataclasses.replace(task(), goal=POLISH_GOAL))
+    log = logged(world)
+    assert Proven("s1", "claim") in log
+    assert ClaimResult("s2", "not_in_delta") in log
+    assert outcome.rebased_open == 1

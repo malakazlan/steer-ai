@@ -666,6 +666,8 @@ def _result(
             "selectable_cited": dict(outcome.selectable_cited),
             "submitted_unread": outcome.submitted_unread,
             "claims_ended": outcome.claims_ended,
+            "partial_matches": outcome.partial_matches,
+            "not_settled": outcome.not_settled,
         }
     return result
 
