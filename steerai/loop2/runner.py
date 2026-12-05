@@ -1996,7 +1996,8 @@ class _Run:
 
     def _send_guard(self, action: ActionDoc, element: Element, risk: Risk) -> CommitGuard | None:
         """[V2.116] (1) the latch: once the task's send-text latch is set (`_latch`), only a type,
-        a focus, a scroll or a wait at R0 or R1 goes out, whatever the target, anywhere; an act
+        a focus, a scroll (not a step 3 or 4 verb today: unreachable until a step offers it) or a
+        wait at R0 or R1 goes out, whatever the target, anywhere; an act
         at R2 or above is refused too at step 4 (GR-13, type and focus included), while step 3
         keeps ending `commit_not_in_step` for an act already at R2 (#530 CS-11). [V2.108] (2) the
         target-name rule, below R2: an activation of an element whose name holds every word of a

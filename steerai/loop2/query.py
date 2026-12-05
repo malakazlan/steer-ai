@@ -125,7 +125,9 @@ send-text latch when dispatched (`runner._Run._latch`; a test pins this set equa
 the prompt's schema lets carry text or a param)."""
 QUARANTINE_VERBS: Final = frozenset({"type", "focus", "scroll", "wait"})
 """[V2.108] (1), [V2.116]: the only acts allowed, at R0 or R1, while the send-text latch is set;
-also the acts the target-name rule never reads (they activate nothing)."""
+also the acts the target-name rule never reads (they activate nothing). `scroll` is not a step 3
+or step 4 verb today (`validate` refuses it as a step limit), so it is listed but unreachable
+until a step offers it."""
 
 
 @dataclass(frozen=True)

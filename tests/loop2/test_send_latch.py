@@ -15,6 +15,7 @@ from typing import Any, Literal, get_args
 
 import pytest
 
+from steerai.action.dispositions import Delivery
 from steerai.loop2.commit_scan import scan_turns
 from steerai.loop2.controller import _prompt_schema
 from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc, Verb
@@ -37,10 +38,12 @@ from tests.loop2.test_step3_commit_r1 import (
 from tests.loop2.test_step_flag import STEP4
 from tests.loop2.world_fakes import (
     FIELD,
+    GO,
     QUERY_PAGE,
     URL,
     World,
     act,
+    act_result,
     element,
     observed,
     report,
@@ -151,18 +154,6 @@ def test_free_text_while_a_send_is_declared_latches() -> None:
     free = act("type", target=MESSAGE.id, text="hello there", subgoal="s1")
     world = _then(free, CLICK_ICON)
     world.cleared[MESSAGE.runtime_id] = 1
-    outcome = _run_step(world, 3)
-    assert _sent(world) == ["type"]
-    assert _refused(outcome) == {"not_in_step": 1}
-
-
-def test_a_type_that_was_not_delivered_still_latches() -> None:
-    """Whatever the delivery: the text may have reached the page."""
-    from steerai.action.dispositions import Delivery  # noqa: PLC0415 - one test
-    from tests.loop2.world_fakes import act_result  # noqa: PLC0415 - one test
-
-    world = _then(TYPE_SEND, CLICK_ICON)
-    world.results = [act_result("type", Delivery.DELIVERY_UNCERTAIN)]
     outcome = _run_step(world, 3)
     assert _sent(world) == ["type"]
     assert _refused(outcome) == {"not_in_step": 1}
@@ -289,3 +280,94 @@ def test_the_scanner_counts_latch_refusals_and_gr13_by_why() -> None:
     scan = scan_turns(records)
     assert _guards(outcome)["latched"] == scan.latched_refusals == 2
     assert scan.latched_high_by_why == {"parent_unread": 1}
+
+
+# ---- #537 review: the tester's tests, GR-01 without a send, an unknown subgoal ---------------
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_a_verified_retype_with_another_span_never_lifts_the_latch(step: int) -> None:
+    """[V2.116]: a retype never lifts it, even one delivered and read back equal."""
+    subs = [REPLY[0], SubgoalDoc(id="s2", desc="look", params={"what": "red shoes"},
+                                 closes="page")]  # fmt: skip
+    retype = act("type", target=MESSAGE.id, param="what", subgoal="s2")
+    world = _then(TYPE_SEND, retype, CLICK_ICON, read_backs=[True, True], subs=subs)
+    outcome = _run_step(world, step)
+    assert _sent(world) == ["type", "type"]
+    assert _refused(outcome) == {"not_in_step": 1}
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_a_wait_goes_out_while_latched_with_no_pending_record(step: int) -> None:
+    """[V2.116]: with the composer emptied only the latch holds; a wait still passes, a click
+    after it does not."""
+    world = _then(TYPE_SEND, act("wait", subgoal="s2"), CLICK_ICON)
+    world.cleared[MESSAGE.runtime_id] = 1
+    outcome = _run_step(world, step)
+    assert _sent(world) == ["type", "wait"]
+    assert _refused(outcome) == {"not_in_step": 1}
+
+
+def test_gr13_an_r2_type_at_the_focus_while_latched_is_refused_at_step_4() -> None:
+    """GR-13 on the type itself: the focus is already in the R2 field, so no focus is needed
+    and the latch, not `type_not_at_focus`, must refuse the type."""
+    world = _then(TYPE_SEND, act("type", target=ODD.id, param="text", subgoal="s2"),
+                  screen=_with_odd())  # fmt: skip
+    later = _with_odd()
+    world.later = dataclasses.replace(later, focus=ODD.runtime_id)
+    outcome = _run_step(world, 4)
+    assert _sent(world) == ["type"]
+    assert _guards(outcome) == {"latched": 1}
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_an_undelivered_type_latches_with_the_composer_emptied(step: int) -> None:
+    """Whatever the delivery, and with no pending record left to hold the quarantine."""
+    world = _then(TYPE_SEND, CLICK_ICON)
+    world.results = [act_result("type", Delivery.DELIVERY_UNCERTAIN)]
+    world.cleared[MESSAGE.runtime_id] = 1
+    outcome = _run_step(world, step)
+    assert _sent(world) == ["type"]
+    assert _refused(outcome) == {"not_in_step": 1}
+
+
+def test_gr01_changes_a_task_with_no_send_too() -> None:
+    """#537 principal, [V2.120]: GR-01 is not send-only. On a read that is not complete, with
+    the top Document replaced, the typed record is kept (its place unknown), so the field still
+    present reads unread and a click beside it is a submit of unread text: R2, which step 3
+    ends `commit_not_in_step` (on main the record was dropped and the click went out at R0)."""
+    world = _then(
+        act("type", target=FIELD.id, param="text", subgoal="s2"),
+        act("click", target=GO.id, subgoal="s2"),
+        subs=SEARCH_ONLY,
+        screen=observed(QUERY_PAGE, focus=FIELD.runtime_id),
+    )
+    seen = observed(QUERY_PAGE, focus=None)
+    doc = element(1, "Document", "Shop", (9, 99), None)
+    rest = [e for e in seen.snapshot.elements if e.id != 1]
+    world.later = dataclasses.replace(
+        seen, snapshot=dataclasses.replace(seen.snapshot, elements=[doc, *rest], stable=False)
+    )
+    run = _Run(task(), world.ports())
+    outcome = run.go()
+    assert _sent(world) == ["type"]
+    assert (outcome.status, outcome.reason) == ("blocked", "commit_not_in_step")
+    assert len(run.typed) == 1
+
+
+@pytest.mark.parametrize("verb", sorted(TEXT_VERBS))
+def test_an_unknown_subgoal_on_a_text_verb_never_reaches_the_latch_or_the_port(verb: str) -> None:
+    """`_latch` reads the action's subgoal with no default: validation refuses an unknown
+    subgoal id first (`subgoal_unknown`), so nothing is dispatched and nothing raises."""
+    world = World(
+        [Decision(subgoals=REPLY, actions=[act(verb, target=MESSAGE.id, text="ok",
+                                                subgoal="zz")])],
+        effects=[report("own_value")],
+        screen=_compose(),
+    )  # fmt: skip
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL), world.ports())
+    outcome = run.go()  # no StopIteration: the decision never reaches `_latch`
+    assert _sent(world) == []
+    assert not run.send_latched
+    assert "subgoal_unknown" in dict(outcome.refusals)
+
