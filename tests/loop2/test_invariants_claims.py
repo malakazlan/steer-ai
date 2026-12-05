@@ -43,7 +43,7 @@ def facts(
     revealed_roots: tuple[RuntimeId, ...] = (),
     controlled: tuple[RuntimeId, ...] = (),
     typed_words: frozenset[str] | Literal["unrelated"] | None = "unrelated",
-    acted_words: frozenset[str] = frozenset(),
+    acted_words: frozenset[str] | None = frozenset(),
     submitted_words: frozenset[str] | None = frozenset(),
     generated_typed: bool = False,
 ) -> SubgoalFacts:
@@ -1086,3 +1086,11 @@ def test_a_scope_document_gone_from_the_page_is_a_token_never_a_raise() -> None:
     result = check_content(claim(RESULT.id), snapshot([RESULT]), facts(), scope_document=(9, 404))
     assert result.proof is None
     assert "outside_scope" in result.tokens
+
+
+def test_unread_acted_words_fail_closed() -> None:
+    """#525 review CR-02: an option a key may have accepted was never read, so the acted words
+    are unknown (None) and nothing is proven."""
+    result = check(claim(RESULT.id), [RESULT], facts(acted_words=None))
+    assert (result.proof, result.tokens, result.withheld) == (None, ("input_echo",),
+                                                               "acted_words_unread")  # fmt: skip

@@ -139,13 +139,14 @@ Withheld = Literal[
     "acted_words",
     "submitted_words",
     "typed_words_unread",
+    "acted_words_unread",
     "submitted_words_unread",
     "generated_text",
 ]
 """Which rule held back a proof the other standard rules would have given, the first that holds
 in this order: [V2.100] (1), (2) by the source of the matching input word (typed text, an acted
-element's name, a submitted field's value); typed or submitted words unread (None, fail closed,
-CP-14 and its re-review); [V2.94] (2), generated text typed in the task."""
+element's name, a submitted field's value); typed, acted or submitted words unread (None, fail
+closed, CP-14 and its re-review, #525 CR-02); [V2.94] (2), generated text typed in the task."""
 OWNED_ORDER: Final[tuple[OwnedToken, ...]] = (
     "owned_by_combobox",
     "owned_by_controller_for",
@@ -190,9 +191,11 @@ class SubgoalFacts:
     """[V2.100] (1): the words of every text Steer typed in this task, from the pending-text
     records, never the subgoal label. None when any typed text's words are unread (one field
     unknown makes the whole set unknown): fails closed, never inferred from an empty set."""
-    acted_words: frozenset[str]
+    acted_words: frozenset[str] | None
     """[V2.100] (1): the words of the name of every element Steer acted on in this task (an
-    option, a facet, a link, a button, an accepted completion), as resolved at the action."""
+    option, a facet, a link, a button, an accepted completion), as resolved at the action. None
+    when an accepted name was not read (#525 CR-02: a key that may accept a highlighted option):
+    fails closed."""
     submitted_words: frozenset[str] | None
     """[V2.100] (1): the words of each field's value at the moment Steer submitted it (a
     prefilled query), read in memory only, never persisted. None when any such value was not
@@ -664,6 +667,8 @@ def _held_back(subgoal: SubgoalFacts) -> Withheld | None:
             return source
     if subgoal.typed_words is None:
         return "typed_words_unread"
+    if subgoal.acted_words is None:
+        return "acted_words_unread"
     if subgoal.submitted_words is None:
         return "submitted_words_unread"
     return "generated_text" if subgoal.generated_typed else None
