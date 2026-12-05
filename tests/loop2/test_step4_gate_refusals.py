@@ -859,8 +859,8 @@ def test_r2_row_gs25_a_query_field_enter_raised_by_parent_unread_is_commit_undec
 
 
 def test_r2_row_a_type_into_a_deny_named_field_is_commit_undeclared() -> None:
-    """Until [V2.130] (2) (the send's own typing) this is commit_undeclared like every other
-    deny-raised type; amend here when (2) is built."""
+    """[V2.130] (2): a deny-raised type that is not the send's own typing (no send declared,
+    and Delete is no send word) stays commit_undeclared."""
     world = _search(
         act("type", target=DELETE_FIELD.id, param="text", subgoal="s2"),
         screen=observed([*QUERY_PAGE, DELETE_FIELD], focus=DELETE_FIELD.runtime_id),
@@ -1330,3 +1330,94 @@ def test_an_attempt_into_a_field_still_shown_outside_the_send_scope_binds() -> N
     outcome = _run4(world)
     assert _sent(world) == ["type", "focus", "type"]
     assert _end(outcome) == ("blocked", "ask_not_wired")
+
+
+# ---- [V2.129] (2), [V2.130] (2): the send's own typing (the TYPE half) ------------------------
+
+REPLY_BOX = element(90, "Edit", "Reply", (9, 90), 70)
+"""A composer v1's word tables read as a send control (send class only)."""
+
+
+def _own_type(target: Any, *extra: Any, then: ActionDoc | None = None) -> World:  # Any: elements
+    seen = _inner(target, *extra, focus=target)
+    later = [Decision(actions=[then])] if then is not None else []
+    return World(
+        [Decision(subgoals=REPLY, actions=[act("type", target=target.id, param="text")]),
+         *later],
+        effects=[report("own_value"), report("own_value")],
+        screen=seen,
+    )  # fmt: skip
+
+
+def test_the_sends_own_typing_into_a_send_named_composer_goes_out_and_latches() -> None:
+    world = _own_type(REPLY_BOX)
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL, step=4), _ports_only(world))
+    outcome = run.go()
+    assert _sent(world) == ["type"]
+    assert run.send_latched
+    assert _refusals(outcome) == {}
+    assert dict(_step4(outcome).send_types) == {"allowed": 1}
+
+
+def test_own_typing_refused_a_combobox() -> None:
+    box = element(91, "ComboBox", "Reply", (9, 91), 70)
+    outcome = _run4(_own_type(box))
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"not_an_edit": 1}
+
+
+def test_own_typing_refused_another_raise_than_the_send_class() -> None:
+    odd = element(92, "Edit", "Reply", (9, 92), 99)  # its parent unread: parent_unread
+    outcome = _run4(_own_type(odd))
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"other_raise": 1}
+
+
+def test_own_typing_refused_free_text_equal_to_the_content() -> None:
+    seen = _inner(REPLY_BOX, focus=REPLY_BOX)
+    world = World(
+        [Decision(subgoals=REPLY, actions=[act("type", target=REPLY_BOX.id, text="ok",
+                                                subgoal="s1")])],
+        effects=[report("own_value")],
+        screen=seen,
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"not_the_content": 1}
+
+
+@pytest.mark.parametrize("value", [None, ValueFact(filled=True, digest="draft")])
+def test_own_typing_refused_unless_the_field_read_empty(value: ValueFact | None) -> None:
+    world = _own_type(REPLY_BOX)
+    world.values[REPLY_BOX.runtime_id] = value  # None: unread
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"not_read_empty": 1}
+
+
+def test_own_typing_refused_a_second_field() -> None:
+    second = element(93, "Edit", "Send note", (9, 93), 70)
+    world = _own_type(REPLY_BOX, second, then=act("type", target=second.id, param="text"))
+    world.later = _inner(REPLY_BOX, second, focus=second)
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"allowed": 1, "second_field": 1}
+
+
+def test_own_typing_refused_a_money_reading() -> None:
+    paying = element(94, "Edit", "Reply with payment", (9, 94), 70)
+    outcome = _run4(_own_type(paying))
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"money": 1}
+
+
+def test_a_focus_on_a_deny_named_field_stays_commit_undeclared() -> None:
+    """[V2.130] (2): the FOCUS half waits for #541 (a focus is a physical click at the target's
+    centre); until it is merged into this branch a focus on a deny-raised target is refused."""
+    world = _own_type(REPLY_BOX)
+    world.decisions = [Decision(subgoals=REPLY, actions=[act("focus", target=REPLY_BOX.id,
+                                                             subgoal="s1")])]  # fmt: skip
+    outcome = _run4(world)
+    assert _sent(world) == []
+    assert _refusals(outcome) == {"commit_undeclared": 1}

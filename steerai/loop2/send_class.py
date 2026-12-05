@@ -38,6 +38,17 @@ def _strip_id(automation_id: str) -> str:
     return _strip(_CAMEL.sub(" ", automation_id))
 
 
+def strip_send_words(name: str) -> str:
+    """A name with its send-class words gone (the comparable form), for a re-rating ([V2.130]
+    (2) (b)); read-only."""
+    return _strip(name)
+
+
+def strip_send_id(automation_id: str) -> str:
+    """An automation id with its send-class words gone, split as v1 splits it."""
+    return _strip_id(automation_id)
+
+
 def raised_outside_send(facts: DenyFacts) -> bool:
     """Whether a pattern outside the send class raises `facts` (`deny_tier_of` above R0 once
     the send-class words are gone)."""

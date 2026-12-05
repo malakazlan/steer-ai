@@ -168,7 +168,13 @@ from steerai.loop2.query import (
     top_document_replaced,
 )
 from steerai.loop2.record import UNNAMED_TARGET, unnamed
-from steerai.loop2.send_class import carries_send_word, money_reading, raised_outside_send
+from steerai.loop2.send_class import (
+    carries_send_word,
+    money_reading,
+    raised_outside_send,
+    strip_send_id,
+    strip_send_words,
+)
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
@@ -335,6 +341,10 @@ LOWERED_BY_UNDECLARED: Final = frozenset({
 })  # fmt: skip
 """[V2.129] (10): the recognised step 4 endings (`step4_endings.ENDINGS_S4`, pinned equal by
 a test); after a step-kind `commit_undeclared` none of them is reported."""
+SendTypeWhy = Literal[
+    "not_an_edit", "not_the_content", "money", "other_raise", "not_read_empty", "second_field"
+]
+"""[V2.130] (2): why the send's own typing into a send-class-raised target stayed refused."""
 SendConflict = Literal["outside_send_class", "money", "no_send_word", "control_in_scope"]
 """[V2.116] GR-07, [V2.129] (3), [V2.130] (7), (8): why a declared send's target conflicts
 (`Step4Outcome.send_conflicts`)."""
@@ -476,6 +486,7 @@ class _Step4Counts:
     unnamed_targets: int = 0
     state_verb_deny: int = 0
     unbound_sends: dict[UnboundWhy, int] = field(default_factory=dict)
+    send_types: dict[str, int] = field(default_factory=dict)
     send_conflicts: dict[SendConflict, int] = field(default_factory=dict)
     latched_high: dict[str, int] = field(default_factory=dict)
 
@@ -793,6 +804,8 @@ class _Run:
         self.refusal_counts: dict[RefusalWord, int] = {}
         """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
         self.send_latched = False
+        self.own_send_field: RuntimeId | None = None
+        """[V2.130] (2) (e): the one field the send's own typing was let into."""
         self.text_log: list[_TextAttempt] = []
         """[V2.129] (6): every text dispatch attempt of the task (`_log_text`)."""
         self.multi_send = 0
@@ -920,6 +933,7 @@ class _Run:
             unnamed_targets=self.step4.unnamed_targets,
             state_verb_deny=self.step4.state_verb_deny,
             unbound_sends=tuple(self.step4.unbound_sends.items()),
+            send_types=tuple(self.step4.send_types.items()),
             send_conflicts=tuple(self.step4.send_conflicts.items()),
             latched_high=tuple(self.step4.latched_high.items()),
             commit_guards=tuple(self.commit_guards.items()),
@@ -2163,14 +2177,17 @@ class _Run:
             self.turn.ratings[self.turn.at] = (risk, None if risk == "R0" else "commit_declared")
             self._note_subgoal(action)
             return _Classified(action, None, risk, submit=False, trigger=False, own_text=own_text)
+        pending = self._pending(observed)
         verdict = action_risk(
             action,
             element,
             goal=self.task.goal,
             observed=observed,
-            pending=self._pending(observed),
+            pending=pending,
             commits=self._commits(),
         )
+        if self.task.step == 4 and action.verb == "type" and RISKS.index(verdict.risk) >= _R2:
+            verdict = self._own_send_type(action, element, observed, verdict, pending)
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
         self._note_subgoal(action)
         if verdict.submit:  # [V2.109] (1): only where it applies
@@ -2486,6 +2503,61 @@ class _Run:
         if names_send(element.name, scope) or (option is not None and names_send(option, scope)):
             return "target_name"
         return None
+
+    def _own_send_type(  # noqa: PLR0911 - one return per condition, in the ruling's order
+        self,
+        action: ActionDoc,
+        element: Element,
+        observed: Observed,
+        verdict: RiskVerdict,
+        pending: Sequence[PendingText],
+    ) -> RiskVerdict:
+        """[V2.129] (2), [V2.130] (2), step 4, the TYPE half: the send's own typing into a
+        target v1's words read as a send control is not a commit and not asked when ALL hold:
+        (a) an Edit (a Document only if editable by a live read, which this branch has not:
+        never a ComboBox); (c) the text is the frozen send subgoal's content param by span
+        provenance; (f) no money reading on the target; (b) re-rated with its send-class words
+        gone it is below R2; (d) the field read empty; (e) one such field per task. Then the
+        re-rated verdict stands (it latches as any send text does); else the R2 verdict stays
+        and is refused `commit_undeclared`, counted by why."""
+
+        def refused(why: SendTypeWhy) -> RiskVerdict:
+            self.step4.send_types[why] = self.step4.send_types.get(why, 0) + 1
+            return verdict
+
+        if element.role != "Edit":
+            return refused("not_an_edit")
+        sends = [s for s in self.subgoals if s.commit == "send" and len(s.params) == 1]
+        span = (
+            None if action.param is None else self._subgoal(action.subgoal).params.get(action.param)
+        )
+        if len(sends) != 1 or span is None or span not in sends[0].params.values():
+            return refused("not_the_content")
+        if money_reading(deny_facts(action, element, observed)):
+            return refused("money")
+        stripped = dataclasses.replace(
+            element,
+            name=strip_send_words(element.name),
+            automation_id=strip_send_id(element.automation_id),
+        )
+        again = action_risk(
+            action,
+            stripped,
+            goal=self.task.goal,
+            observed=observed,
+            pending=pending,
+            commits=self._commits(),
+        )
+        if RISKS.index(again.risk) >= _R2:
+            return refused("other_raise")
+        value = self._read_value(element, observed)
+        if value is None or value.filled:
+            return refused("not_read_empty")
+        if self.own_send_field not in (None, element.runtime_id):
+            return refused("second_field")
+        self.own_send_field = element.runtime_id
+        self.step4.send_types["allowed"] = self.step4.send_types.get("allowed", 0) + 1
+        return again
 
     def _log_text(self, action: ActionDoc, element: Element, text: str | None) -> None:
         """[V2.129] (6), [V2.130] (6): every text dispatch attempt of the task, logged before
