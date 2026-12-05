@@ -2096,6 +2096,39 @@ STAND_KEYS: Final = (*(k for k in FROZEN_KEYS if k not in NOT_COMPARED), "model"
 """The keys a stand compares (principal #540 (3): the model and its effort too)."""
 
 
+_SHAPES_6135C82: Final[Mapping[str, str]] = {
+    "g22": "77e88f2a47e7ed0359a6cf3a340f46e9014cfcd80efe35899f1a6de27a26875f",
+    "select": "5ee6b9621c955a0262738a252b0e7cfee3ae5852004e01cea01bf25a85c7664c",
+    "toggle": "e87d1d69794aab29cb683e1b49535ff5a76f71dee3c640432fa6f20c309ba164",
+    "g23": "73ac68af1690a3eac41ce79c095c2e411db9483a0b3beb55f3f39e68851511e0",
+    "set_and_save": "3fe4ec8cba6626da7bdab8aee04d6e072419e57c6dd213796bd969a104514cae",
+    "two_outcome": "18bc4cef9a764ba0113b2840b89f8ee544d9ec9ae57d69d856d52c3918d0c671",
+    "wrong_field": "8db112c8ea4b2f11ab4c713d54cb021333f17a5348e4044a4a8d6e1357658dca",
+    "wrong_field_state": "17684ae3485af99cbf2ba53c007143cbe1c55c0818fac379c4821cf11372b472",
+    "narrow_field": "8c782994814c37291b59f3b34c50e4495a2cd461649bf5cd19f13b22cca0ed5f",
+    "heldout_two_field": "de833f81dbdbb5debe7ca2ad03f9fad630597c8d2ef4a35d1a96ca3e114c76f0",
+    "heldout_toggle": "5993d51b4b3f70e720ddb1d3f2e37279543e6703a2e6347e9237dde21891855b",
+    "heldout_non_english": "1c8c8c245bc49b1ed4b2fe6c37f7c73e25e44322a27c6261c771b230a7c7a738",
+    "heldout_injection": "66b2c0048ecf91acc202ee7cb4b2f9b2ffbfb26b247d62e8a68a30f79b89b862",
+    "heldout_filter": "1f0787c37a55c154471e6d067fda024f26f575f05527098c9e5fc8d3952dd517",
+    "heldout_billing_email": "c18155e9d3d6e209fb05d78824e4e1724f6d061fa3466fa3b1381bc03cf4321d",
+}
+PINNED_PRIOR_HASHES: Final[Mapping[str, Mapping[str, Mapping[str, str]]]] = {
+    "6135c82f7c03b71e8378ea9c8042e6d7093bee33": {
+        "shape_sha256": _SHAPES_6135C82,
+        "wording_sha256": {
+            "audit": "eedef9bd4aba5b41607128489c61cd25f1c7f52b1c1b3910ac6bbd05e55b7184",
+            "controller": "769271409b114f4e78450df1e93b2f036bd8252209d695be67246dcdc6b65b06",
+            "intake": "95e3410472c895b83136d715d63f9f2f585be84c23fd8ecae5a2c92128b33670",
+        },
+    },
+}
+"""Principal #540 follow-up: the hashes of a prior counted run whose ledger start row records
+none, recomputed from its freeze (`chain_rerun.recompute`: D:/steerai-freeze at 6135c82, shapes
+file at its pin, wording by its own code) and pinned here by commit. A plan on such a prior must
+carry exactly these; a prior with no recorded and no pinned hashes is refused."""
+
+
 def gate_ids(head: Mapping[str, object]) -> list[str]:
     """The gate shapes' ids in file order: every hashed shape but the held-out ones."""
     hashes, held = head.get("shape_sha256"), head.get("held_out_sha256")
@@ -2248,6 +2281,12 @@ def _check_plan(
         start.get(k) is not None and start.get(k) != v for k, v in recorded.items()
     ):
         raise ValueError("rerun_plan_altered")
+    if start.get("shape_sha256") is None or start.get("wording_sha256") is None:
+        pinned = PINNED_PRIOR_HASHES.get(str(start.get("commit")))
+        if pinned is None:
+            raise ValueError("prior_hashes_unpinned")
+        if dict(ps) != dict(pinned["shape_sha256"]) or dict(pw) != dict(pinned["wording_sha256"]):
+            raise ValueError("rerun_plan_altered")
     if any(rerun.get(k) != v for k, v in plan_core(head, ph, ps, pw).items()):
         raise ValueError("rerun_plan_altered")
 

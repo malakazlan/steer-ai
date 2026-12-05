@@ -490,6 +490,76 @@ def test_against_the_stored_6135c82_run_the_other_seven_shapes_stand() -> None:
     assert len(plan["stand"]) == 7
 
 
+def _stored_prior_ledger(
+    tmp_path: Path, commit: str | None = None
+) -> tuple[Ledger, dict[str, object]]:
+    """A ledger whose last counted run is the 6135c82 one as its rows were written: no hashes,
+    no model or effort in the start row (those are read from the stored header)."""
+    old = {k: STORED_HEAD.get(k) for k in FROZEN_KEYS}
+    if commit is not None:
+        old["commit"] = commit
+    out = tmp_path / "prior"
+    out.mkdir()
+    (out / "header.jsonl").write_text(json.dumps(STORED_HEAD) + "\n", encoding="utf-8")
+    rows = [
+        {"event": "start", "kind": "pilot", "pid": 1, "out": "p", **old},
+        {"event": "start", "kind": "counted", "pid": 2, "out": str(out), **old},
+        {"event": "end", "kind": "counted", "passed": False, **old},
+    ]
+    path = tmp_path / "l.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    new = _wired(model=STORED_HEAD["model"], effort=STORED_HEAD["effort"])
+    ledger = Ledger(path)
+    every = dict.fromkeys(("free", "reach", "audit_reach", "intake_reach", "control"), True)
+    ledger.start("pilot", new)
+    ledger.end("pilot", new, passed=True, reached=dict.fromkeys(PRIOR_SHAPE_SHA256, every))
+    return ledger, new
+
+
+def _stored_prior(ledger: Ledger, **changes: Any) -> PriorRun:  # Any: PriorRun fields
+    entries = ledger.entries()
+    start = next(e for e in entries if e.get("kind") == "counted")
+    base = PriorRun(
+        commit=str(start["commit"]), out=str(start["out"]), how="recomputed_from_freeze",
+        head={**{k: start.get(k) for k in FROZEN_KEYS},
+              "model": STORED_HEAD["model"], "effort": STORED_HEAD["effort"]},
+        shape_sha256=PRIOR_SHAPE_SHA256, wording_sha256=wording_pins.wording_sha256(),
+    )  # fmt: skip
+    return PriorRun(**{**base.__dict__, **changes})
+
+
+def test_the_6135c82_prior_hashes_are_pinned_in_code() -> None:
+    pinned = chain_eval.PINNED_PRIOR_HASHES[STORED_HEAD["commit"]]
+    assert pinned["shape_sha256"] == PRIOR_SHAPE_SHA256
+    assert pinned["wording_sha256"] == wording_pins.wording_sha256()  # equal at the freeze too
+
+
+def test_a_plan_on_the_unhashed_6135c82_prior_is_checked_against_the_pinned_hashes(
+    tmp_path: Path,
+) -> None:
+    """Principal #540 follow-up: its start row has no hashes, so the plan's are not taken as
+    given; a self-consistent plan from other prior hashes is refused."""
+    ledger, new = _stored_prior_ledger(tmp_path)
+    honest = chain_rerun.rerun_plan(new, _stored_prior(ledger), GATE)
+    assert honest["changed"] == ["two_outcome", "wrong_field_state"]
+    shapes = {**PRIOR_SHAPE_SHA256, "g22": "0" * 64}  # the mutant: one prior hash swapped
+    forged = chain_rerun.rerun_plan(new, _stored_prior(ledger, shape_sha256=shapes), GATE)
+    with pytest.raises(ValueError, match="rerun_plan_altered"):
+        ledger.start("counted", new, rerun=forged)
+    wording = {**wording_pins.wording_sha256(), "audit": "0" * 64}
+    forged = chain_rerun.rerun_plan(new, _stored_prior(ledger, wording_sha256=wording), GATE)
+    with pytest.raises(ValueError, match="rerun_plan_altered"):
+        ledger.start("counted", new, rerun=forged)
+    ledger.start("counted", new, rerun=honest)
+
+
+def test_an_unhashed_prior_at_a_commit_with_no_pinned_hashes_is_refused(tmp_path: Path) -> None:
+    ledger, new = _stored_prior_ledger(tmp_path, commit="c" * 40)
+    plan = chain_rerun.rerun_plan(new, _stored_prior(ledger), GATE)
+    with pytest.raises(ValueError, match="prior_hashes_unpinned"):
+        ledger.start("counted", new, rerun=plan)
+
+
 HELD = {s.id for s in load_shapes() if s.held_out}
 
 
