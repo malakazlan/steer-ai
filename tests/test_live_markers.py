@@ -28,6 +28,16 @@ FAKED: frozenset[str] = frozenset(
         "test_the_page_run_voids_when_chrome_goes_away_before_the_log_is_read",
         # [V2.80]: the same 3d run, the loss record kept on a chrome_lost record
         "loop2/test_loss_watch_harness.py::test_a_chrome_lost_record_carries_the_loss_watch",
+        # [V2.127] (2): stage 1's 3d and page runs, every live edge faked as #459's, the trace
+        # scan read on each path after the child; and stage 1's main refused before any run
+        "loop2/test_stage_scan_paths.py::test_a_stage_1_3d_run_whose_log_was_read_carries_its_scan",
+        "loop2/test_stage_scan_paths.py::test_a_stage_1_3d_run_that_lost_chrome_carries_its_scan",
+        "loop2/test_stage_scan_paths.py::"
+        "test_a_stage_1_page_run_whose_log_read_failed_carries_its_scan",
+        "loop2/test_stage_scan_paths.py::"
+        "test_a_stage_1_run_that_never_reached_its_child_has_no_scan",
+        "loop2/test_stage_scan_paths.py::"
+        "test_every_stage_refuses_a_used_out_dir_before_anything_runs",
         # v1's keyboard tests: `send_inputs` / `build_keyboard_unicode` over a fake user32
         "action/test_keyboard.py::test_send_inputs_of_an_empty_batch_never_loads_user32",
         "action/test_keyboard.py::test_send_inputs_forwards_every_record_to_one_sendinput_call",
