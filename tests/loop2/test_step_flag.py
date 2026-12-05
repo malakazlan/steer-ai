@@ -16,7 +16,7 @@ import pytest
 
 from steerai.goal_match import Verdict
 from steerai.loop2 import controller, ready
-from steerai.loop2.claims import Phase
+from steerai.loop2.claims import MAX_EVIDENCE, Phase
 from steerai.loop2.cli import parse_v2
 from steerai.loop2.consent import GoalRow
 from steerai.loop2.decision import (
@@ -177,6 +177,20 @@ def test_the_step_4_schema_is_the_step_3_schema_plus_the_content_present_claim()
         assert four == three
 
 
+def test_the_content_present_claim_cites_one_to_four_elements_and_names_its_param() -> None:
+    """The CLAIM_FIELDS row, re-confirmed in 4b against V2 §7.1 (cited elements and the param's
+    words) and [V2.88] L10 (the element's own name, which needs the element cited): evidence
+    and param required, 1 to `MAX_EVIDENCE` ids (packet §3.1 rule 2)."""
+    assert controller.CLAIM_FIELDS["content_present"] == (("evidence", "param"), ())
+    for first in (True, False):
+        variant = controller._prompt_schema(first_turn=first, step=4)["$defs"][
+            "Claim_content_present"
+        ]
+        assert variant["required"] == ["subgoal", "kind", "evidence", "param"]
+        evidence = variant["properties"]["evidence"]
+        assert (evidence["minItems"], evidence["maxItems"]) == (1, MAX_EVIDENCE) == (1, 4)
+
+
 # ---- the step 4 wording: listed substitutions only ----------------------------------------------
 
 
@@ -195,14 +209,32 @@ def _applied(rules: str, substitutions: tuple[tuple[str, str], ...]) -> str:
 
 
 def test_the_step_4_rules_differ_from_step_3_by_exactly_the_listed_substitutions() -> None:
-    """The diff pin: empty lists in 4a.3, so step 4's wording is step 3's byte for byte."""
-    assert controller.S4_SUBSTITUTIONS == ()
-    assert controller.AUDIT_S4_SUBSTITUTIONS == ()
+    """The diff pin: step 4's wording is step 3's with the 4b substitutions and nothing else
+    (their text is pinned in `test_step4_pins.py`); the repair legend is unchanged."""
+    assert len(controller.S4_SUBSTITUTIONS) == 4
+    assert len(controller.AUDIT_S4_SUBSTITUTIONS) == 1
     s4 = _applied(controller.SYSTEM_RULES, controller.S4_SUBSTITUTIONS)
-    assert controller.SYSTEM_RULES_S4 == s4 == controller.SYSTEM_RULES
+    assert controller.SYSTEM_RULES_S4 == s4 != controller.SYSTEM_RULES
     audit = _applied(controller.AUDIT_RULES, controller.AUDIT_S4_SUBSTITUTIONS)
-    assert controller.AUDIT_RULES_S4 == audit == controller.AUDIT_RULES
+    assert controller.AUDIT_RULES_S4 == audit != controller.AUDIT_RULES
     assert controller.REPAIR_LEGEND_S4 == controller.REPAIR_LEGEND
+
+
+def test_each_step_4_substitution_keeps_the_step_3_text_it_replaces_or_extends() -> None:
+    """[V2.88] L6: step 4 adds to step 3's rules; only the step 3 limits it lifts are dropped:
+    the old 'more than one' evidence bound, the 'only when the address or title' page sentence
+    and the claim kinds without content_present."""
+    lifted = {
+        "In this step it can be proven only when the address or title shows it; otherwise stop "
+        "with blocked.",
+        "- Claim a subgoal only with a kind code can check: state, value, navigated. If a "
+        "subgoal can only be shown by another kind, stop with blocked.",
+        "evidence_missing, too_much_evidence (none, or more than one), id_not_listed.",
+    }
+    for old, new in controller.S4_SUBSTITUTIONS:
+        assert old in new or old in lifted, old
+    for old, new in controller.AUDIT_S4_SUBSTITUTIONS:
+        assert new.startswith(old)
 
 
 def test_a_step_4_prompt_carries_the_step_4_rules_and_schema() -> None:

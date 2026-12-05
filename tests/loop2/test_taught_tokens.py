@@ -15,8 +15,8 @@ from typing import Any, Final
 
 import pytest
 
-from steerai.loop2.claims import ClaimToken
-from steerai.loop2.controller import SYSTEM_RULES, _prompt_schema
+from steerai.loop2.claims import T1_REASONS, ClaimToken
+from steerai.loop2.controller import SYSTEM_RULES, SYSTEM_RULES_S4, _prompt_schema
 from steerai.loop2.decision import (
     MAX_ACTIONS,
     MAX_DESC_CHARS,
@@ -267,6 +267,18 @@ def test_done_already_stays_a_model_fault() -> None:
 STRICT_ONLY: Final = _words(ClaimToken) - _words(ClaimCheck) - _words(RunnerClaim)
 """Claim results only step 4's checks (`loop2.consent` / `claims.py`) give: the step 3 runner does
 not use them (the tripwire below), so no step 3 claim line carries them."""
+STRICT_TIER: Final = frozenset(
+    {
+        "no_record",
+        "param_not_sent",
+        "inside_composer",
+        "composer_not_cleared",
+        "composer_unreadable",
+    }
+) | (frozenset(T1_REASONS) - {"no_scope"})
+"""The strict tier's own results (4c.3, still a stub); `no_scope` is the standard tier's too."""
+STANDARD_TIER: Final = _words(ClaimToken) - STRICT_TIER
+"""What `claims.check_content` at the standard tier and `claims.closes` give (step 4b)."""
 
 
 def _claim_results_the_model_can_get() -> frozenset[str]:
@@ -296,3 +308,12 @@ def test_the_step_4_claim_tokens_are_left_out_only_while_step_3_cannot_emit_them
     assert "loop2 import claims" not in source
     assert {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} <= PENDING
     assert STRICT_ONLY, "no strict-only token left: delete STRICT_ONLY and this test"
+
+
+def test_every_standard_tier_claim_result_is_explained_in_the_step_4_prompt() -> None:
+    """Step 4b: every result `content_present` at the standard tier can give (and
+    `standard_only` from `closes`) has a meaning in controller-s4-1's claim legend."""
+    legend = next(r for r in SYSTEM_RULES_S4.split("\n") if r.startswith("- claim:<subgoal>:"))
+    unexplained = sorted(t for t in STANDARD_TIER if not re.search(rf"\b{t}\b", legend))
+    assert unexplained == [], f"no meaning line in the step 4 prompt: {unexplained}"
+    assert {"typed_words_only", "too_short", "standard_only"} <= STANDARD_TIER
