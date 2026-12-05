@@ -22,6 +22,7 @@ from steerai.action.dispositions import ActionResult, Delivery, Step
 from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict, build_prompt
 from steerai.loop2.consent import (
+    KEYS_UP_WAIT_S,
     Consents,
     GateEnd,
     GateRequest,
@@ -55,6 +56,7 @@ REQUEST = GateRequest(
     text="red shoes",
     text_from="request",
     window="Shop",
+    submits_pending=True,
 )
 
 
@@ -78,6 +80,11 @@ class Script:
     foreground_at_ask: bool = True
     """[V2.88] L4: the bound window was in front just before the ask."""
     raised: bool = True
+    keys_up: bool = True
+    """[V2.97] (2): every key was up within the wait after the yes."""
+    known_ids: set[str] = field(default_factory=set)
+    """[V2.97] (5): the decision ids the ledger already holds."""
+    waits: list[float] = field(default_factory=list)
     """[V2.88] L4: the same window handle is in front after the raise."""
     written: bool = True
     acting: bool = True
@@ -117,6 +124,15 @@ class Script:
     def _raise(self) -> bool:
         self.events.append("raise_window")
         return self.raised
+
+    def _keys_up(self, wait_s: float) -> bool:
+        self.events.append("keys_up")
+        self.waits.append(wait_s)
+        return self.keys_up
+
+    def known(self, decision_id: str) -> bool:
+        self.events.append("id_check")
+        return decision_id in self.known_ids
 
     def _after(self) -> GateRequest | RefusalToken:
         self.events.append("after_yes")
@@ -161,6 +177,7 @@ class Script:
             goal_check=self._goal,
             ask=self._ask,
             foreground_at_ask=self.foreground_at_ask,
+            keys_released=self._keys_up,
             raise_window=self._raise,
             after_yes=self._after,
             ledger=self,
@@ -189,7 +206,9 @@ ORDER = [
     "checks",
     "admit",
     "goal_check",
+    "id_check",
     "ask",
+    "keys_up",
     "raise_window",
     "after_yes",
     "write_ahead",
@@ -430,7 +449,7 @@ def test_a_yes_raises_the_window_once_before_the_recheck() -> None:
     script = Script()
     run(script)
     assert script.events.count("raise_window") == 1
-    assert script.events.index("raise_window") == script.events.index("ask") + 1
+    assert script.events.index("raise_window") == script.events.index("keys_up") + 1
     assert script.events.index("raise_window") < script.events.index("after_yes")
 
 
@@ -583,7 +602,7 @@ def test_a_failed_acting_mark_ends_blocked_wal_unavailable_and_dispatches_nothin
     script = Script(acting=False)
     end = run(script)
     assert (end.kind, end.status, end.token) == ("ended", "blocked", "wal_unavailable")
-    assert "void" not in script.events
+    assert script.events[-1] == "mark_acting", "[V2.97] (4): no further write is tried"
     assert script.dispatched == []
 
 
@@ -656,6 +675,89 @@ def test_a_dispatched_end_carries_the_last_result() -> None:
 
 def test_an_end_before_the_dispatch_carries_no_result() -> None:
     assert run(Script(foreground_kept=[False])).result is None
+
+
+# ---- [V2.97]: the send invariant, keys up before the raise, fresh decision ids ---------------
+
+
+def test_an_undeclared_action_that_submits_the_pending_text_is_refused_before_anything() -> None:
+    """[V2.97] (1): no path dispatches a send without the send checks; code classed it as
+    submitting the pending text and the model declared no send or submit."""
+    script = Script()
+    end = run(script, dataclasses.replace(REQUEST, commit="none"))
+    assert (end.kind, end.token) == ("refused", "commit_undeclared")
+    assert script.events == []
+
+
+@pytest.mark.parametrize("commit", ["send", "submit"])
+def test_a_declared_send_that_submits_the_pending_text_runs_the_send_checks(
+    commit: Commit,
+) -> None:
+    script = Script(checks="send_not_typed")
+    end = run(script, dataclasses.replace(REQUEST, commit=commit))
+    assert (end.kind, end.token) == ("refused", "send_not_typed")
+    assert script.events == ["checks"]
+
+
+def test_the_window_is_raised_only_after_every_key_is_up() -> None:
+    """[V2.97] (2): a held answer key could repeat into the raised window."""
+    script = Script()
+    run(script)
+    assert script.events.index("keys_up") < script.events.index("raise_window")
+    assert script.waits == [KEYS_UP_WAIT_S]
+
+
+def test_keys_still_down_after_the_wait_raise_nothing_and_dispatch_nothing() -> None:
+    script = Script(keys_up=False)
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", "keys_held", "stopped")
+    assert "raise_window" not in script.events
+    assert "write_ahead" not in script.events
+    assert script.dispatched == []
+
+
+def test_keys_still_down_with_input_since_the_answer_end_as_the_input() -> None:
+    script = Script(keys_up=False, input="takeover")
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", "takeover", "stopped")
+    assert script.dispatched == []
+
+
+def test_a_yes_with_keys_still_down_is_never_spent_later() -> None:
+    consents = Consents()
+    script = Script(keys_up=False)
+    run(script, consents=consents)
+    assert consents.spend(decision_id=script.asks[0].decision_id, action_key=KEY) is False
+
+
+@pytest.mark.parametrize("answer", ["no", "unanswered", "killed"])
+def test_no_yes_never_waits_for_the_keys(answer: str) -> None:
+    script = Script(answer=lambda _ask: answer)
+    run(script)
+    assert "keys_up" not in script.events
+
+
+def test_the_new_decision_id_is_checked_against_the_ledger_before_the_ask() -> None:
+    script = Script()
+    run(script)
+    assert script.events.index("id_check") == script.events.index("ask") - 1
+
+
+class _Known(Script):
+    def known(self, decision_id: str) -> bool:
+        self.events.append("id_check")
+        self.known_ids.add(decision_id)
+        return True
+
+
+def test_a_decision_id_the_ledger_already_holds_asks_nothing_and_dispatches_nothing() -> None:
+    """[V2.97] (5): fail closed on a reused id; nothing is asked, written or dispatched."""
+    script = _Known()
+    with pytest.raises(SteerError, match="decision_id_reused"):
+        run(script)
+    assert script.asks == []
+    assert "write_ahead" not in script.events
+    assert script.dispatched == []
 
 
 # ---- refusal kinds ([V2.74]) -----------------------------------------------------------------

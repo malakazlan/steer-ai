@@ -64,7 +64,7 @@ def test_input_before_the_local_retry_ends_the_task_and_sends_nothing_more(
 
 def test_an_ask_for_a_plain_action_shows_no_request_and_no_recipient_line() -> None:
     script = Script()
-    run(script, dataclasses.replace(REQUEST, commit="none"))
+    run(script, dataclasses.replace(REQUEST, commit="none", submits_pending=False))
     ask = script.asks[0]
     assert GOAL not in ask.params.values()
     assert "recipient_unchecked" not in ask.reasons
@@ -172,6 +172,7 @@ def test_a_type_under_a_send_subgoal_is_not_a_send() -> None:
         raised_by=None,
         params={"text": TEXT},
         pending=None,
+        submits_pending=False,
     )
     assert refused is None
 
@@ -186,6 +187,7 @@ def test_a_raised_send_checks_its_record() -> None:
             raised_by="deny",
             params={"text": TEXT},
             pending=dataclasses.replace(TYPED, read_back=None),
+            submits_pending=True,
         )
         == "composer_unreadable"
     )

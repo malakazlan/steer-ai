@@ -56,6 +56,7 @@ def refusal(
     verb: str = "click",
     raised_by: WordClass | None = None,
     pending: Sent | None = TYPED,
+    submits_pending: bool = False,
 ) -> str | None:
     return commit_refusal(
         subgoal_commit=subgoal,
@@ -65,6 +66,27 @@ def refusal(
         raised_by=raised_by,
         params={"text": TEXT},
         pending=pending,
+        submits_pending=submits_pending,
+    )
+
+
+@pytest.mark.parametrize("verb", ["click", "press", "type", "choose"])
+@pytest.mark.parametrize("subgoal", ["none", "send"])
+def test_an_undeclared_action_code_classes_as_submitting_the_pending_text_is_refused(
+    verb: str, subgoal: Commit
+) -> None:
+    """[V2.97] (1): no path dispatches a send without the send checks, whatever the verb,
+    the raise or the subgoal: refused, never passed unchecked."""
+    assert refusal(verb=verb, subgoal=subgoal, submits_pending=True) == "commit_undeclared"
+
+
+@pytest.mark.parametrize("commit", ["send", "submit"])
+def test_a_declared_send_submitting_the_pending_text_takes_the_send_checks(
+    commit: Commit,
+) -> None:
+    assert refusal(subgoal=commit, action=commit, submits_pending=True) is None
+    assert refusal(subgoal=commit, action=commit, submits_pending=True, pending=None) == (
+        "send_not_typed"
     )
 
 

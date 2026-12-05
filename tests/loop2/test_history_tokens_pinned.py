@@ -85,3 +85,13 @@ def test_the_allowed_sites_are_still_there() -> None:
     """An allowance that no longer matches anything is removed, not kept as a hole."""
     sites = {(name, fn) for name in PRODUCERS for name, fn, _ in _sites(LOOP2 / name)}
     assert sites >= ALLOWED
+
+
+def test_the_consent_exemption_is_exactly_the_goal_prompts_two_functions() -> None:
+    """[V2.97] (5): an exact name list, never a pattern: any other consent function that
+    builds a string fails `test_no_token_producer_builds_a_string_from_runtime_data`."""
+    assert sorted(fn for module, fn in ALLOWED if module == "consent.py") == [
+        "_cap",
+        "goal_prompt",
+    ]
+    assert all(isinstance(module, str) and isinstance(fn, str) for module, fn in ALLOWED)
