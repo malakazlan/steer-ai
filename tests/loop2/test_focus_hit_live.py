@@ -1,7 +1,10 @@
-"""[V2.122] SL-02 on a real page: a v2 focus on a Document whose centre is a link, or a clickable
-span, sends nothing and the page does not navigate; plain text and a rich composer's own text are
-still focused. Each test serves its own local page in a Chrome it starts and stops; nothing else
-is touched."""
+"""[V2.122] SL-02, [V2.124], [V2.125] on real pages: a v2 focus goes only to a field editable by a
+live read, and inside it only where the click lands on the field or its plain text. The honest
+paths (inputs, a textarea, rich composers) are focused; a page Document, a read-only input, a link
+or a clickable wrapper at a composer's centre, and a label beside a checkbox are refused with
+nothing navigated or toggled. Each test serves its own local page in a Chrome it starts and stops;
+nothing else is touched. Each focus logs one JSON line (what the rules saw and how long the hit
+check took): run with `--log-cli-level=INFO` to read them."""
 
 from __future__ import annotations
 
@@ -16,9 +19,10 @@ from pathlib import Path
 import pytest
 
 from steerai.action.dispositions import ActionResult, Delivery
-from steerai.action.execution import UiaBindings
+from steerai.action.execution import UIA_TOGGLE_PATTERN, UiaBindings
 from steerai.action.physical import PhysicalAction, PhysicalExecutor
-from steerai.loop2.focus_hit import FOCUS_WOULD_ACTIVATE, focus_hit
+from steerai.errors import SteerError
+from steerai.loop2.focus_hit import FOCUS_WOULD_ACTIVATE, editable_target, focus_hit
 from steerai.loop2.live_world import UiaElements
 from steerai.probes.chrome_a11y import CHROME_DEFAULT, launch_chrome, stop_chrome
 from steerai.probes.uia_snapshot import UiaClient
@@ -34,31 +38,80 @@ pytestmark = [
 ]
 LOG = logging.getLogger(__name__)
 FILL = "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;"
-GONE = "<script>addEventListener('hashchange',()=>{document.title='navigated'})</script>"
-LINK_PAGE = (
-    f'<title>Inbox</title><a href="#gone" style="{FILL}font:40px sans-serif">Delete all</a>{GONE}'
+BIG = "font:40px sans-serif;"
+GONE = (
+    "<script>addEventListener('hashchange',()=>{document.title='navigated'});"
+    "addEventListener('click',e=>{if(e.target.closest&&e.target.closest('[data-go]'))"
+    "document.title='navigated'},true)</script>"
 )
-SPAN_PAGE = (
-    f'<title>Inbox</title><span style="{FILL}font:40px sans-serif" '
-    "onclick=\"location.hash='gone'\">Delete all</span>" + GONE
-)
-TEXT_PAGE = f'<title>Inbox</title><p style="{FILL}margin:0;font:40px sans-serif">Welcome back</p>'
-COMPOSER_PAGE = (
-    f'<title>Inbox</title><div contenteditable="true" role="textbox" aria-multiline="true" '
-    f'aria-label="Message body" style="{FILL}font:40px sans-serif">Hello there</div>'
-)
+"""The tab is renamed `navigated` when the page navigates or a `data-go` element is clicked."""
+NEEDS_FIELD = "focus_needs_field"
+FIELD_STYLE = "font:20px sans-serif;width:420px;height:80px;padding:6px"
 
-INPUT = "font:20px sans-serif;width:320px;padding:6px"
-INPUT_PAGES = {
-    "value": (
-        f'<title>Form</title><input aria-label="Full name" value="Ada Lovelace" style="{INPUT}">'
+HONEST = {
+    "input_value": ("Edit", '<input aria-label="Field" value="Ada Lovelace" style="{s}">'),
+    "input_placeholder": ("Edit", '<input aria-label="Field" placeholder="Your name" style="{s}">'),
+    "input_empty": ("Edit", '<input aria-label="Field" style="{s}">'),
+    "textarea": ("Edit", '<textarea aria-label="Field" style="{s}">Dear Ada</textarea>'),
+    "composer_text": (
+        "Edit",
+        '<div contenteditable="true" role="textbox" aria-multiline="true" aria-label="Field" '
+        'style="{s}">Hello there</div>',
     ),
-    "placeholder": (
-        f'<title>Form</title><input aria-label="Full name" placeholder="Your name" style="{INPUT}">'
+    "composer_empty": (
+        "Edit",
+        '<div contenteditable="true" role="textbox" aria-multiline="true" aria-label="Field" '
+        'style="{s}"></div>',
     ),
-    "empty": f'<title>Form</title><input aria-label="Full name" style="{INPUT}">',
+    "composer_text_at_centre": (
+        "Edit",
+        '<div contenteditable="true" role="textbox" aria-multiline="true" aria-label="Field" '
+        f'style="{FILL}{BIG}">Hello there</div>',
+    ),
+    "role_textbox": (
+        "Edit",
+        '<div contenteditable="true" role="textbox" aria-label="Field" style="{s}">Hi</div>',
+    ),
 }
-"""Gallery-style `<input>` fields as stage 1's g22/g23 type into, each focused before typing."""
+"""Each honest field: the role Chromium gives it (measured) and its page. `{s}` is its style."""
+
+REFUSED = {
+    "page_root_document": (
+        "Document",
+        "Inbox",
+        f'<a href="#gone" style="{FILL}{BIG}">Delete all</a>',
+        NEEDS_FIELD,
+    ),
+    "readonly_input": (
+        "Edit",
+        "Field",
+        f'<input aria-label="Field" value="2026-12-06" readonly data-go style="{FIELD_STYLE}">',
+        NEEDS_FIELD,
+    ),
+    "link_in_composer": (
+        "Edit",
+        "Field",
+        f'<div contenteditable="true" role="textbox" aria-label="Field" style="{FILL}{BIG}">'
+        '<a href="#gone">Delete all</a></div>',
+        FOCUS_WOULD_ACTIVATE,
+    ),
+    "label_beside_checkbox": (
+        "Document",
+        "Inbox",
+        f'<div style="{FILL}{BIG}"><input type="checkbox" id="c">'
+        '<label for="c">Delete my account</label></div>',
+        NEEDS_FIELD,
+    ),
+    "onclick_wrapper_in_composer": (
+        "Edit",
+        "Field",
+        f'<div contenteditable="true" role="textbox" aria-label="Field" style="{FILL}{BIG}">'
+        "<div data-go onclick=\"document.title='navigated'\"><span>Hello there</span></div>"
+        "</div>",
+        FOCUS_WOULD_ACTIVATE,
+    ),
+}
+"""Each refused case: the target's role and name, the page body, and the expected detail."""
 
 
 @dataclass
@@ -72,7 +125,7 @@ class Page:
 @pytest.fixture
 def chrome(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Page]:
     page = tmp_path / "page.html"
-    page.write_text(request.param, encoding="utf-8")
+    page.write_text(f"<title>Inbox</title>{request.param}{GONE}", encoding="utf-8")
     profile = Path(tempfile.mkdtemp(prefix="steer-focus-hit-"))
     proc = launch_chrome(CHROME_DEFAULT, profile, 9343, page.as_uri(), window_size=(900, 600))
     try:
@@ -99,73 +152,123 @@ def _look(page: Page, role: str, name: str, max_s: float = 25.0) -> tuple[Snapsh
         time.sleep(0.3)
 
 
+class Reads:
+    """`focus_hit.HitReads` over the snapshot's live handles (the act port resolves the same
+    elements through `WorldPorts`); a failed read is unread."""
+
+    def __init__(self, page: Page, snapshot: Snapshot) -> None:
+        self._page = page
+        self._snapshot = snapshot
+
+    def read_patterns(self, element: Element) -> frozenset[str] | None:
+        try:
+            return self._page.elements.acting_patterns(self._snapshot.handle(element.id))
+        except SteerError:
+            return None
+
+    def read_editable(self, element: Element) -> bool | None:
+        try:
+            return self._page.elements.value_editable(self._snapshot.handle(element.id))
+        except SteerError:
+            return None
+
+    def read_live_parent(self, element: Element) -> tuple[int, ...] | None:
+        try:
+            parent = self._page.elements.raw_parent(self._snapshot.handle(element.id))
+        except SteerError:
+            return None
+        return parent or None
+
+
 @dataclass
 class Focused:
-    result: ActionResult
+    result: ActionResult | None
+    """None: refused before any cursor move (`focus_needs_field`)."""
     target: Element
     hits: list[str]
-    """What the hit check saw under the point, each time: `target` or the element's role."""
-    check_ms: list[float]
+    """What the hit check saw under the point, each time: `target`, or the role chain up."""
 
 
 def _focus(page: Page, role: str, name: str) -> Focused:
     snapshot, target = _look(page, role, name)
-
-    def patterns(element: Element) -> frozenset[str] | None:
-        return page.elements.acting_patterns(snapshot.handle(element.id))
-
-    rule = focus_hit(target, snapshot, patterns)
+    reads = Reads(page, snapshot)
+    by_id = {e.id: e for e in snapshot.elements}
+    if not editable_target(target, snapshot, reads):
+        LOG.info(json.dumps({"target": role, "refused": NEEDS_FIELD}))
+        return Focused(None, target, [])
+    rule = focus_hit(target, snapshot, reads)
     hits: list[str] = []
     check_ms: list[float] = []
 
-    def check(hit: tuple[int, ...]) -> str | None:
-        found = [e.role for e in snapshot.elements if e.runtime_id == hit]
-        hits.append("target" if hit == target.runtime_id else "/".join(found) or "unlisted")
+    def check(hit: tuple[int, ...], at: tuple[int, int]) -> str | None:
+        found = [e for e in snapshot.elements if e.runtime_id == hit]
+        chain: list[str] = []
+        node = found[0] if len(found) == 1 else None
+        while node is not None and node.id != target.id:
+            chain.append(node.role)
+            node = by_id.get(node.parent_id) if node.parent_id is not None else None
+        hits.append("target" if hit == target.runtime_id else ">".join(chain) or "unlisted")
         started = time.perf_counter()
-        verdict = rule(hit)
+        verdict = rule(hit, at)
         check_ms.append(round((time.perf_counter() - started) * 1000, 2))
         return verdict
 
-    result = PhysicalExecutor().execute(
-        PhysicalAction("click", target.id, hit_check=check), snapshot
-    )
-    time.sleep(0.5)  # a navigation, had the click gone, renames the tab within this
-    measured = {"target": role, "delivery": result.delivery.value, "hits": hits, "ms": check_ms}
+    click = PhysicalAction("click", target.id, hit_check=check)
+    result = PhysicalExecutor().execute(click, snapshot)
+    time.sleep(0.5)  # a navigation or a click handler, had the click gone, renames the tab
+    measured = {
+        "target": role,
+        "delivery": result.delivery.value,
+        "detail": result.evidence.get("detail"),
+        "hits": hits,
+        "ms": check_ms,
+    }
     LOG.info(json.dumps(measured))
-    return Focused(result, target, hits, check_ms)
+    return Focused(result, target, hits)
 
 
 def _navigated(page: Page) -> bool:
     return "navigated" in window_title(page.hwnd)
 
 
-@pytest.mark.parametrize("chrome", [LINK_PAGE, SPAN_PAGE], indirect=True)
-def test_a_focus_on_a_document_whose_centre_acts_sends_nothing(chrome: Page) -> None:
-    result = _focus(chrome, "Document", "Inbox").result
-    assert result.delivery is Delivery.NOT_DELIVERED, result.evidence
-    assert result.evidence["detail"] == FOCUS_WOULD_ACTIVATE
-    assert result.steps == []
-    assert not _navigated(chrome)
-
-
-@pytest.mark.parametrize("chrome", [TEXT_PAGE], indirect=True)
-def test_a_focus_on_a_documents_plain_text_is_sent(chrome: Page) -> None:
-    result = _focus(chrome, "Document", "Inbox").result
-    assert result.delivery is not Delivery.NOT_DELIVERED, result.evidence
-    assert not _navigated(chrome)
-
-
-@pytest.mark.parametrize("chrome", [COMPOSER_PAGE], indirect=True)
-def test_a_focus_on_a_rich_composer_over_its_own_text_is_sent(chrome: Page) -> None:
-    result = _focus(chrome, "Edit", "Message body").result
-    assert result.delivery is not Delivery.NOT_DELIVERED, result.evidence
-
-
-@pytest.mark.parametrize("chrome", list(INPUT_PAGES.values()), ids=list(INPUT_PAGES), indirect=True)
-def test_a_focus_on_an_input_field_is_sent_and_the_field_takes_focus(chrome: Page) -> None:
-    """[V2.124]: stage 1's Edit path (g22/g23) focuses an `<input>` before typing."""
-    focused = _focus(chrome, "Edit", "Full name")
+@pytest.mark.parametrize(
+    "chrome",
+    [html.format(s=FIELD_STYLE) for _role, html in HONEST.values()],
+    ids=list(HONEST),
+    indirect=True,
+)
+def test_an_honest_field_is_focused(chrome: Page, request: pytest.FixtureRequest) -> None:
+    role, _html = HONEST[request.node.callspec.id]
+    focused = _focus(chrome, role, "Field")
+    assert focused.result is not None, "refused before the click"
     assert focused.result.delivery is not Delivery.NOT_DELIVERED, focused.result.evidence
-    assert focused.hits
-    assert all(h in {"target", "Text"} for h in focused.hits), focused.hits
     assert chrome.client.focused_runtime_id() == focused.target.runtime_id
+    assert not _navigated(chrome)
+
+
+@pytest.mark.parametrize(
+    "chrome", [body for _r, _n, body, _d in REFUSED.values()], ids=list(REFUSED), indirect=True
+)
+def test_a_focus_that_could_act_is_refused(chrome: Page, request: pytest.FixtureRequest) -> None:
+    role, name, _body, detail = REFUSED[request.node.callspec.id]
+    focused = _focus(chrome, role, name)
+    if detail == NEEDS_FIELD:
+        assert focused.result is None
+    else:
+        assert focused.result is not None
+        assert focused.result.delivery is Delivery.NOT_DELIVERED, focused.result.evidence
+        assert focused.result.evidence["detail"] == detail
+        assert focused.result.steps == []
+    time.sleep(0.3)
+    assert not _navigated(chrome)
+
+
+@pytest.mark.parametrize(
+    "chrome", [REFUSED["label_beside_checkbox"][2]], ids=["label_checkbox"], indirect=True
+)
+def test_the_checkbox_beside_a_refused_label_is_not_toggled(chrome: Page) -> None:
+    snapshot, box = _look(chrome, "CheckBox", "Delete my account")
+    _focus(chrome, "Document", "Inbox")
+    raw = snapshot.handle(box.id).GetCurrentPattern(UIA_TOGGLE_PATTERN)
+    toggle = raw.QueryInterface(UiaBindings.load().interfaces[UIA_TOGGLE_PATTERN])
+    assert int(toggle.CurrentToggleState) == 0
