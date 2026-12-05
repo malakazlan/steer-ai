@@ -782,10 +782,10 @@ class Step4Outcome(TaskOutcome):
     state_verb_deny: int = 0
     """[V2.113] (e), [V2.116] GR-19: state-verb actions with a deny-word raise and no commit
     declared that passed every refusal toward the ask (asked in 4c.4c2, counted now)."""
-    unbound_sends: int = 0
-    """[V2.115] (1), [V2.116] GR-04: declared sends refused because the send would not carry
-    only its own text from its own field (other pending text, the focus or the click target off
-    the record's field, another filled field in the click's submit scope)."""
+    unbound_sends: tuple[tuple[str, int], ...] = ()
+    """[V2.115] (1), [V2.116] GR-04, [V2.129] (3)-(5): declared sends refused because the send
+    would not carry only its own text from its own field, by why (`runner.UnboundWhy`), in the
+    order first seen."""
     unnamed_targets: int = 0
     """[V2.93] Q2, packet 4c.4 D8: R2 or R3 actions refused because their target has no name (no
     action key): decides later whether an automation id can serve as identity."""
@@ -1292,6 +1292,12 @@ def _submit(  # noqa: PLR0913 - the tally, the action, its target and the read f
         if _ORDER[tier] >= _ORDER["R2"]:
             tally.reasons.add("submit_pending_text")
         tally.raise_to(tier, "submit_rule")
+
+
+def parent_kind(observed: Observed, field: tuple[int, ...]) -> ParentKind:
+    """[V2.25] (b): the field's parent is the Document, a Main landmark, or narrower (read-only;
+    [V2.129] (4) reads it for a send's scope width)."""
+    return _parent_kind(observed, field)
 
 
 def _parent_kind(observed: Observed, field: tuple[int, ...]) -> ParentKind:

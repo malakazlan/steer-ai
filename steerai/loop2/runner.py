@@ -59,7 +59,14 @@ from steerai.loop2.decision import (
     SubgoalDoc,
     validate,
 )
-from steerai.loop2.form import ENTER_FIELDS, STATE_SET_VERB, beside, scope_fields
+from steerai.loop2.form import (
+    ACTING_ROLES,
+    ENTER_FIELDS,
+    STATE_SET_VERB,
+    beside,
+    scope_fields,
+    under,
+)
 from steerai.loop2.guards import (
     ActionKey,
     StrikeReason,
@@ -134,6 +141,7 @@ from steerai.loop2.loop import (
     action_risk,
     calls_made,
     deny_facts,
+    parent_kind,
     type_refusal,
     url_read,
     watch_kind,
@@ -318,6 +326,11 @@ _R2: Final = RISKS.index("R2")
 Identity = tuple[str, str, str]
 """[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
 _ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
+UnboundWhy = Literal[
+    "other_text", "field_unseen", "focus_off", "out_of_scope", "wide_scope", "other_field"
+]
+"""[V2.115] (1), [V2.116] GR-04, [V2.129] (3)-(5): why a declared send was not bound to its own
+text and field (`Step4Outcome.unbound_sends`)."""
 NOT_READY_LIMIT: Final = 3
 """[V2.116] GR-09, [V2.118] (8): this many `before_not_ready` refusals in a row end the task
 `before_not_ready` (unmeasured: revisit after the 4c.5 page-settle probe)."""
@@ -444,7 +457,7 @@ class _Step4Counts:
     not_settled: int = 0
     unnamed_targets: int = 0
     state_verb_deny: int = 0
-    unbound_sends: int = 0
+    unbound_sends: dict[UnboundWhy, int] = field(default_factory=dict)
     latched_high: dict[str, int] = field(default_factory=dict)
 
 
@@ -872,7 +885,7 @@ class _Run:
             not_settled=self.step4.not_settled,
             unnamed_targets=self.step4.unnamed_targets,
             state_verb_deny=self.step4.state_verb_deny,
-            unbound_sends=self.step4.unbound_sends,
+            unbound_sends=tuple(self.step4.unbound_sends.items()),
             latched_high=tuple(self.step4.latched_high.items()),
             commit_guards=tuple(self.commit_guards.items()),
         )
@@ -2193,14 +2206,12 @@ class _Run:
         self, action: ActionDoc, element: Element, observed: Observed, subgoal: Subgoal
     ) -> CommitToken | None:
         """Step 4, after the send checks: the declared send binds to its own text and target,
-        before any ask. GR-07: its target carries no deny, control, consent or billing raise
-        outside the send class (`commit_conflict`). [V2.115] (1): every pending text, free text
-        and unseen records included, is the subgoal's one content param. GR-04, [V2.118] (3):
-        an Enter-send goes to the live focused element, which is the record's own field; a
-        click-send has the record's field in its [V2.22] submit scope (an unread fact is not in
-        scope) and no other field there holding text or unread. Unbound: `commit_undeclared`,
-        counted. GR-06: the composer read again now: unread `composer_unreadable`, a digest
-        other than the typed text's `composer_differs` ([V2.90] (1))."""
+        before any ask. GR-07: its target, and for an Enter-send every acting control in the
+        field's scope ([V2.129] (3)), carries no raise outside the send class
+        (`commit_conflict`). Then (`_unbound`) the send carries only its own text from its own
+        field, else `commit_undeclared`, counted by why. GR-06: the composer read again now:
+        unread `composer_unreadable`, a digest other than the typed text's `composer_differs`
+        ([V2.90] (1))."""
         if raised_outside_send(deny_facts(action, element, observed)):
             return "commit_conflict"
         (content,) = subgoal.params.values()  # `commit_refusal` passed: exactly one param
@@ -2208,16 +2219,11 @@ class _Run:
         if record is None:  # `commit_refusal` refuses this first (`send_not_typed`)
             raise AssertionError("send_record")
         field = next((e for e in observed.snapshot.elements if e.runtime_id == record.field), None)
-        unbound = any(p.typed.span != content for p in self.pending)
-        if action.verb == "press":
-            unbound = unbound or observed.focus != record.field
-            unbound = unbound or element.runtime_id != record.field
-        else:
-            unbound = unbound or field is None
-            unbound = unbound or beside(observed, record.field, element) is not True
-            unbound = unbound or self._other_text_in_scope(element, record.field, observed)
-        if unbound:
-            self.step4.unbound_sends += 1
+        if action.verb == "press" and field is not None and self._conflict_beside(field, observed):
+            return "commit_conflict"
+        why = self._unbound(action, element, observed, content, field)
+        if why is not None:
+            self.step4.unbound_sends[why] = self.step4.unbound_sends.get(why, 0) + 1
             return "commit_undeclared"
         now = None if field is None else self._read_value(field, observed)
         if now is None:
@@ -2226,13 +2232,68 @@ class _Run:
             return "composer_differs"
         return None
 
-    def _other_text_in_scope(self, target: Element, field: RuntimeId, observed: Observed) -> bool:
-        """GR-04: a field other than the send's own in the click's submit scope that holds text,
-        or whose value or secure flag was not read (a hidden mirror holding the same text
-        included): it would go out with the send."""
-        for held in scope_fields(observed, target):
-            if held.runtime_id == field:
+    def _unbound(  # noqa: PLR0911 - one return per binding rule, in the rulings' order
+        self,
+        action: ActionDoc,
+        element: Element,
+        observed: Observed,
+        content: GoalSpan,
+        field: Element | None,
+    ) -> UnboundWhy | None:
+        """[V2.115] (1): every pending text is the content param (`other_text`). The record's
+        field is in the read (`field_unseen`). GR-04: an Enter-send goes to the live focused
+        record field (`focus_off`); a click-send has the record's field in its [V2.22] scope (an
+        unread fact is not in it: `out_of_scope`), shared in a container narrower than the
+        Document or Main ([V2.129] (4): `wide_scope`). Either way no other field in the scope
+        holds text or is unread ([V2.129] (3), (5): `other_field`)."""
+        if any(p.typed.span != content for p in self.pending):
+            return "other_text"
+        if field is None:
+            return "field_unseen"
+        if action.verb == "press":
+            if observed.focus != field.runtime_id or element.runtime_id != field.runtime_id:
+                return "focus_off"
+            scope = field
+        else:
+            if beside(observed, field.runtime_id, element) is not True:
+                return "out_of_scope"
+            if not _narrow(observed, field, element):
+                return "wide_scope"
+            scope = element
+        if self._other_text_in_scope(scope, field.runtime_id, observed):
+            return "other_field"
+        return None
+
+    def _conflict_beside(self, field: Element, observed: Observed) -> bool:
+        """[V2.129] (3): GR-07 over every acting control in the Enter-send's field scope."""
+        for control in observed.snapshot.elements:
+            if control.role not in ACTING_ROLES or control.runtime_id == field.runtime_id:
                 continue
+            if beside(observed, field.runtime_id, control) is not True:
+                continue
+            click = ActionDoc(verb="click", target=control.id, subgoal="_scope")
+            if raised_outside_send(deny_facts(click, control, observed)):
+                return True
+        return False
+
+    def _other_text_in_scope(self, target: Element, field: RuntimeId, observed: Observed) -> bool:
+        """GR-04, [V2.129] (5), [V2.130] (5): a field other than the send's own in the
+        target's [V2.22] scope, of any field role (an Edit, a ComboBox, a Document other than
+        the top page Document), that holds text, whose value or secure flag was not read, or a
+        Document whose editability was not read (this branch reads none: it refuses): it would
+        go out with the send. A missing fact reads as in scope (`scope_fields`' rule)."""
+        top = top_document(observed.snapshot)
+        for held in observed.snapshot.elements:
+            if held.role not in FIELD_ROLES or held.runtime_id in (field, target.runtime_id):
+                continue
+            if top is not None and held.runtime_id == top.runtime_id:
+                continue  # the page itself is not a field
+            if top is not None and under(held, top.id, observed) is False:
+                continue  # the browser frame (an address bar) is never in scope
+            if beside(observed, held.runtime_id, target) is False:
+                continue
+            if held.role == "Document":
+                return True  # [V2.130] (5): editability unread
             if held.secure or held.id in observed.snapshot.unread_secure:
                 return True
             value = self._read_value(held, observed)
@@ -3075,6 +3136,28 @@ def _proved_param(claim: Claim, subgoal: Subgoal) -> str | None:
         return claim.param if claim.param in subgoal.params else None
     names = list(subgoal.params)
     return names[0] if len(names) == 1 else None
+
+
+def _narrow(observed: Observed, field: Element, target: Element) -> bool:
+    """[V2.129] (4): the record's field and the send's target share a container narrower than
+    the Document or Main: the field's parent is narrower ([V2.25] (b)) and holds the target, or
+    both sit in the same landmark of a kind other than Main. A Document- or Main-level scope is
+    [V2.25] (b)'s fail-closed raise and never binds; an unread fact is not narrow."""
+    narrow_parent = (
+        field.parent_id is not None and parent_kind(observed, field.runtime_id) == "narrower"
+    )
+    if narrow_parent and field.parent_id is not None and under(target, field.parent_id, observed):
+        return True
+    marks = observed.landmarks
+    if marks is None or field.runtime_id not in marks or target.runtime_id not in marks:
+        return False
+    mine, theirs = marks[field.runtime_id], marks[target.runtime_id]
+    return (
+        mine is not None
+        and theirs is not None
+        and mine.runtime_id == theirs.runtime_id
+        and mine.kind != "main"
+    )
 
 
 def _ask_route(action: ActionDoc, verdict: RiskVerdict) -> AskRoute | None:

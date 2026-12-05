@@ -78,6 +78,12 @@ def beside(observed: Observed, field: tuple[int, ...], target: Element) -> bool 
     return _beside(observed, by_id, typed, target)
 
 
+def under(element: Element, ancestor: int, observed: Observed) -> bool | None:
+    """Whether `ancestor` (an element id) is above `element` in `observed`; None when the
+    parent chain breaks (read-only, `_under`)."""
+    return _under(element, ancestor, {e.id: e for e in observed.snapshot.elements})
+
+
 def scope_fields(observed: Observed, target: Element) -> tuple[Element, ...]:
     """[V2.64] Two: the fields (Edit, ComboBox) whose [V2.22] scope holds a click's target, in
     the page's top Document. A missing fact reads as inside; a field proven outside the top

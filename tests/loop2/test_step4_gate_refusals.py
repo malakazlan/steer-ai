@@ -455,7 +455,7 @@ def test_an_enter_send_after_the_focus_moved_off_the_composer_is_commit_undeclar
     outcome = _run4(world)
     assert _sent(world) == ["type", "focus"]
     assert _refusals(outcome) == {"commit_undeclared": 1}
-    assert _step4(outcome).unbound_sends == 1
+    assert dict(_step4(outcome).unbound_sends) == {"focus_off": 1}
 
 
 def test_a_click_send_outside_the_composers_scope_is_commit_undeclared() -> None:
@@ -482,7 +482,7 @@ def test_another_filled_or_unread_field_in_the_send_scope_is_commit_undeclared(
     world.values[MIRROR.runtime_id] = value  # None: unread
     outcome = _run4(world)
     assert _refusals(outcome) == {"commit_undeclared": 1}
-    assert _step4(outcome).unbound_sends == 1
+    assert dict(_step4(outcome).unbound_sends) == {"other_field": 1}
 
 
 @pytest.mark.parametrize(
@@ -536,7 +536,7 @@ def test_other_text_anywhere_blocks_an_enter_send() -> None:
     outcome = _run4(world)
     assert _sent(world) == ["type", "focus", "type", "focus"]
     assert _refusals(outcome) == {"commit_undeclared": 1}
-    assert _step4(outcome).unbound_sends == 1
+    assert dict(_step4(outcome).unbound_sends) == {"other_text": 1}
 
 
 # ---- GR-08, [V2.118] (6): one send per task, refused before the subgoals freeze --------------
@@ -843,3 +843,141 @@ def test_r2_row_a_type_into_a_deny_named_field_is_commit_undeclared() -> None:
     outcome = _run(world, step=4)
     assert _sent(world) == []
     assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+# ---- [V2.129] (3), (4), (5): the Enter-send's scope, the scope's width, every field role ------
+
+FORM_BOX = element(70, "Group", "Reply box", (9, 70), 40)
+"""A container inside the form; the composer and its own button share it."""
+INNER = element(71, "Edit", "Message", (9, 71), 70)
+INNER_SEND = element(72, "Button", "Send", (9, 72), 70)
+INNER_OTHER = element(73, "Edit", "Subject", (9, 73), 70)
+INNER_SHARE = element(74, "Button", "Share", (9, 74), 70)
+INNER_DOC = element(75, "Document", "Rich text", (9, 75), 70)
+
+
+def _inner(*extra: Any, focus: Any = INNER) -> Observed:  # Any: elements
+    seen = _screen(focus=focus.runtime_id)
+    elements = [*seen.snapshot.elements, FORM_BOX, INNER, INNER_SEND, *extra]
+    marks = dict(seen.landmarks or {})
+    for e in (FORM_BOX, INNER, INNER_SEND, *extra):
+        marks[e.runtime_id] = Landmark("form", FORM.runtime_id)
+    snap = dataclasses.replace(seen.snapshot, elements=elements)
+    return dataclasses.replace(seen, snapshot=snap, landmarks=marks)
+
+
+def _inner_then(*later: ActionDoc, screen: Observed) -> World:
+    return World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=INNER.id, param="text")]),
+            *(Decision(actions=[a]) for a in later),
+        ],
+        effects=[report("own_value"), *(report("content_changed") for _ in later)],
+        screen=screen,
+    )
+
+
+ENTER_SEND = act("press", key="Enter", subgoal="s1", commit="send")
+
+
+def test_a_bound_enter_send_and_click_send_in_a_narrow_container_reach_the_ask() -> None:
+    for send in (ENTER_SEND, _send_click(INNER_SEND)):
+        outcome = _run4(_inner_then(send, screen=_inner()))
+        assert _end(outcome) == ("blocked", "ask_not_wired"), send.verb
+
+
+@pytest.mark.parametrize("value", [ValueFact(filled=True, digest="typed"), None])
+def test_gs01_an_enter_send_with_another_filled_or_unread_field_in_scope(
+    value: ValueFact | None,
+) -> None:
+    """[V2.129] (3): an Enter submits the field's form, so the click-send's scope rule binds it."""
+    world = _inner_then(ENTER_SEND, screen=_inner(INNER_OTHER))
+    world.values[INNER_OTHER.runtime_id] = value
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).unbound_sends) == {"other_field": 1}
+
+
+def test_gs02_an_enter_send_beside_a_control_raised_outside_the_send_class() -> None:
+    """[V2.129] (3): GR-07 reads every acting control in the Enter-send's scope."""
+    outcome = _run4(_inner_then(ENTER_SEND, screen=_inner(INNER_SHARE)))
+    assert _refusals(outcome) == {"commit_conflict": 1}
+
+
+def test_gs03_a_scope_shared_only_at_document_level_never_binds() -> None:
+    """[V2.129] (4): the composer and the button share only the Document: wide_scope."""
+    composer = element(76, "Edit", "Message", (9, 76), 1)
+    button = element(77, "Button", "Send", (9, 77), 1)
+    seen = _screen(focus=composer.runtime_id)
+    snap = dataclasses.replace(seen.snapshot, elements=[*seen.snapshot.elements, composer, button])
+    marks = dict(seen.landmarks or {})
+    marks[composer.runtime_id] = None
+    marks[button.runtime_id] = None
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=composer.id, param="text")]),
+            Decision(actions=[_send_click(button)]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=dataclasses.replace(seen, snapshot=snap, landmarks=marks),
+    )
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).unbound_sends) == {"wide_scope": 1}
+
+
+def test_gs04_an_editable_document_field_in_scope_with_unread_editability_refuses() -> None:
+    """[V2.129] (5), [V2.130] (5): the scan reads every field role; a Document counts as a field
+    only when editable by a live read, and that read does not exist on this branch: unread
+    refuses."""
+    outcome = _run4(_inner_then(_send_click(INNER_SEND), screen=_inner(INNER_DOC)))
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).unbound_sends) == {"other_field": 1}
+
+
+def test_tester_a_secure_field_in_the_send_scope_read_as_empty_refuses() -> None:
+    secure = element(78, "Edit", "PIN", (9, 78), 70, secure=True)
+    world = _inner_then(_send_click(INNER_SEND), screen=_inner(secure))
+    world.values[secure.runtime_id] = ValueFact(filled=False, digest="empty")
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).unbound_sends) == {"other_field": 1}
+
+
+@pytest.mark.parametrize("read", [True, False])
+def test_tester_a_landmark_shared_send_binds_only_when_the_map_was_read(read: bool) -> None:
+    """The button is not under the composer's container; they share the composer's form
+    landmark only. Read: bound (the form is narrower than Main). Unread: not bound."""
+    button = element(79, "Button", "Send", (9, 79), 40)
+    seen = _inner(button)
+    world = _inner_then(_send_click(button), screen=seen if read else dataclasses.replace(
+        seen, landmarks=None))  # fmt: skip
+    outcome = _run4(world)
+    if read:
+        assert _end(outcome) == ("blocked", "ask_not_wired")
+    else:
+        assert _refusals(outcome) == {"commit_undeclared": 1}
+        assert dict(_step4(outcome).unbound_sends) == {"out_of_scope": 1}
+
+
+def test_gs03_a_scope_shared_only_in_a_main_landmark_never_binds() -> None:
+    main = element(80, "Group", "Main", (9, 80), 1)
+    composer = element(81, "Edit", "Message", (9, 81), 1)
+    button = element(82, "Button", "Send", (9, 82), 1)
+    seen = _screen(focus=composer.runtime_id)
+    snap = dataclasses.replace(
+        seen.snapshot, elements=[*seen.snapshot.elements, main, composer, button]
+    )
+    marks = dict(seen.landmarks or {})
+    marks[composer.runtime_id] = Landmark("main", main.runtime_id)
+    marks[button.runtime_id] = Landmark("main", main.runtime_id)
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=composer.id, param="text")]),
+            Decision(actions=[_send_click(button)]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=dataclasses.replace(seen, snapshot=snap, landmarks=marks),
+    )
+    outcome = _run4(world)
+    assert dict(_step4(outcome).unbound_sends) == {"wide_scope": 1}
