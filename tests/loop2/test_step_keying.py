@@ -17,6 +17,7 @@ from steerai.loop2 import controller, runner
 from steerai.loop2.controller import ControllerError, decide, decision_shape
 from steerai.loop2.decide_port import DecideCalls, Reply, TaskGenerations
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc, ValidateToken, validate
+from steerai.loop2.live_world import LIVE_STEPS
 from steerai.loop2.loop import (
     AuditView,
     ProofLine,
@@ -389,3 +390,12 @@ def test_check_claim_refuses_a_kind_it_does_not_judge(kind: str) -> None:
     )
     with pytest.raises(ValueError, match="content_present_unrouted"):
         check_claim(claim, subgoal, seen, seen, readers=readers)
+
+
+@pytest.mark.parametrize("step", [3, 4])
+def test_live_steps_names_exactly_the_steps_live_world_builds_step_4_ports_for(step: Step) -> None:
+    """#524 review: the CLI's refusal reads `LIVE_STEPS`; it must agree with what `ports` builds
+    (step 4 exactly when `Ports.step4` is set)."""
+    world, _ = _world()
+    ports = world.ports(dataclasses.replace(task(), step=step))
+    assert (step in LIVE_STEPS) == ((step == 4) == (ports.step4 is not None))
