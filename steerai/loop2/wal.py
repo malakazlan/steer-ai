@@ -568,7 +568,7 @@ class V2Ledger:
         record), for a port keyed by decision; `record_unknown` when none was."""
         for entry in self._state.entries:
             if entry.record.decision_id == decision_id:
-                return entry.issued[-1]
+                return entry.record
         raise WalError("record_unknown", "no record was written under that decision")
 
     def _find(self, record: V2Record) -> int:

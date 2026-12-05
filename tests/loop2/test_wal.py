@@ -1148,3 +1148,46 @@ def test_a_retry_never_closes_the_first_attempt(ledger: V2Ledger) -> None:
     assert all(e["e"] != "outcome" for e in _decoded(ledger.path))
     assert out.record.phase == "acting"
     ledger.close_record(out.record, "delivered")
+
+
+@pytest.mark.parametrize("closed", ["void", "outcome"])
+def test_mark_acting_needs_a_written_record(ledger: V2Ledger, closed: str) -> None:
+    record = ledger.mark_acting(_write(ledger))
+    done = ledger.void(record) if closed == "void" else ledger.close_record(record, "delivered")
+    for again in (record, done):
+        with pytest.raises(WalError, match=r"record_refused.*written"):
+            ledger.mark_acting(again)
+
+
+@pytest.mark.parametrize("phase", ["written", "acting"])
+def test_no_outcome_after_a_void(ledger: V2Ledger, phase: str) -> None:
+    """W3: one record closed once; the void is its close."""
+    record = _write(ledger)
+    if phase == "acting":
+        record = ledger.mark_acting(record)
+    ledger.void(record)
+    for outcome in ("delivered", "unknown", "not_delivered"):
+        with pytest.raises(WalError, match=r"record_refused.*closed once"):
+            ledger.close_record(record, outcome)
+
+
+def test_a_bare_hex_decision_id_is_accepted_and_survives_replay(tmp_path: Path) -> None:
+    ledger = _open(tmp_path)
+    key = ledger.key_for(act("click", target=SEND.id), SEND, text=None)
+    yes = GateDecision(decision_id="0123456789ab", action_key=key, outcome="confirm")
+    record = ledger.write_ahead(
+        action_key=key,
+        subgoal="s1",
+        verb="click",
+        role="Button",
+        before=snapshot(PAGE),
+        decision=yes,
+        kind="commit",
+        content=None,
+    )
+    assert ledger.record_for("0123456789ab") is record
+    ledger.close_record(ledger.mark_acting(record), "delivered_verified")
+    ledger.close()
+    again = _open(tmp_path)
+    assert again.record_for("0123456789ab").decision_id == "0123456789ab"
+    again.close()
