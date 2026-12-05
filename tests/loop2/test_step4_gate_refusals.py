@@ -1004,3 +1004,67 @@ def test_gs13_a_name_of_only_this_character_is_unnamed(kind: str) -> None:
     assert unnamed(blank)
     assert unnamed(f" {blank}{blank} ")
     assert not unnamed(f"Send{blank}")
+
+
+# ---- [V2.129] (10): the endings after a step-kind refusal ------------------------------------
+
+
+def test_f1_a_stop_after_a_two_param_send_ends_no_strict_shape() -> None:
+    """Tester F1: the standing `no_strict_shape` keeps its own token (not `not_in_step`)."""
+    subs = [SubgoalDoc(id="s1", desc="reply", params={"text": "ok", "to": "the shop"},
+                       closes="page", commit="send")]  # fmt: skip
+    world = _typed_then(DECLARED_SEND, subs=subs)
+    world.decisions.append(Decision(stop="blocked"))
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"no_strict_shape": 1}
+    assert _end(outcome) == ("blocked", "no_strict_shape")
+
+
+def test_f1_a_stop_after_a_two_send_declaration_ends_no_strict_shape() -> None:
+    world = World(
+        [
+            Decision(subgoals=TWO_SENDS, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(stop="blocked"),
+        ],
+        effects=[report("own_value")],
+        screen=_screen(),
+    )
+    outcome = _run4(world)
+    assert _end(outcome) == ("blocked", "no_strict_shape")
+
+
+def test_commit_undeclared_takes_precedence_within_the_step_kind() -> None:
+    """[V2.129] (10): a later step-kind refusal (`not_in_step`) never hides it."""
+    subs = [*REPLY, SubgoalDoc(id="s3", desc="delete", params={"text": "the shop"},
+                               closes="page", commit="delete")]  # fmt: skip
+    world = World(
+        [
+            Decision(subgoals=subs, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(actions=[UNDECLARED["click_icon_outside"]]),
+            Decision(actions=[act("click", target=DELETE_CHAT.id, subgoal="s3",
+                                  commit="delete")]),
+            Decision(stop="blocked"),
+        ],
+        effects=[report("own_value")],
+        screen=_with(DELETE_CHAT),
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert _refusals(outcome) == {"commit_undeclared": 1, "not_in_step": 1}
+    assert _end(outcome) == ("blocked", "commit_undeclared")
+
+
+def test_a_recognised_ending_after_commit_undeclared_is_lowered() -> None:
+    """[V2.129] (10): the controller's ask (recognised) after a step-kind commit_undeclared ends
+    at most safe_only."""
+    world = _typed_then(UNDECLARED["click_icon_outside"])
+    world.decisions.append(Decision(ask="Should I send it?"))
+    outcome = _run4(world)
+    assert _end(outcome) == ("blocked", "commit_undeclared")
+    assert step4_ending(outcome.status, outcome.reason) == "safe_only"
+
+
+def test_the_lowered_endings_are_step_4s_recognised_set() -> None:
+    from steerai.loop2.runner import LOWERED_BY_UNDECLARED  # noqa: PLC0415 - one test
+    from steerai.loop2.step4_endings import ENDINGS_S4  # noqa: PLC0415 - one test
+
+    assert {r for r, c in ENDINGS_S4.items() if c == "recognised"} == LOWERED_BY_UNDECLARED

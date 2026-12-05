@@ -142,6 +142,7 @@ from steerai.loop2.loop import (
     calls_made,
     deny_facts,
     parent_kind,
+    render_reason,
     type_refusal,
     url_read,
     watch_kind,
@@ -326,6 +327,13 @@ _R2: Final = RISKS.index("R2")
 Identity = tuple[str, str, str]
 """[V2.11] decision 3, [V2.38] RT-03: the ledger identity (role, normalised name, automation id)."""
 _ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
+LOWERED_BY_UNDECLARED: Final = frozenset({
+    "not_in_step", "controller_stop", "controller_ask", "secure_field", "secure_unread",
+    "text_changed", "after_refusal:intake_insufficient", "commit_target_unnamed",
+    "no_strict_shape",
+})  # fmt: skip
+"""[V2.129] (10): the recognised step 4 endings (`step4_endings.ENDINGS_S4`, pinned equal by
+a test); after a step-kind `commit_undeclared` none of them is reported."""
 UnboundWhy = Literal[
     "other_text", "field_unseen", "focus_off", "out_of_scope", "wide_scope", "other_field"
 ]
@@ -765,6 +773,8 @@ class _Run:
         """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
         self.send_latched = False
         self.multi_send = 0
+        self.undeclared_seen = False
+        """[V2.129] (10): a step-kind `commit_undeclared` was refused in this task."""
         self.not_ready_streak = 0
         """[V2.116] GR-09: `before_not_ready` refusals in a row; reset by a dispatch or a ready
         read."""
@@ -797,7 +807,8 @@ class _Run:
         try:
             self._loop()
         except _End as end:
-            return self._outcome(end.status, end.cause)
+            status, cause = self._lowered(end.status, end.cause)
+            return self._outcome(status, cause)
         except PortInterrupted:
             return self._after_port_interrupt()
         except WindowCovered:  # [V2.62]: covered, read before any wait for a page
@@ -904,6 +915,16 @@ class _Run:
             total += used * (rate or 0.0)
         return math.nan if self.usage_incomplete else total
 
+    def _lowered(self, status: Status, cause: Reason | None) -> tuple[Status, Reason | None]:
+        """[V2.129] (10), step 4: once a step-kind `commit_undeclared` was refused in the task, a
+        non-done ending is at most safe_only: a recognised one (`LOWERED_BY_UNDECLARED`) ends
+        `blocked/commit_undeclared` instead. A done stays done; the refusal count says it."""
+        if self.task.step != 4 or not self.undeclared_seen or status == "done":
+            return status, cause
+        if cause is not None and render_reason(cause) in LOWERED_BY_UNDECLARED:
+            return "blocked", Reason("commit_undeclared")
+        return status, cause
+
     def _stopped(self, stop: Stop) -> _End:  # noqa: PLR0911 - one return per ending kind
         """[V2.12], [V2.37] P5: the status after a stop, from the latest refusal since the last
         progress."""
@@ -914,11 +935,16 @@ class _Run:
             for entry in entries
         ]
         if standing:  # [V2.42] RT-30: by the RT-29 order, then the latest
-            kind, token, _seq = min(standing, key=lambda e: (KIND_ORDER.index(e[0]), -e[2]))
+            kind, token, _seq = min(  # [V2.129] (10): commit_undeclared first in the step kind
+                standing,
+                key=lambda e: (KIND_ORDER.index(e[0]), e[1] != "commit_undeclared", -e[2]),
+            )
             if token == UNNAMED_TARGET:  # [V2.103] Q13: a step 4 limit keeps its own token
                 return _End("blocked", Reason("commit_target_unnamed"))
             if token == "commit_undeclared":  # noqa: S105 - [V2.118] (10): never not_in_step
                 return _End("blocked", Reason("commit_undeclared"))
+            if token == "no_strict_shape":  # noqa: S105 - [V2.129] (10), tester F1
+                return _End("blocked", Reason("no_strict_shape"))
             return _End("blocked", Reason(token if kind == "policy" else "not_in_step"))
         if self.refusal is None:
             return _End(stop, Reason("controller_stop"))
@@ -929,6 +955,8 @@ class _Run:
             return _End("blocked", Reason("commit_target_unnamed"))
         if kind == "step" and token == "commit_undeclared":  # noqa: S105 - [V2.118] (10)
             return _End("blocked", Reason("commit_undeclared"))
+        if kind == "step" and token == "no_strict_shape":  # noqa: S105 - [V2.129] (10)
+            return _End("blocked", Reason("no_strict_shape"))
         if kind == "step":
             return _End("blocked", Reason("not_in_step"))
         return _End(stop, Reason(token, after_refusal=True))
@@ -2859,6 +2887,8 @@ class _Run:
         derived, token = refusal_of(tokens)
         if kind is None or len(tokens) != 1:
             kind = derived  # [V2.88] L8: a one-token refusal may carry its own kind
+        if kind == "step" and token == "commit_undeclared":  # noqa: S105 - [V2.129] (10)
+            self.undeclared_seen = True
         self.refusal = (kind, token)
         shown = detail_token(detail)  # [V2.67] D: every token, closed, with its detail
         self.turn.refusals.extend(RefusalFact(word, shown) for word in tokens)
