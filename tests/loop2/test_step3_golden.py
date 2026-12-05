@@ -3,7 +3,8 @@
 Pinned on main 9904cea, before any 4c.4 change: the sha256 of each fake-world runner scenario's
 redacted `TaskOutcome`, its turn-trace records and the final audit's proof lines. The scenarios
 are the ones `test_runner.py` runs, plus two that end done (from `test_audit_2.py`), so the
-audit's proof lines are pinned too. A 4c.4 change that moves a hash is a step 3 change: it is
+audit's proof lines are pinned too; #524 review added a step-limit refusal and a state close,
+pinned on main 40b8c47. A 4c.4 change that moves a hash is a step 3 change: it is
 stopped and reported, never re-pinned. A second test makes the step 4 entry points (the consent
 pass, the commit refusal, the content check, the write-ahead start) raise and runs the same
 scenarios: step 3 reaches none of them. `test_step3_pins.py` pins the wording; this file pins the
@@ -31,6 +32,7 @@ from tests.loop2.test_navigated import before, page
 from tests.loop2.world_fakes import (
     FIELD,
     GO,
+    PAGE,
     PASSWORD,
     QUERY_PAGE,
     RESULT,
@@ -38,6 +40,7 @@ from tests.loop2.world_fakes import (
     act,
     act_result,
     decision,
+    element,
     observed,
     report,
     task,
@@ -96,6 +99,27 @@ def _value_done() -> World:
     )
 
 
+def _not_in_step_verb() -> World:
+    """A verb step 3 does not offer: refused as a step limit on its subgoal (`_step_subgoal`)."""
+    return World([decision(act("scroll", target=FIELD.id), first=True)])
+
+
+BOX = element(42, "CheckBox", "Red shoes", (9, 42), 1)
+
+
+def _state_done() -> World:
+    """A state subgoal closed by a state claim: the audit's `state_read:on` line."""
+    subs = [SubgoalDoc(id="s1", desc="ticked", params={"text": "red shoes"}, closes="state",
+                       wanted="on")]  # fmt: skip
+    claim = Claim(subgoal="s1", kind="state", evidence=[BOX.id], param="text")
+    world = World(
+        [Decision(subgoals=subs, actions=[act("wait")]), Decision(claims=[claim])],
+        screen=observed([*PAGE, BOX]),
+    )
+    world.states[(BOX.runtime_id, "on")] = True
+    return world
+
+
 SCENARIOS: Mapping[str, Callable[[], World]] = {
     "target_read": _target_read,
     "secure": _secure,
@@ -104,6 +128,8 @@ SCENARIOS: Mapping[str, Callable[[], World]] = {
     "wall_time": _wall_time,
     "page_done": _page_done,
     "value_done": _value_done,
+    "not_in_step_verb": _not_in_step_verb,
+    "state_done": _state_done,
 }
 
 
@@ -147,8 +173,9 @@ def _digests(make: Callable[[], World]) -> tuple[str, str, str]:
     return _sha(outcome), _sha(records), _sha([a.proofs for a in world.audits])
 
 
-# Guards step 3's runner on the fake world, pinned at main 9904cea before 4c.4: (outcome, turn
-# records, audit proof lines). A change here is a step 3 change; stop and report, never re-pin.
+# Guards step 3's runner on the fake world, pinned at main 9904cea before 4c.4 (not_in_step_verb
+# and state_done at main 40b8c47): (outcome, turn records, audit proof lines). A change here is
+# a step 3 change; stop and report, never re-pin.
 GOLDEN: Mapping[str, tuple[str, str, str]] = {
     "focus_refused": (
         "05b2b51ce1ab564f4a8802f00a7161611beaa21c0da1cbea64a99f6a541f8b16",
@@ -184,6 +211,16 @@ GOLDEN: Mapping[str, tuple[str, str, str]] = {
         "ff0fc6cbbf55c7a763a34d1c14132e138b5cfa3167e75d931ddcf19ff93bce13",
         "b6a36db2a683607c60ae57a213a8aad4aa3c6a186a871210e2877f1bbb89d2fc",
         "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    ),
+    "not_in_step_verb": (
+        "9990f6205b9f3ffcbce433d97b913a2d97309ff984a6de58c8da1b783e47c9cd",
+        "1d573165a34778b819b06dfeb03cc53810822cc0f019c408ade55acf4ece33a3",
+        "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    ),
+    "state_done": (
+        "bc4c55350ee55b70b919ea349c38f503aa7f9d04a840aaa73991fb981965be32",
+        "a9070e52895929405ff71a9c8a4beead5ea777e34cc630d18e12bf2a111751da",
+        "188eb8be313b95ca80b758592d5ffbe242d198a9cde9504711cd6d3945e28563",
     ),
 }
 
