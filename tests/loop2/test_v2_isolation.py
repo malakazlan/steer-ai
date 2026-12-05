@@ -93,7 +93,6 @@ def test_the_step_4_interfaces_keep_loop2_not_ready() -> None:
     ready(4)
     step4 = {
         "steerai.loop2.claims.check_content",
-        "steerai.loop2.record.key_for",
     }
     assert step4 <= PENDING
 
