@@ -275,6 +275,12 @@ STRICT_TIER: Final = frozenset(
         "composer_not_cleared",
         "composer_unreadable",
         "extra_effect",
+        "window_changed",
+        "clock_stepped_back",
+        "evaluate_failed",
+        "windows_changed",
+        "windows_unread",
+        "dialog_outside",
     }
 ) | (frozenset(T1_REASONS) - {"no_scope"})
 """The strict tier's own results (4c.3, its marks kept until 4c.4); `no_scope` is the standard

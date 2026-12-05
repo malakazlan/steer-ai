@@ -77,8 +77,9 @@ TextFrom = Literal["request", "agent"]
 
 CONTENT_COMMITS: Final[frozenset[Commit]] = frozenset({"send", "submit"})
 """The commits step 4 proves, by the strict `content_present` of their one content param."""
-NOT_IN_STEP_COMMITS: Final[frozenset[Commit]] = frozenset({"delete", "pay"})
-"""[V2.15] Q3: not in 4a to 4d (delete returns in 4e)."""
+NOT_IN_STEP_COMMITS: Final[frozenset[Commit]] = frozenset({"submit", "delete", "pay"})
+"""[V2.15] Q3: not in 4a to 4d (delete returns in 4e); [V2.102] SC-25: step 4 is send only, a
+declared submit is a step limit too (proving one needs its own design, with `content_gone`)."""
 CLICK_OR_PRESS: Final = frozenset({"click", "press"})
 """[V2.17] item 1: the verbs on which a control, consent or billing raise is like a deny word."""
 RETRY_CODES: Final[frozenset[ErrorCode]] = frozenset(

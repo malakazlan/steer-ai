@@ -13,10 +13,13 @@ v2-step4-claims §3.1 to §3.3).
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import Final, Literal
 
+from steerai.errors import SteerError
 from steerai.loop2._stub import stub
 from steerai.loop2.decision import Claim
 from steerai.loop2.owned import OwnedToken, field_owned
@@ -29,10 +32,11 @@ from steerai.loop2.verify import (  # the step 3 verifier's rules, one definitio
     _under_role,
 )
 from steerai.verify import t1
-from steerai.verify.predicates import Appeared, Within, name_matches
+from steerai.verify.predicates import Appeared, Within, comparable, name_matches
 from steerai.verify.scope import resolve_scope
 from steerai.world.effects import (
     MIN_TOKEN_CHARS,
+    EffectReport,
     Observed,
     _tokens,  # the observer's own token rule: one definition of a word (#334 review)
     top_document,
@@ -81,7 +85,16 @@ ClaimToken = Literal[
     "count_unchanged",
     "pending_status",
     "failed_status",
+    "unstable",
+    "anchor_transient",
+    "ambiguous_landmark",
     "extra_effect",
+    "window_changed",
+    "clock_stepped_back",
+    "evaluate_failed",
+    "windows_changed",
+    "windows_unread",
+    "dialog_outside",
 ]
 """Step 4's own tokens ([V2.39]: `param_unproven`, a param no cited element holds on this
 observation; [V2.40]: `evidence_reused`, one element cited for two params; [V2.91] as
@@ -90,8 +103,12 @@ Steer typed, a name it acted on, a value it submitted), which `content_present` 
 a claim result, no refusal and no strike), then the strict
 tier's: `inside_composer` and `composer_not_cleared` are new in v2 (T1 has no equivalent);
 `no_scope` to `failed_status` are T1's `Appeared` reasons, passed through unchanged ([V2.17]
-item 7); `extra_effect` is [V2.94] (1)'s own result (#514): something else is new in the proof
-scope besides the cited element's own subtree, so a dispatched commit is not confirmed."""
+item 7), as are `unstable` to `ambiguous_landmark` ([V2.101]: never a raise); `extra_effect` is
+[V2.94] (1)'s own result (#514, [V2.101] (1)): something else named is new or changed in the
+proof scope, so a dispatched commit is not confirmed. [V2.101], a page or environment condition
+the template cannot compare: `window_changed` (another window or process), `clock_stepped_back`,
+`evaluate_failed` (T1 could not build or evaluate it). [V2.102] SC-08, from the watch reports
+since the dispatch: `windows_changed`, `dialog_outside`, `windows_unread`."""
 T1_REASONS: Final[tuple[ClaimToken, ...]] = (
     "no_scope",
     "anchor_vanished",
@@ -104,8 +121,12 @@ T1_REASONS: Final[tuple[ClaimToken, ...]] = (
     "count_unchanged",
     "pending_status",
     "failed_status",
+    "unstable",
+    "anchor_transient",
+    "ambiguous_landmark",
 )
-"""The failure reasons `verify.t1` gives an `Appeared` (`_appeared_exact`, `_miss`)."""
+"""The failure reasons `verify.t1` gives an `Appeared` (`_evaluate`, `_appeared_exact`, `_miss`,
+and the scope ladder's `Scope.reason`); a test reads them from T1's source."""
 DISPATCHED: Final[frozenset[Phase]] = frozenset({"acting", "verified"})
 """§3.3 rule 2: the record phases of a commit that was dispatched."""
 Signal = Literal["in_delta", "new_top_document", "under_revealed"]
@@ -222,6 +243,8 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
     sent: Sent | None = None,
     field_filled: bool | None = None,
     landmarks: Mapping[RuntimeId, Landmark | None] | None = None,
+    reports: Sequence[EffectReport] | None = None,
+    empty_digest: str | None = None,
 ) -> Checked:
     """`content_present` on `after`: the standard rules (§3.1, §3.2) when the subgoal's commit is
     `none`, the strict rules (§3.3) otherwise. `records` are this task's write-ahead records;
@@ -277,6 +300,8 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
             sent=sent,
             field_filled=field_filled,
             landmarks=landmarks,
+            reports=reports,
+            empty_digest=empty_digest,
         )
     if claim.param is None or claim.param not in subgoal.params:
         return Checked(None, ("param_missing",))
@@ -297,42 +322,74 @@ def check_strict(  # noqa: PLR0913 - as `check_content`
     records: Sequence[CommitRecord],
     sent: Sent | None,
     field_filled: bool | None,
-    landmarks: Mapping[RuntimeId, Landmark | None] | None,  # noqa: ARG001 - as `check_content`
+    landmarks: Mapping[RuntimeId, Landmark | None] | None,
+    reports: Sequence[EffectReport] | None,
+    empty_digest: str | None,
 ) -> Checked:
-    """`content_present` on a commit subgoal (packet §3.3 "the strict check", §8.8).
+    """`content_present` on a commit subgoal (packet §3.3 "the strict check", §7.1, §8.8), on one
+    observation `after` against the record's before; `reports` are every watch report since the
+    dispatch (None: unread). 4c.4 calls it per observation of the hold.
 
     §3.1 rules 1 to 4 and 7 (`param_missing`, the evidence count, `id_not_listed`,
-    `outside_scope`, `under_suggestions` by a Menu or ToolTip ancestor); `inside_composer` for a
-    cited element in the sent field; `no_record` without this subgoal's earliest write-ahead
-    record in phase `acting` or `verified`; `param_not_sent` unless the field's pending-text
-    record holds the claim's param span with its digest read back equal ([V2.88] L3; missing or
-    unread fails closed). Then v1's template per cited element (`_template`), from the record's
-    before: [V2.90] (2) the evidence is new after the dispatch, and [V2.91] its name equals the
-    typed text after folding. [V2.94] (1): anything else new or changed in the scope Document
-    outside the cited elements' own subtrees is `extra_effect`. Last, the field reads empty or is
-    gone (`composer_not_cleared`, `composer_unreadable`)."""
+    `outside_scope`, `under_suggestions` by a Menu or ToolTip ancestor); a cited Document is
+    `outside_scope` ([V2.100]); §7.1 ([V2.20]): inside the sent field's nearest landmark when one
+    is observed (`outside_scope`, or `landmarks_unread` when the map lacks the element);
+    `inside_composer` for a cited element in the sent field; `no_record` without this subgoal's
+    earliest write-ahead record in phase `acting` or `verified`; `param_not_sent` unless the
+    field's pending-text record holds the claim's param span with its digest read back equal
+    ([V2.88] L3). [V2.102] SC-08: a window or an outside dialog since the dispatch
+    (`_window_facts`). Then, on two comparable reads (`_comparable`), v1's template per cited
+    element (`_template`, [V2.90] (2), [V2.91]) and the whole proof scope (`_extra_effect`,
+    [V2.101] (1), [V2.102] SC-22). Last, the field reads empty or is gone
+    (`composer_not_cleared`, `composer_unreadable`). [V2.101]: a page or environment condition
+    is a token, never a raise."""
     early = _strict_shape(claim, after, subgoal, scope_document)
     if isinstance(early, Checked):
         return early
     scope_document, span = early
     field = None if sent is None else sent.field
-    tokens, cited = _cited(claim, after, scope_document, field)
+    tokens, cited = _cited(claim, after, scope_document, field, landmarks)
     record = _earliest_record(records, claim.subgoal)
     if record is None:
         tokens.append("no_record")
     if sent is None or sent.span != span or sent.read_back is not True:
         tokens.append("param_not_sent")
+    tokens.extend(_window_facts(reports))
     if record is not None and cited:
-        before = _cut(record.before, scope_document, field)
-        now = _cut(after, scope_document, field)
-        for element in cited:
-            tokens.extend(_template(element, span, before, now, scope_document))
-        tokens.extend(_extra_effect(after, record.before, scope_document, cited))
+        unfit = _comparable(record.before, after, span)
+        tokens.extend(unfit)
+        if not unfit:
+            before = _cut(record.before, scope_document, field)
+            now = _cut(after, scope_document, field)
+            for element in cited:
+                tokens.extend(_template(element, span, before, now, scope_document))
+            back = field_filled is False and _back_to_empty(after, field, empty_digest)
+            scope = _Proved(scope_document, span, cited, field if back else None)
+            tokens.extend(_extra_effect(after, record.before, scope))
     tokens.extend(_composer(after, field, field_filled))
     if tokens or record is None:
         return Checked(None, tuple(dict.fromkeys(tokens)))
     proof = Proof(claim, "strict", frozenset(), preexisting=False, action_id=record.action_key)
     return Checked(proof, ())
+
+
+def composer_digest(snapshot: Snapshot, field: RuntimeId) -> str | None:
+    """[V2.102] SC-22: the field's own subtree as roles and folded names, in tree order, found by
+    the field's RuntimeId (a re-mounted field is another field); None when it is not listed. In
+    memory only, never logged; recorded when the field is seen empty before Steer types."""
+    by_id = {e.id: e for e in snapshot.elements}
+    if all(e.runtime_id != field for e in snapshot.elements):
+        return None
+    rows = [(e.role, comparable(e.name)) for e in snapshot.elements if _inside(e, by_id, field)]
+    return hashlib.sha256(repr(rows).encode()).hexdigest()
+
+
+def _back_to_empty(after: Snapshot, field: RuntimeId | None, recorded: str | None) -> bool:
+    """[V2.102] SC-22: the field's names match what was recorded when it was last seen empty
+    before Steer typed; never seen empty, or not matched, is no exemption."""
+    if field is None or recorded is None:
+        return False
+    return composer_digest(after, field) == recorded
 
 
 def _strict_shape(
@@ -355,11 +412,16 @@ def _strict_shape(
 
 
 def _cited(
-    claim: Claim, after: Snapshot, scope_document: RuntimeId, field: RuntimeId | None
+    claim: Claim,
+    after: Snapshot,
+    scope_document: RuntimeId,
+    field: RuntimeId | None,
+    landmarks: Mapping[RuntimeId, Landmark | None] | None,
 ) -> tuple[list[ClaimToken], list[Element]]:
-    """§3.1 rules 3, 4 and 7 and §3.3 rule 5 per cited id: the tokens, and the in-scope cited
-    elements the template is run for."""
+    """§3.1 rules 3, 4 and 7, §7.1's landmark and §3.3 rule 5 per cited id: the tokens, and the
+    in-scope cited elements the template is run for."""
     by_id = {e.id: e for e in after.elements}
+    mark = _field_landmark(after, field, landmarks)
     tokens: list[ClaimToken] = []
     cited: list[Element] = []
     for eid in dict.fromkeys(claim.evidence):
@@ -367,15 +429,89 @@ def _cited(
         if element is None:
             tokens.append("id_not_listed")
             continue
-        if not _inside(element, by_id, scope_document):
-            tokens.append("outside_scope")
+        if element.role == "Document" or not _inside(element, by_id, scope_document):
+            tokens.append("outside_scope")  # a Document's name is the title, a window fact
             continue
+        if isinstance(mark, str):
+            tokens.append(mark)
+        elif mark is not None and landmarks is not None:
+            tokens.extend(_in_landmark(element, by_id, mark, landmarks))
         if _under_role(element, by_id, OWNING_ROLES):
             tokens.append("under_suggestions")
         if field is not None and _inside(element, by_id, field):
             tokens.append("inside_composer")
         cited.append(element)
     return tokens, cited
+
+
+def _field_landmark(
+    after: Snapshot, field: RuntimeId | None, landmarks: Mapping[RuntimeId, Landmark | None] | None
+) -> Landmark | ClaimToken | None:
+    """§7.1 ([V2.20]): the sent field's nearest landmark when one is observed. A field listed on
+    `after` but missing from the map is `landmarks_unread` ([V2.100]); no map, a field that is
+    gone, or a field with no landmark keep the scope Document."""
+    if landmarks is None or field is None:
+        return None
+    if all(e.runtime_id != field for e in after.elements):
+        return None
+    if field not in landmarks:
+        return "landmarks_unread"
+    return landmarks[field]
+
+
+def _in_landmark(
+    element: Element,
+    by_id: Mapping[int, Element],
+    mark: Landmark,
+    landmarks: Mapping[RuntimeId, Landmark | None],
+) -> list[ClaimToken]:
+    """The cited element sits inside `mark`, by its ancestors or by the landmark map's chain."""
+    if _inside(element, dict(by_id), mark.runtime_id):
+        return []
+    if element.runtime_id not in landmarks:
+        return ["landmarks_unread"]
+    seen: set[RuntimeId] = set()
+    found = landmarks[element.runtime_id]
+    while found is not None and found.runtime_id not in seen:
+        if found.runtime_id == mark.runtime_id:
+            return []
+        seen.add(found.runtime_id)
+        found = landmarks.get(found.runtime_id)
+    return ["outside_scope"]
+
+
+def _window_facts(reports: Sequence[EffectReport] | None) -> list[ClaimToken]:
+    """[V2.102] SC-08: a new window of the target process (`windows_changed`), a dialog outside
+    the scope (`dialog_outside`) or another window read (`window_changed`) in any watch report
+    since the dispatch means not proven; unread windows or no reports are `windows_unread`."""
+    if reports is None:
+        return ["windows_unread"]
+    tokens: list[ClaimToken] = []
+    for report in reports:
+        if "windows" in report.unread:
+            tokens.append("windows_unread")
+        if "windows_changed" in report.tokens:
+            tokens.append("windows_changed")
+        if "unknown:window_changed" in report.tokens:
+            tokens.append("window_changed")
+        if report.dialog_scope == "outside":
+            tokens.append("dialog_outside")
+    return tokens
+
+
+def _comparable(before: Snapshot, after: Snapshot, span: GoalSpan) -> list[ClaimToken]:
+    """[V2.101]: what keeps the template from comparing the two reads is a token, never T1's
+    raise: another window or process (`window_changed`), a clock stepped back
+    (`clock_stepped_back`), a span with no text once folded (`too_short`)."""
+    tokens: list[ClaimToken] = []
+    other_pid = bool(before.pid and after.pid and before.pid != after.pid)
+    if before.hwnd != after.hwnd or other_pid:
+        tokens.append("window_changed")
+    if after.taken_at < before.taken_at:
+        tokens.append("clock_stepped_back")
+    if not comparable(span.text):
+        tokens.append("too_short")
+    return tokens
 
 
 def _composer(after: Snapshot, field: RuntimeId | None, filled: bool | None) -> list[ClaimToken]:
@@ -414,43 +550,94 @@ def _template(
     the whole span, expected = 1)` within the scope Document (T1's folded full-string match,
     `name_matches`), evaluated by `t1.evaluate` unchanged from the record's before; its failure
     reason passes through. On a pass the cited element must be the one it matched: in T1's
-    scope, new after the dispatch (`not_new`) and named the content (`no_match`)."""
+    scope, new after the dispatch (`not_new`) and named the content (`no_match`). A template T1
+    cannot build or evaluate, or a reason it never gave before, is `evaluate_failed`."""
     document = next((e for e in before.elements if e.runtime_id == scope_document), None)
-    if document is None:  # the scope Document is not the one the dispatch was made on
-        return [strict_reason("anchor_vanished")]
-    within = Within(anchor_id=document.id)
-    predicate = Appeared(role=element.role, name_pattern=span.text, within=within)
-    verdict = t1.evaluate(predicate, before, now)
-    if not verdict.holds:
-        reason = str(verdict.evidence.get("reason"))
-        return [strict_reason(reason)]
+    after_document = next((e for e in now.elements if e.runtime_id == scope_document), None)
+    if document is None or after_document is None:  # not the Document the dispatch was made on
+        return ["anchor_vanished"]
+    try:
+        within = Within(anchor_id=document.id)
+        predicate = Appeared(role=element.role, name_pattern=span.text, within=within)
+        verdict = t1.evaluate(predicate, before, now)
+        if not verdict.holds:
+            reason = str(verdict.evidence.get("reason"))
+            return [strict_reason(reason)]
+    except (ValueError, SteerError):
+        return ["evaluate_failed"]
     was = {e.runtime_id for e in before.elements if e.runtime_id}
     if not element.runtime_id or element.runtime_id in was:
         return ["not_new"]
-    after_document = next(e for e in now.elements if e.runtime_id == scope_document)
     scope = resolve_scope(now, Within(anchor_id=after_document.id))
     if element.id not in scope.ids or not name_matches(element.name, span.text, scoped=True):
         return ["no_match"]
     return []
 
 
-def _extra_effect(
-    after: Snapshot, before: Snapshot, scope_document: RuntimeId, cited: Sequence[Element]
-) -> list[ClaimToken]:
-    """[V2.94] (1), #514: any element of the scope Document new or changed since the record's
-    before (§3.1 rule 5's delta, `_present_before`) outside the cited elements' own subtrees;
-    the whole proof scope, never the row, and no word list."""
+@dataclass(frozen=True)
+class _Proved:
+    """What the whole-scope rule exempts: the scope Document, the typed text, the cited
+    elements, and the sent field when it is back in its earlier empty state (SC-22)."""
+
+    scope_document: RuntimeId
+    span: GoalSpan
+    cited: Sequence[Element]
+    empty_field: RuntimeId | None
+
+
+def _extra_effect(after: Snapshot, before: Snapshot, proved: _Proved) -> list[ClaimToken]:
+    """[V2.94] (1), [V2.101] (1), #514: every named element of the scope Document that is new or
+    changed since the record's before, wherever it sits, except the cited elements and their
+    descendants named the typed text after folding (the bubble's own text node), and the sent
+    field's subtree when it is back to its recorded empty state ([V2.102] SC-22). Changed counts
+    a role, name or visibility change (SC-04); elements with no RuntimeId are counted by role,
+    folded name and visibility on both sides of the scope Document, so an equal line before
+    never hides a new one (SC-05). No word list."""
+    now = _scoped(after, proved.scope_document)
+    was = _scoped(before, proved.scope_document)
     by_id = {e.id: e for e in after.elements}
-    own = {r for r in (e.runtime_id for e in cited) if r}
-    was = Observed(snapshot=before)
-    for element in after.elements:
-        if not _inside(element, by_id, scope_document):
+    own = {e.id for e in proved.cited}
+    old = {(e.runtime_id, _look(e)) for e in was if e.runtime_id}
+    unkeyed = Counter(_look(e) for e in was if not e.runtime_id)
+    for element in now:
+        if not comparable(element.name) or _exempt(element, by_id, own, proved):
             continue
-        if any(_inside(element, by_id, root) for root in own):
+        if element.runtime_id:
+            if (element.runtime_id, _look(element)) not in old:
+                return ["extra_effect"]
             continue
-        if not _present_before(element, was):
+        unkeyed[_look(element)] -= 1
+        if unkeyed[_look(element)] < 0:
             return ["extra_effect"]
     return []
+
+
+def _scoped(snapshot: Snapshot, scope_document: RuntimeId) -> list[Element]:
+    by_id = {e.id: e for e in snapshot.elements}
+    return [e for e in snapshot.elements if _inside(e, by_id, scope_document)]
+
+
+def _look(element: Element) -> tuple[str, str, bool, bool]:
+    """What a viewer sees of an element: role, folded name and whether it shows (SC-04)."""
+    return (element.role, comparable(element.name), element.offscreen, element.has_area)
+
+
+def _exempt(element: Element, by_id: Mapping[int, Element], own: set[int], proved: _Proved) -> bool:
+    if element.id in own:
+        return True
+    if proved.empty_field is not None and _inside(element, dict(by_id), proved.empty_field):
+        return True
+    if not name_matches(element.name, proved.span.text, scoped=True):
+        return False
+    seen: set[int] = set()
+    parent = element.parent_id
+    while parent is not None and parent not in seen:
+        if parent in own:
+            return True
+        seen.add(parent)
+        found = by_id.get(parent)
+        parent = None if found is None else found.parent_id
+    return False
 
 
 def _held_back(subgoal: SubgoalFacts) -> Withheld | None:
