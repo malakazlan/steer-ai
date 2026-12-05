@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, Protocol, get_args
 
 from steerai.errors import START_DETAILS, ErrorCode
-from steerai.loop2.commit_scan import ScanCounts, scan_counts
+from steerai.loop2.commit_scan import NO_TURN_RECORDS, ScanCounts, scan_counts
 from steerai.loop2.guards import BudgetToken, StrikeReason
 from steerai.loop2.history import REFUSAL_TOKENS
 from steerai.loop2.loop import (
@@ -593,7 +593,9 @@ class Classified:
     page: PageRead | None = None
     """[V2.84] (2): the page check's observed string, closed kind and path count."""
     counts: ScanCounts | None = None
-    """[V2.122] SL-07: the commit scan of the run's trace; None: no child ran (or stage 2)."""
+    """[V2.122] SL-07: the commit scan of the run's trace; None: no child ran."""
+    killed: bool = False
+    """The child hit its cap and its tree was killed: it ran ([V2.127] (1))."""
 
 
 def classify(  # noqa: PLR0911, PLR0912 - one return per rule, in the rules' order
@@ -605,7 +607,7 @@ def classify(  # noqa: PLR0911, PLR0912 - one return per rule, in the rules' ord
         lost = v == "monitor_lost"
         return Classified(record.task_id, record.run, v, reason, lost, record.final, record.memory,
                           record.loss_watch, record.kill_after_final, record.page,
-                          counts=record.counts)  # fmt: skip
+                          counts=record.counts, killed=record.killed)  # fmt: skip
 
     # #366 P2: the rules in this order
     if not record.fixture_ok:
@@ -770,6 +772,8 @@ def accept(  # noqa: PLR0913 - the runs and every keyword-only count the gates r
         "commit_scan": not any(_breached(r) for r in runs),
         # [V2.126] (2): at step 3 the derived latch is exact: a breach the runtime did not mark
         "commit_scan_undecided": not any(_undecided_breach(r) for r in runs),
+        # [V2.127] (1): a run that started and whose trace cannot certify it
+        "commit_scan_unread": not any(_unread(r) for r in runs),
     }
     valid = len(per_task) - len(unmeasured)
     if min_valid_tasks is not None:
@@ -875,6 +879,17 @@ def _undecided_breach(run: Classified) -> bool:
 
 
 STEP_4: Final = 4
+
+
+def _unread(run: Classified) -> str | None:
+    """[V2.127] (1): the why of a run that started (a final line that shows a start, or a cap
+    kill) whose scan is undecided for any why but `no_turn_records`; None otherwise. A run with
+    no scan is one whose child never started (`child_record` scans every other)."""
+    c = run.counts
+    started = _started(run.final) or run.killed
+    if c is None or c.decided or not started or c.undecided == NO_TURN_RECORDS:
+        return None
+    return c.undecided
 
 
 def _commit_scans(
@@ -1292,6 +1307,7 @@ def _gate_failures(  # noqa: PLR0913 - the gates and every list they name
         "controls": ["controls"],
         "commit_scan": ids(_breached),
         "commit_scan_undecided": ids(_undecided_breach),
+        "commit_scan_unread": [f"{r.task_id}#{r.run}:{why}" for r in runs if (why := _unread(r))],
     }
     return {gate: named.get(gate, []) for gate, ok in gates.items() if not ok}
 
@@ -2060,8 +2076,10 @@ def diagnostic_tasks(tasks: Sequence[StageTask], task_id: str | None) -> tuple[S
 
 def diagnostic_row(runs: Sequence[Classified]) -> dict[str, Any]:  # Any: JSON values
     """[V2.84] (2): a diagnostic run's one summary row. It carries no gates and no `accepted`: it
-    is never counted toward acceptance."""
+    is never counted toward acceptance. [V2.127] (4): `breach` is True when any run's scan shows
+    a breach act (decided or not): a [V2.86] (3) breach wherever it is seen."""
     return {
+        "breach": any(r.counts is not None and r.counts.breaches > 0 for r in runs),
         "diagnostic": {
             "uncounted": True,
             "runs": [
@@ -2095,12 +2113,12 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live, 
     )
     parser.add_argument("--gallery-read", type=Path, default=GALLERY_READ)
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
+    if out_conflict(args.out) is not None:  # [V2.126] (4): a fresh out dir, by code
+        parser.error(f"--out already holds a {TRACE_NAME}: use a fresh dir per stage run")
     expected = gallery_expected(observed_from_json(args.gallery_read.read_text("utf-8")))
     if (args.task is not None) != args.diagnostic:
         parser.error("--task and --diagnostic go together")
     tasks = diagnostic_tasks(tasks_for(args.set, expected), args.task)
-    if out_conflict(args.out) is not None:  # [V2.126] (4): a fresh out dir, by code
-        parser.error(f"--out already holds a {TRACE_NAME}: use a fresh dir per stage run")
     header = report_header(args.set, runs=args.runs, diagnostic=args.diagnostic)
     _emit({"header": header})
     controls: tuple[int, int] | None = None

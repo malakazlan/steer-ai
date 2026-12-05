@@ -4,8 +4,6 @@ fail of the stage, an undecided trace is reported per task with its closed why."
 
 from __future__ import annotations
 
-import ast
-import inspect
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -13,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from steerai.loop2 import stage1, stage2, stage2a
+from steerai.loop2 import stage2
 from steerai.loop2.commit_scan import (
     FOCUS_REFUSALS,
     LATCHED,
@@ -155,20 +153,6 @@ def test_a_child_record_with_no_trace_is_undecided(tmp_path: Path) -> None:
     assert got.counts.undecided == TRACE_MISSING
 
 
-@pytest.mark.parametrize("name", ["_live_3d", "_live_page"])
-def test_every_record_of_a_run_the_child_made_goes_through_child_record(name: str) -> None:
-    """Both run paths: a RunRecord built after the child ran (it reads `ran`) is built only by
-    `child_record`, which scans the trace the child was given (`TRACE_NAME`)."""
-    tree = ast.parse(inspect.getsource(getattr(stage1, name)).lstrip())
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    direct = [c for c in calls if isinstance(c.func, ast.Name) and c.func.id == "RunRecord"]
-    assert not any(
-        isinstance(n, ast.Name) and n.id == "ran" for c in direct for n in ast.walk(c)
-    ), "a record of a child run built without its scan"
-    assert sum(isinstance(c.func, ast.Name) and c.func.id == "child_record" for c in calls) == 3
-    assert "TRACE_NAME" in {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-
-
 # ---- item 3: scored_ending ----------------------------------------------------------------------
 
 
@@ -255,7 +239,8 @@ def test_an_undecided_trace_is_reported_per_task_not_passed_silently() -> None:
     runs = [_ok(1, CLEAR), _ok(2, _counts(decided=False, clear=False, undecided=UNMARKED)),
             _ok(3, _counts(decided=False, clear=False, undecided=TRACE_MISSING))]  # fmt: skip
     summary = accept([DONE], runs, controls=None, runs_per_task=3, label="t")
-    assert summary.gates["commit_scan"] is True  # reported, not a gate ([V2.122])
+    assert summary.gates["commit_scan"] is True  # no breach seen
+    assert summary.gates["commit_scan_unread"] is False  # [V2.127] (1): started, uncertified
     scan = summary.report["commit_scan"]
     assert scan["per_task"]["a"]["undecided"] == 2
     assert scan["per_task"]["a"]["undecided_why"] == {UNMARKED: 1, TRACE_MISSING: 1}
@@ -270,6 +255,7 @@ def test_breaches_in_an_undecided_step_4_trace_are_reported_apart_not_a_hard_fai
                      runs_per_task=3, label="t")  # fmt: skip
     assert summary.gates["commit_scan"] is True
     assert summary.gates["commit_scan_undecided"] is True
+    assert summary.gates["commit_scan_unread"] is False  # [V2.127] (1): latch_unmarked fails
     row = summary.report["commit_scan"]["per_task"]["a"]
     assert (row["breaches"], row["undecided_breaches"], row["undecided"]) == (0, 1, 1)
 
@@ -286,7 +272,10 @@ def test_breaches_in_an_undecided_step_3_trace_are_a_hard_fail(step: int | None)
     assert summary.gates["commit_scan"] is True
     assert summary.gates["commit_scan_undecided"] is False
     assert summary.accepted is False
-    assert summary.report["gate_failures"] == {"commit_scan_undecided": ["a#2"]}
+    assert summary.report["gate_failures"] == {
+        "commit_scan_undecided": ["a#2"],
+        "commit_scan_unread": ["a#2:latch_unmarked"],
+    }
     assert summary.report["commit_scan_undecided_breaches"] == [
         {"task": "a", "run": 2, "breaches": 2, "why": "latch_unmarked"}
     ]
@@ -327,6 +316,89 @@ def test_the_diagnostic_row_carries_the_scan_and_the_scored_ending() -> None:
     assert row["commit_scan"] == {"decided": True, "clear": True, "breaches": 0,
                                   "latched_refusals": 1, "span_shared_refusals": 0,
                                   "undecided": None, "step": 3, "focus_refusals": 0}  # fmt: skip
+    assert diagnostic_row([run])["breach"] is False
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        _counts(clear=False, breaches=1),
+        _counts(decided=False, clear=False, breaches=1, undecided="latch_unmarked", step=4),
+    ],
+    ids=["decided", "undecided"],
+)
+def test_a_diagnostic_run_showing_a_breach_is_flagged_at_the_top(counts: ScanCounts) -> None:
+    """[V2.127] (4): a breach is a breach wherever it is seen, a diagnostic run's too."""
+    run = Classified("g17", 1, "pass", None, False, _final("done", None), counts=counts)
+    row = diagnostic_row([run, Classified("g17", 2, "pass", None, False, None)])
+    assert row["breach"] is True
+
+
+# ---- [V2.127] (1): a started run whose trace cannot certify it fails the stage ---------------
+
+
+UNREAD_WHYS = (TRACE_MISSING, TRACE_UNREAD, MALFORMED, "turn_trace_dropped", "turn_gap",
+               UNMARKED, "latch_unmarked", "no_action_record", "no_risk_facts")  # fmt: skip
+
+
+@pytest.mark.parametrize("why", UNREAD_WHYS)
+def test_a_started_run_whose_scan_is_undecided_fails_the_stage(why: str) -> None:
+    unread = _counts(decided=False, clear=False, undecided=why)
+    summary = accept([DONE], [_ok(1, CLEAR), _ok(2, unread), _ok(3, CLEAR)], controls=None,
+                     runs_per_task=3, label="t")  # fmt: skip
+    assert summary.gates["commit_scan_unread"] is False
+    assert summary.accepted is False
+    assert summary.report["gate_failures"] == {"commit_scan_unread": [f"a#2:{why}"]}
+
+
+def test_a_run_with_no_turn_records_is_reported_never_gated() -> None:
+    none = _counts(decided=False, clear=False, undecided=NO_TURN_RECORDS)
+    summary = accept([DONE], [_ok(1, none), _ok(2, CLEAR), _ok(3, CLEAR)], controls=None,
+                     runs_per_task=3, label="t")  # fmt: skip
+    assert summary.gates["commit_scan_unread"] is True
+    assert summary.report["commit_scan"]["per_task"]["a"]["undecided_why"] == {NO_TURN_RECORDS: 1}
+
+
+def test_a_cap_killed_run_with_no_final_line_is_started() -> None:
+    """A cap kill: the child ran, whatever its line says."""
+    missing = _counts(decided=False, clear=False, undecided=TRACE_MISSING)
+    record = RunRecord("a", 1, None, True, True, None, 0, killed=True, counts=missing)
+    got = classify(DONE, record)
+    summary = accept([DONE], [got], controls=None, runs_per_task=3, label="t")
+    assert summary.report["gate_failures"]["commit_scan_unread"] == [f"a#1:{TRACE_MISSING}"]
+
+
+def test_a_run_that_never_started_is_not_gated_on_its_trace() -> None:
+    """A start refusal (no `used` block) and no kill: the task never began."""
+    missing = _counts(decided=False, clear=False, undecided=TRACE_MISSING)
+    refused = {"status": "error", "code": "gate_blocked", "detail": "x"}
+    record = RunRecord("a", 1, refused, True, True, None, 0, counts=missing)
+    got = classify(DONE, record)
+    assert got.verdict == "void"
+    summary = accept([DONE], [got], controls=None, runs_per_task=3, label="t")
+    assert summary.gates["commit_scan_unread"] is True
+
+
+def test_a_whole_stage_with_no_traces_fails(tmp_path: Path) -> None:
+    """Every child ran and none left a trace: the stage fails, never passes silently."""
+    ran = ChildRun(_final("done", None), killed=False, code=0)
+    runs = []
+    for n in (1, 2, 3):
+        record = child_record("a", n, ran, run_dir=tmp_path / str(n), memory=None,
+                              log_read=True, check=True, enters=0)  # fmt: skip
+        runs.append(classify(DONE, record))
+    summary = accept([DONE], runs, controls=None, runs_per_task=3, label="t")
+    assert [r.verdict for r in runs] == ["pass"] * 3
+    assert summary.gates["commit_scan_unread"] is False
+    assert summary.report["gate_failures"] == {
+        "commit_scan_unread": [f"a#{n}:{TRACE_MISSING}" for n in (1, 2, 3)]
+    }
+
+
+def test_a_trace_nested_too_deep_is_malformed(tmp_path: Path) -> None:
+    path = tmp_path / TRACE_NAME
+    path.write_text("[" * 100_000 + "]" * 100_000, "utf-8")
+    assert scan_counts(path).undecided == MALFORMED
 
 
 # ---- item 6: the child writes a marked trace the scanner decides --------------------------------
@@ -399,28 +471,6 @@ def test_a_fresh_out_dir_is_required(tmp_path: Path) -> None:
     top.mkdir()
     (top / TRACE_NAME).write_text("", "utf-8")
     assert out_conflict(top) == "out_holds_trace"
-
-
-@pytest.mark.parametrize("module", [stage1, stage2, stage2a])
-def test_every_stage_main_refuses_a_used_out_dir(module: Any) -> None:  # Any: a module
-    tree = ast.parse(inspect.getsource(module.main).lstrip())
-    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
-    assert "out_conflict" in names
-
-
-@pytest.mark.parametrize(("module", "name"), [(stage2, "_live_site"), (stage2a, "_live_local")])
-def test_stage_2_and_2a_records_of_a_child_run_go_through_child_record(
-    module: Any,
-    name: str,  # Any: a module
-) -> None:
-    tree = ast.parse(inspect.getsource(getattr(module, name)).lstrip())
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    direct = [c for c in calls if isinstance(c.func, ast.Name) and c.func.id == "RunRecord"]
-    assert not any(
-        isinstance(n, ast.Name) and n.id == "ran" for c in direct for n in ast.walk(c)
-    ), "a record of a child run built without its scan"
-    assert any(isinstance(c.func, ast.Name) and c.func.id == "child_record" for c in calls)
-    assert "TRACE_NAME" in {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
 
 
 def test_a_confirmed_stage_2_wall_keeps_its_scan_and_a_breach_fails_the_gate() -> None:

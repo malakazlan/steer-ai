@@ -31,6 +31,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Final
 
+from steerai.loop2.commit_scan import scan_counts
 from steerai.loop2.stage1 import (
     FLOOR_MB,
     TASK_CAP_S,
@@ -502,7 +503,10 @@ def _live_local(  # pragma: no cover - live
             return child_record(task.task_id, run, ran, run_dir=run_dir, memory=memory,
                                 log_read=log_read, check=check, enters=None)  # fmt: skip
     except (InvalidRun, OSError, TimeoutError, RuntimeError):
-        return RunRecord(task.task_id, run, None, False, False, None, None)
+        # [V2.127] (2): the child may have acted before this (its run raised, or closing the
+        # start did): the record keeps the scan of whatever trace it left
+        return RunRecord(task.task_id, run, None, False, False, None, None,
+                         counts=scan_counts(run_dir / TRACE_NAME))  # fmt: skip
 
 
 def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live, Windows only

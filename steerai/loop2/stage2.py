@@ -248,6 +248,7 @@ def classify_site(task: SiteTask, site: SiteRecord, *, confirmed: bool = False) 
             record.final,
             record.memory,
             counts=record.counts,
+            killed=record.killed,
         )
     return classify(task.stage, record)
 
