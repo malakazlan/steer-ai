@@ -519,6 +519,15 @@ def test_the_element_under_the_point_changing_during_the_check_clicks_nothing(
     assert result.action.evidence["detail"] == "target_moved"
 
 
+def test_fh11_the_click_goes_where_the_cursor_was_checked() -> None:
+    """[V2.125] FH-11, the other half: with a hit check, the button goes down at the cursor
+    position the last look verified, not at the planned point 1 px away."""
+    port, inputs = _rig([TEXT.runtime_id])
+    inputs.cursor_override = (CENTRE[0] + 1, CENTRE[1])
+    port.act(_dispatch("focus", PAGE_DOC))
+    assert inputs.clicks == [inputs.cursor_override]
+
+
 def test_a_focus_on_plain_text_inside_the_document_is_clicked() -> None:
     port, inputs = _rig([TEXT.runtime_id])
     port.act(_dispatch("focus", PAGE_DOC))

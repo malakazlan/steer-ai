@@ -477,16 +477,18 @@ class PhysicalExecutor:
         visible = _visible_part(live, inputs.window_rect(snapshot.hwnd), inputs.screen_rect())
         if visible is None or _aim(live, visible, target.row) != target.point:
             raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, "target_moved")
+        # [V2.125] FH-11: with a hit check, the point checked and clicked is where the cursor is
+        at = target.point if action.hit_check is None else cursor
         self._hit_test(
             target,
             snapshot.hwnd,
             moved_detail="target_moved",
             check=action.hit_check,
-            at=None if action.hit_check is None else cursor,  # [V2.125] FH-11
+            at=None if action.hit_check is None else at,
         )
-        call.send("mouse.click", lambda: inputs.click_at(*target.point))
-        self._last_click = (time.monotonic(), target.point)
-        hit = inputs.runtime_id_at(*target.point)
+        call.send("mouse.click", lambda: inputs.click_at(*at))
+        self._last_click = (time.monotonic(), at)
+        hit = inputs.runtime_id_at(*at)
         evidence["hit_after"] = "target" if hit in target.subtree else "other"
         self._debug.capture("aim", lambda: _aim_record(snapshot, target, hit))
         self._debug.capture("neighbourhood", lambda: _neighbourhood(snapshot, target.element))
