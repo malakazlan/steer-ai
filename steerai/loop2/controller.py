@@ -265,6 +265,10 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "option_evidence (an option of text you typed)",
         "option_evidence (a list option: a choice offered, never content shown)",
     ),
+    (
+        "pay). Code can raise it, never lower it.\n",
+        "pay). Code can raise it, never lower it.\n- Type the text of a send last.\n",
+    ),
 )
 """The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present
 claim, its cite rule and its results ([V2.88] L10, [V2.90] (2)); [V2.91]'s one search line and
@@ -272,7 +276,9 @@ the input_echo legend as [V2.100] widens it (every input word: typed text, acted
 submitted values), which also covers [V2.94] (2)'s generated text; [V2.100] (3)'s option
 line. 4c.4b (packet F2, [V2.103] Q8 and Q14: still controller-s4-1, nothing ran on it): the
 loop guard's `claims_ended` and the strict tier's results, once the runner imports `claims`.
-[V2.105] CR-06 (still controller-s4-1): names equal to the param, and `not_settled`."""
+[V2.105] CR-06 (still controller-s4-1): names equal to the param, and `not_settled`.
+[V2.108] (still controller-s4-1, nothing ran on it): type the text of a send last (while it is
+pending only a type, a focus, a scroll or a wait goes out)."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
 
 
