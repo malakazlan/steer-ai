@@ -446,10 +446,10 @@ class _Turn:
     at: int = 0
     """[V2.67] D: the position in the batch of the action being handled."""
     ratings: dict[int, tuple[Risk, RiskWhy | None]] = field(default_factory=dict)
+    """[V2.67] D: each rated action's tier and the rule that set it, by batch position."""
     facts: dict[int, dict[str, object]] = field(default_factory=dict)
     """[V2.109] (1): each rated action's commit facts, written only where they apply: `submit`
     (the action is a submit of a field's text) and `commit_text` (a send-text guard matched)."""
-    """[V2.67] D: each rated action's tier and the rule that set it, by batch position."""
     traced: bool = False
     """[V2.67] D: this turn's record went to the trace port (or was dropped): once only."""
     watches: list[WatchFacts] = field(default_factory=list)
