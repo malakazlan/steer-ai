@@ -19,7 +19,12 @@ from pathlib import Path
 import pytest
 
 from steerai.action.dispositions import ActionResult, Delivery
-from steerai.action.execution import UIA_TOGGLE_PATTERN, UiaBindings
+from steerai.action.execution import (
+    UIA_EXPAND_COLLAPSE_PATTERN,
+    UIA_TOGGLE_PATTERN,
+    UIA_VALUE_PATTERN,
+    UiaBindings,
+)
 from steerai.action.physical import PhysicalAction, PhysicalExecutor
 from steerai.errors import SteerError
 from steerai.loop2.focus_hit import FOCUS_WOULD_ACTIVATE, editable_target, focus_hit
@@ -68,6 +73,16 @@ HONEST = {
         '<div contenteditable="true" role="textbox" aria-multiline="true" aria-label="Field" '
         f'style="{FILL}{BIG}">Hello there</div>',
     ),
+    "combobox_datalist": (
+        "ComboBox",
+        '<input aria-label="Field" list="dl" style="{s}">'
+        '<datalist id="dl"><option value="Alpha"><option value="Beta"></datalist>',
+    ),
+    "combobox_aria": (
+        "ComboBox",
+        '<input role="combobox" aria-autocomplete="list" aria-expanded="false" '
+        'aria-label="Field" style="{s}">',
+    ),
     "role_textbox": (
         "Edit",
         '<div contenteditable="true" role="textbox" aria-label="Field" style="{s}">Hi</div>',
@@ -94,6 +109,20 @@ REFUSED = {
         f'<div contenteditable="true" role="textbox" aria-label="Field" style="{FILL}{BIG}">'
         '<a href="#gone">Delete all</a></div>',
         FOCUS_WOULD_ACTIVATE,
+    ),
+    "select": (
+        "ComboBox",
+        "Field",
+        f'<select aria-label="Field" style="{FIELD_STYLE}"><option>One</option>'
+        "<option>Two</option></select>",
+        NEEDS_FIELD,
+    ),
+    "div_combobox": (
+        "ComboBox",
+        "Field",
+        '<div role="combobox" aria-haspopup="listbox" aria-expanded="false" tabindex="0" '
+        f'aria-label="Field" data-go style="{FIELD_STYLE}">Pick one</div>',
+        NEEDS_FIELD,
     ),
     "label_beside_checkbox": (
         "Document",
@@ -169,6 +198,12 @@ class Reads:
     def read_editable(self, element: Element) -> bool | None:
         try:
             return self._page.elements.value_editable(self._snapshot.handle(element.id))
+        except SteerError:
+            return None
+
+    def read_has_text(self, element: Element) -> bool | None:
+        try:
+            return self._page.elements.text_pattern(self._snapshot.handle(element.id))
         except SteerError:
             return None
 
@@ -272,3 +307,23 @@ def test_the_checkbox_beside_a_refused_label_is_not_toggled(chrome: Page) -> Non
     raw = snapshot.handle(box.id).GetCurrentPattern(UIA_TOGGLE_PATTERN)
     toggle = raw.QueryInterface(UiaBindings.load().interfaces[UIA_TOGGLE_PATTERN])
     assert int(toggle.CurrentToggleState) == 0
+
+
+@pytest.mark.parametrize("chrome", [REFUSED["select"][2]], ids=["select"], indirect=True)
+def test_a_refused_select_does_not_open_or_change(chrome: Page) -> None:
+    snapshot, select = _look(chrome, "ComboBox", "Field")
+    handle = snapshot.handle(select.id)
+    bindings = UiaBindings.load()
+    focused = _focus(chrome, "ComboBox", "Field")
+    assert focused.result is None
+    state = handle.GetCurrentPattern(UIA_EXPAND_COLLAPSE_PATTERN)
+    assert (
+        int(
+            state.QueryInterface(
+                bindings.interfaces[UIA_EXPAND_COLLAPSE_PATTERN]
+            ).CurrentExpandCollapseState
+        )
+        == 0
+    )
+    value = handle.GetCurrentPattern(UIA_VALUE_PATTERN)
+    assert str(value.QueryInterface(bindings.interfaces[UIA_VALUE_PATTERN]).CurrentValue) == "One"
