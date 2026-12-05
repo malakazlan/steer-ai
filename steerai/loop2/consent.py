@@ -77,8 +77,9 @@ TextFrom = Literal["request", "agent"]
 
 CONTENT_COMMITS: Final[frozenset[Commit]] = frozenset({"send", "submit"})
 """The commits step 4 proves, by the strict `content_present` of their one content param."""
-NOT_IN_STEP_COMMITS: Final[frozenset[Commit]] = frozenset({"delete", "pay"})
-"""[V2.15] Q3: not in 4a to 4d (delete returns in 4e)."""
+NOT_IN_STEP_COMMITS: Final[frozenset[Commit]] = frozenset({"submit", "delete", "pay"})
+"""[V2.15] Q3: not in 4a to 4d (delete returns in 4e); [V2.102] SC-25: step 4 is send only, a
+declared submit is a step limit too (proving one needs its own design, with `content_gone`)."""
 CLICK_OR_PRESS: Final = frozenset({"click", "press"})
 """[V2.17] item 1: the verbs on which a control, consent or billing raise is like a deny word."""
 RETRY_CODES: Final[frozenset[ErrorCode]] = frozenset(
@@ -145,12 +146,12 @@ def commit_refusal(  # noqa: PLR0911, PLR0913 - §3.3's ordered checks over its 
     kinds = _kinds(subgoal_commit, *prior, action_commit)
     if len(kinds) > 1:
         return "commit_conflict"
+    if kinds & NOT_IN_STEP_COMMITS:  # a correct declaration is a step limit, never undeclared
+        return "not_in_step"
     if action_commit not in CONTENT_COMMITS and submits_pending:
         return "commit_undeclared"
     if action_commit == "none" and (raised_by == "deny" or (raised_by and verb in CLICK_OR_PRESS)):
         return "commit_undeclared"
-    if kinds & NOT_IN_STEP_COMMITS:
-        return "not_in_step"
     if action_commit not in CONTENT_COMMITS:
         return None
     if len(params) != 1:
@@ -590,6 +591,8 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     ([V2.92] W3); once a dispatch was called nothing is voided.
     [V2.88] L2: a commit ask shows the full request (`goal`) and the closed reason
     `recipient_unchecked` (Steer did not check the recipient)."""
+    if request.commit in NOT_IN_STEP_COMMITS:  # a correct declaration: a step limit, no strike
+        return GateEnd("refused", "not_in_step", None)
     if request.submits_pending and request.commit not in CONTENT_COMMITS:
         return GateEnd("refused", "commit_undeclared", None)
     refused = steps.checks()
