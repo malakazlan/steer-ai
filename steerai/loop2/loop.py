@@ -27,7 +27,7 @@ from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict
 from steerai.loop2.claims import Phase, Withheld
-from steerai.loop2.consent import GoalRow
+from steerai.loop2.consent import NO_CALLS_LEFT, GoalFailure, GoalRow
 from steerai.loop2.decision import ActionDoc, Decision
 from steerai.loop2.form import (
     ACTING_ROLES,
@@ -417,11 +417,48 @@ class AskPort(Protocol):
     def __call__(self, ask: Ask, /) -> str: ...
 
 
+@dataclass(frozen=True)
+class GoalChecked:
+    """[V2.110] (1): one goal check's result, so the runner's budget can see it: the verdict,
+    the usage (None: unknown, never a guess), the model calls made, the latency, and a closed
+    failure token when the check failed or did not run (then the verdict is `unknown`)."""
+
+    verdict: Verdict
+    usage: TokenUsage | None
+    calls: int
+    latency_ms: float
+    failure: GoalFailure | None = None
+
+    def __post_init__(self) -> None:
+        if self.failure is not None and self.failure not in get_args(GoalFailure):
+            raise ValueError("a goal check failure is a closed token")
+        if self.failure is not None and self.verdict != "unknown":
+            raise ValueError("a failed goal check is unknown, never a match")
+        if self.calls < 0:
+            raise ValueError("calls is never negative")
+        if not self.latency_ms >= 0:
+            raise ValueError("latency is never negative")
+
+
 class GoalCheckPort(Protocol):
     """Packet v2-step4-claims §3.5: the per-action goal check over the request and one row,
     never the listing; its verdict adds reasons to the ask, never approves or blocks."""
 
-    def __call__(self, row: GoalRow, /) -> Verdict: ...
+    def __call__(self, row: GoalRow, /) -> GoalChecked: ...
+
+
+def goal_check_within(port: GoalCheckPort, row: GoalRow, *, calls_left: int) -> GoalChecked:
+    """[V2.110] (4): with no model call left the port is not called: `unknown`, no call, no
+    usage, and the failure `no_calls_left`, so the ask can say the check did not run and why."""
+    if calls_left <= 0:
+        return GoalChecked(
+            "unknown",
+            TokenUsage(input_tokens=0, output_tokens=0),
+            calls=0,
+            latency_ms=0.0,
+            failure=NO_CALLS_LEFT,
+        )
+    return port(row)
 
 
 class LedgerPort(Protocol):
@@ -744,9 +781,9 @@ class Step4Outcome(TaskOutcome):
     action key): decides later whether an automation id can serve as identity."""
     commit_guards: tuple[tuple[str, int], ...] = ()
     """[V2.106], [V2.108]: actions refused `not_in_step` by a send-text guard, by its rule:
-    `subgoal`, `span`, `span_shared` (a submit of a commit's text), `quarantine` (any act but a
-    type, focus, scroll or wait while a send's text is pending), `free_text` (the same while
-    text with no span is pending and a send is declared), `target_name`."""
+    `subgoal`, `span`, `span_shared` (a submit of a commit's text), `latched` ([V2.116]: any act
+    but a type, focus, scroll or wait at R0 or R1 once the task's send-text latch is set),
+    `target_name`."""
 
 
 def type_refusal(

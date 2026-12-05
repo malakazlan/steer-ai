@@ -276,7 +276,7 @@ KEYS: Final = frozenset(
         # each action's declared commit, its rated tier and the rule that set it
         "commit", "risk", "why",
         # [V2.109] (1): written only where they apply (a subgoal's `commit` too)
-        "submit", "commit_text",
+        "submit", "commit_text", "send_text",
         # the decision's shape (`decision_shape`)
         "attempt", "rejections", "subgoals", "closes", "params", "actions", "verb",
         "in_step", "param", "text", "key", "claims", "kind", "evidence", "ask", "stop",
