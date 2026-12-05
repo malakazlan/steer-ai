@@ -532,3 +532,50 @@ def test_other_text_anywhere_blocks_an_enter_send() -> None:
     assert _sent(world) == ["type", "focus", "type", "focus"]
     assert _refusals(outcome) == {"commit_undeclared": 1}
     assert _step4(outcome).unbound_sends == 1
+
+
+# ---- GR-08, [V2.118] (6): one send per task, refused before the subgoals freeze --------------
+
+TWO_SENDS = [
+    SubgoalDoc(id="s1", desc="reply", params={"text": "ok"}, closes="page", commit="send"),
+    SubgoalDoc(id="s2", desc="tell", params={"text": "the shop"}, closes="page", commit="send"),
+]
+
+
+def test_a_first_decision_with_two_sends_is_refused_and_one_redeclare_is_allowed() -> None:
+    world = World(
+        [
+            Decision(subgoals=TWO_SENDS, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, param="text")]),
+        ],
+        effects=[report("own_value")],
+        screen=_screen(),
+    )
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]  # SL-24: nothing went out before the redeclare
+    assert _refusals(outcome) == {"no_strict_shape": 1}
+
+
+def test_a_second_two_send_decision_ends_no_strict_shape() -> None:
+    world = World(
+        [
+            Decision(subgoals=TWO_SENDS, actions=[act("type", target=MESSAGE.id, param="text")]),
+            Decision(subgoals=TWO_SENDS, actions=[act("type", target=MESSAGE.id, param="text")]),
+        ],
+        effects=[report("own_value")],
+        screen=_screen(),
+    )
+    outcome = _run4(world)
+    assert _sent(world) == []
+    assert (outcome.status, outcome.reason) == ("blocked", "no_strict_shape")
+
+
+def test_step_3_keeps_two_send_subgoals_as_before() -> None:
+    world = World(
+        [Decision(subgoals=TWO_SENDS, actions=[act("type", target=MESSAGE.id, param="text")])],
+        effects=[report("own_value")],
+        screen=_screen(),
+    )
+    outcome = _run(world, step=3, goal=REPLY_GOAL)
+    assert _sent(world) == ["type"]
+    assert "no_strict_shape" not in _refusals(outcome)

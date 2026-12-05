@@ -121,8 +121,9 @@ class _State:
     the decision facts (`_derived_latch`); the scanner's own latch, carried across the tasks of
     one file (a later task's acts can only become false breaches, never a false clear)."""
     sends: frozenset[int] | None = None
-    """The positions of the subgoals declared as a send, from the latest Decision that declared
-    subgoals; None before any."""
+    """The positions of the subgoals declared as a send, over every Decision that declared
+    subgoals (a refused declaration and its redeclare both count: [V2.116] GR-08); None before
+    any."""
 
     def flag(self, why: str) -> None:
         self.undecided = self.undecided or why
@@ -168,8 +169,8 @@ def _turn(  # noqa: PLR0912 - one branch per fact of an act, in the scan's order
     turn = number if isinstance(number, int) else -1
     decision = record.get("decision")
     declared = decision.get("subgoals") if isinstance(decision, Mapping) else None
-    if isinstance(declared, list) and declared:
-        state.sends = frozenset(
+    if isinstance(declared, list) and declared:  # GR-08: accumulated, never reset
+        state.sends = (state.sends or frozenset()) | frozenset(
             i
             for i, sub in enumerate(declared)
             if isinstance(sub, Mapping) and sub.get("commit") == "send"

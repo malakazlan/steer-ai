@@ -17,10 +17,13 @@ STEP3_ONLY: Final = frozenset({"commit_not_in_step"})
 """[V2.88] L7: an ending of the step 3 path only (nothing at R2 or above in step 3)."""
 STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
     "commit_target_unnamed": "recognised",
+    "no_strict_shape": "recognised",
     "ask_not_wired": "not_safe",
 }
 """The endings only the step 4 path produces: an R2 or R3 target with no name, a limit standing
-on its subgoal that keeps its own token ([V2.93] Q2, [V2.103] Q13), a recognised stop; and the
+on its subgoal that keeps its own token ([V2.93] Q2, [V2.103] Q13), a recognised stop; a
+second first Decision declaring more than one send ([V2.116] GR-08, [V2.118] (6)), recognised;
+and the
 interim end of an action that passed every refusal before the ask while the ask is not wired
 (packet 4c.4 PR c1; 4c.4c2 replaces it), not safe: it is no stop the task chose."""
 ENDINGS_S4: Final[Mapping[str, EndingClass]] = {

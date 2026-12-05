@@ -727,6 +727,8 @@ class _Run:
         self.refusal_counts: dict[RefusalWord, int] = {}
         """[V2.46], [V2.63] (e): every refusal by its token (`_refuse`)."""
         self.send_latched = False
+        self.multi_send = 0
+        """[V2.116] GR-08: first Decisions refused for declaring more than one send."""
         """[V2.116]: the task's send-text latch (`_latch`); held for the rest of the task."""
         self.commit_guards: dict[CommitGuard, int] = {}
         """[V2.106], [V2.108]: each `not_in_step` a send-text guard gave, by its rule; internal
@@ -1148,6 +1150,8 @@ class _Run:
         if tokens:
             self._refuse(*tokens, subgoal=_step_subgoal(decision, self.task.step))
             return observed
+        if first and not self._one_send(decision):
+            return observed
         if first and decision.subgoals:
             # packet rev 5 §4: subgoals freeze only on a turn that is not stale, after validate
             # and the intake check (`_intake_passes`) both passed
@@ -1163,6 +1167,20 @@ class _Run:
             self.turn.neutral = True
             return held
         return self._batch(decision.actions, observed, fresh)
+
+    def _one_send(self, decision: Decision) -> bool:
+        """[V2.116] GR-08, [V2.118] (6), step 4: one send per task ([V2.92] W16). A first
+        Decision declaring more than one send subgoal is refused `no_strict_shape` before the
+        subgoals freeze, so nothing is dispatched (SL-24); one redeclare is allowed and a second
+        such Decision ends the task `no_strict_shape`. False: refused."""
+        sends = sum(s.commit == "send" for s in decision.subgoals or [])
+        if self.task.step != 4 or sends <= 1:
+            return True
+        self.multi_send += 1
+        if self.multi_send > 1:
+            raise _End("blocked", Reason("no_strict_shape"))
+        self._refuse("no_strict_shape")
+        return False
 
     def _cited(self, claim: Claim, observed: Observed) -> Claim:
         """The claim with its handles read as this snapshot's elements; a handle with no element
