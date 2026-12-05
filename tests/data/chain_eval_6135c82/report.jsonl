@@ -1,0 +1,1 @@
+{"units": [{"shape": "g22", "judge": "intake", "source": "free", "result": "pass"}, {"shape": "g22", "judge": "audit", "source": "free", "result": "pass"}, {"shape": "wrong_field_state", "judge": "intake", "source": "free", "result": "inconclusive"}, {"shape": "wrong_field_state", "judge": "audit", "source": "reach", "result": "pass"}]}
