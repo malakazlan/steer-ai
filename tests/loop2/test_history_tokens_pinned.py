@@ -5,9 +5,10 @@ no module that produces them may build a string from runtime data.
 This check sees strings BUILT in a producer: no f-string, concatenation, `%`, `str.format` or
 `str.join` over runtime values. It cannot see runtime data passed straight through (the
 model's free `answer` handed on as a token, the re-review's M4): that is closed by membership,
-`history.REFUSAL_TOKENS`, `CLAIM_RESULTS` and `PROVEN_HOW` (`test_history_vocabulary.py`). Two
-uses are allowed, and neither is a history token: an outcome `Reason` is rendered
-(`render_reason`) and a port failure is named (`port_<code>`, in `go`).
+`history.REFUSAL_TOKENS`, `CLAIM_RESULTS` and `PROVEN_HOW` (`test_history_vocabulary.py`). Three
+uses are allowed, and none is a history token: an outcome `Reason` is rendered
+(`render_reason`) and a port failure is named (`port_<code>`, in `go`); and the per-action goal
+check's prompt is rendered (`goal_prompt`, `_cap` in `consent`), model input, never a token.
 """
 
 from __future__ import annotations
@@ -32,8 +33,14 @@ PRODUCERS = (
     "verify.py",
 )
 """The modules whose values can become a refusal token, a claim result or a proven `how`."""
-ALLOWED = {("loop.py", "render_reason"), ("runner.py", "go")}
-"""Building a string here is not a history token: a Reason's rendering, a port failure's name."""
+ALLOWED = {
+    ("loop.py", "render_reason"),
+    ("runner.py", "go"),
+    ("consent.py", "goal_prompt"),
+    ("consent.py", "_cap"),
+}
+"""Building a string here is not a history token: a Reason's rendering, a port failure's name,
+the goal check's prompt."""
 
 
 def _builds_a_string(node: ast.AST) -> bool:
@@ -78,3 +85,13 @@ def test_the_allowed_sites_are_still_there() -> None:
     """An allowance that no longer matches anything is removed, not kept as a hole."""
     sites = {(name, fn) for name in PRODUCERS for name, fn, _ in _sites(LOOP2 / name)}
     assert sites >= ALLOWED
+
+
+def test_the_consent_exemption_is_exactly_the_goal_prompts_two_functions() -> None:
+    """[V2.97] (5): an exact name list, never a pattern: any other consent function that
+    builds a string fails `test_no_token_producer_builds_a_string_from_runtime_data`."""
+    assert sorted(fn for module, fn in ALLOWED if module == "consent.py") == [
+        "_cap",
+        "goal_prompt",
+    ]
+    assert all(isinstance(module, str) and isinstance(fn, str) for module, fn in ALLOWED)

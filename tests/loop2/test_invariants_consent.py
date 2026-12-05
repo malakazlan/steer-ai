@@ -4,7 +4,10 @@ v2-step4-claims §3.4, §3.5; [V2.15] Q5, Q6, Q7), refreshed to the refusal kind
 the recheck matches what the ask showed (L4), no dispatch after other input (L5), and the
 scripted no, timeout and state-change cases (L11); and [V2.90] (3): the void only where the
 dispatch was never called, a takeover never relabelled, the answer key's late key-up belonging
-to the bracket. Red on the step 4 stub."""
+to the bracket; and [V2.92] W4, W5, [V2.93] Q1, Q7: after the write-ahead, the input check, the
+acting mark, the last cheap check (input and the foreground window handle) and the kill flag
+right before the dispatch, with the void written in-process on every branch that never
+dispatched."""
 
 from __future__ import annotations
 
@@ -15,10 +18,11 @@ from typing import get_args
 
 import pytest
 
-from steerai.action.dispositions import ActionResult, Delivery
-from steerai.errors import ErrorCode
+from steerai.action.dispositions import ActionResult, Delivery, Step
+from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict, build_prompt
 from steerai.loop2.consent import (
+    KEYS_UP_WAIT_S,
     Consents,
     GateEnd,
     GateRequest,
@@ -39,7 +43,7 @@ from steerai.loop2.task import Commit
 from steerai.orchestrator.contracts import GateDecision, Risk
 from steerai.orchestrator.gate import Ask
 from steerai.orchestrator.ledger import Admission
-from tests.loop2.world_fakes import GOAL, SEND, act, pending
+from tests.loop2.world_fakes import GOAL, SEND, act
 
 KEY = "k-1"
 REQUEST = GateRequest(
@@ -52,6 +56,7 @@ REQUEST = GateRequest(
     text="red shoes",
     text_from="request",
     window="Shop",
+    submits_pending=True,
 )
 
 
@@ -75,8 +80,21 @@ class Script:
     foreground_at_ask: bool = True
     """[V2.88] L4: the bound window was in front just before the ask."""
     raised: bool = True
+    keys_up: bool = True
+    """[V2.97] (2): every key was up within the wait after the yes."""
+    known_ids: set[str] = field(default_factory=set)
+    """[V2.97] (5): the decision ids the ledger already holds."""
+    waits: list[float] = field(default_factory=list)
     """[V2.88] L4: the same window handle is in front after the raise."""
     written: bool = True
+    acting: bool = True
+    """[V2.92] W5: the acting mark was written."""
+    inputs: list[InputClass | None] = field(default_factory=list)
+    """Each input read in turn; `input` once these are used up."""
+    foreground_kept: list[bool] = field(default_factory=list)
+    """[V2.93] Q7: each last check's foreground handle read in turn; the same handle after."""
+    kill_flags: list[bool] = field(default_factory=list)
+    """[V2.92] W4: each kill flag read in turn; not set after."""
     request: GateRequest = field(default_factory=lambda: REQUEST)
     events: list[str] = field(default_factory=list)
     asks: list[Ask] = field(default_factory=list)
@@ -107,22 +125,43 @@ class Script:
         self.events.append("raise_window")
         return self.raised
 
+    def _keys_up(self, wait_s: float) -> bool:
+        self.events.append("keys_up")
+        self.waits.append(wait_s)
+        return self.keys_up
+
+    def known(self, decision_id: str) -> bool:
+        self.events.append("id_check")
+        return decision_id in self.known_ids
+
     def _after(self) -> GateRequest | RefusalToken:
         self.events.append("after_yes")
         if self.after is not None:
             return self.after
         return self.request if self.recheck is None else self.recheck
 
-    def _write(self, decision: GateDecision) -> bool:  # noqa: ARG002 - the GateSteps shape
+    def write_ahead(self, decision: GateDecision) -> bool:  # noqa: ARG002 - the port's shape
         self.events.append("write_ahead")
         return self.written
 
+    def mark_acting(self, decision: GateDecision) -> bool:  # noqa: ARG002 - the port's shape
+        self.events.append("mark_acting")
+        return self.acting
+
+    def void(self, decision: GateDecision) -> None:  # noqa: ARG002 - the port's shape
+        self.events.append("void")
+
     def _input(self) -> InputClass | None:
         self.events.append("input_check")
-        return self.input
+        return self.inputs.pop(0) if self.inputs else self.input
 
-    def _void(self, decision: GateDecision) -> None:  # noqa: ARG002 - the GateSteps shape
-        self.events.append("void")
+    def _foreground(self) -> bool:
+        self.events.append("foreground_check")
+        return self.foreground_kept.pop(0) if self.foreground_kept else True
+
+    def _killed(self) -> bool:
+        self.events.append("kill_check")
+        return self.kill_flags.pop(0) if self.kill_flags else False
 
     def _dispatch(self, decision: GateDecision) -> ActionResult:
         self.events.append("dispatch")
@@ -138,11 +177,13 @@ class Script:
             goal_check=self._goal,
             ask=self._ask,
             foreground_at_ask=self.foreground_at_ask,
+            keys_released=self._keys_up,
             raise_window=self._raise,
             after_yes=self._after,
-            write_ahead=self._write,
+            ledger=self,
             input_since_answer=self._input,
-            void=self._void,
+            same_foreground=self._foreground,
+            killed=self._killed,
             dispatch=self._dispatch,
         )
 
@@ -165,16 +206,24 @@ ORDER = [
     "checks",
     "admit",
     "goal_check",
+    "id_check",
     "ask",
+    "keys_up",
     "raise_window",
     "after_yes",
     "write_ahead",
     "input_check",
+    "mark_acting",
+    "input_check",
+    "foreground_check",
+    "kill_check",
     "dispatch",
 ]
+"""[V2.92] W5, [V2.93] Q7: after the write-ahead, the input check, the acting mark, the last
+cheap check (the input, then the foreground window handle), the kill flag, the dispatch."""
+LAST_CHECK = ["input_check", "foreground_check", "kill_check"]
 
 
-@pending("§3.4, [V2.88] L4, L5: checks to dispatch, raise and input check included", step=4)
 def test_a_yes_runs_every_step_in_order_and_dispatches_once() -> None:
     script = Script()
     end = run(script)
@@ -182,7 +231,6 @@ def test_a_yes_runs_every_step_in_order_and_dispatches_once() -> None:
     assert len(script.dispatched) == 1
 
 
-@pending("§8.3, [V2.15] Q6: the same answer rule for R2 and R3", step=4)
 @pytest.mark.parametrize("risk", ["R2", "R3"])
 def test_every_r2_and_r3_action_asks_in_bootstrap_mode(risk: Risk) -> None:
     script = Script()
@@ -191,7 +239,6 @@ def test_every_r2_and_r3_action_asks_in_bootstrap_mode(risk: Risk) -> None:
     assert script.asks[0].risk == risk
 
 
-@pending("§3.4 steps 3 and 4: a refused check asks nothing and dispatches nothing", step=4)
 @pytest.mark.parametrize(
     "token", ["commit_undeclared", "no_strict_shape", "not_in_step", "composer_differs"]
 )
@@ -202,7 +249,6 @@ def test_a_failed_check_refuses_before_the_ledger_and_the_ask(token: RefusalToke
     assert script.events == ["checks"]
 
 
-@pending("§8.4, §3.4 step 5: a key closed done refuses done_already with no ask", step=4)
 def test_a_done_key_refuses_done_already_without_a_goal_check_or_an_ask() -> None:
     script = Script(admission="done")
     end = run(script)
@@ -210,21 +256,18 @@ def test_a_done_key_refuses_done_already_without_a_goal_check_or_an_ask() -> Non
     assert script.events == ["checks", "admit"]
 
 
-@pending("§8.4: an unknown outcome confirms, never re-sends", step=4)
 def test_a_key_after_an_unknown_outcome_asks_with_previous_attempt() -> None:
     script = Script(admission="confirm")
     run(script)
     assert script.asks[0].previous_attempt is not None
 
 
-@pending("§8.4: an unknown outcome confirms, never re-sends", step=4)
 def test_a_key_after_an_unknown_outcome_never_dispatches_without_a_new_yes() -> None:
     script = Script(admission="confirm", answer=lambda _ask: "no")
     run(script)
     assert script.dispatched == []
 
 
-@pending("§3.4 step 8: a no ends the task blocked, user_declined", step=4)
 @pytest.mark.parametrize("answer", ["no", "no:{id}"])
 def test_a_no_ends_blocked_user_declined(answer: str) -> None:
     script = Script(answer=lambda ask: answer.format(id=ask.decision_id))
@@ -234,7 +277,6 @@ def test_a_no_ends_blocked_user_declined(answer: str) -> None:
     assert script.dispatched == []
 
 
-@pending("§3.4 step 8, [V2.15] Q7: no answer ends the task paused, unanswered", step=4)
 def test_no_answer_ends_paused_unanswered() -> None:
     script = Script(answer=lambda _ask: "unanswered")
     end = run(script)
@@ -242,7 +284,6 @@ def test_no_answer_ends_paused_unanswered() -> None:
     assert script.dispatched == []
 
 
-@pending("§3.4 step 8: the kill switch ends the task stopped, killed", step=4)
 def test_the_kill_switch_ends_stopped_killed() -> None:
     script = Script(answer=lambda _ask: "killed")
     end = run(script)
@@ -250,7 +291,6 @@ def test_the_kill_switch_ends_stopped_killed() -> None:
     assert script.dispatched == []
 
 
-@pending("§8.3 only an exact yes for the open ask consents", step=4)
 @pytest.mark.parametrize("answer", ["y", "Yes", "yes ", "", "yes:d-000000000000", "ok"])
 def test_anything_but_an_exact_yes_never_dispatches(answer: str) -> None:
     script = Script(answer=lambda _ask: answer)
@@ -259,7 +299,6 @@ def test_anything_but_an_exact_yes_never_dispatches(answer: str) -> None:
     assert "write_ahead" not in script.events
 
 
-@pending("[V2.15] Q6: a yes is used once per action key", step=4)
 def test_a_yes_for_an_earlier_decision_never_dispatches_again() -> None:
     first = Script()
     consents = Consents()
@@ -270,7 +309,6 @@ def test_a_yes_for_an_earlier_decision_never_dispatches_again() -> None:
     assert second.dispatched == []
 
 
-@pending("§3.4 step 9 screen_changed_during_ask ([v2.24])", step=4)
 @pytest.mark.parametrize("token", ["screen_changed_during_ask", "not_foreground"])
 def test_a_failed_after_yes_check_refuses_and_dispatches_nothing(token: RefusalToken) -> None:
     script = Script(after=token)
@@ -280,7 +318,6 @@ def test_a_failed_after_yes_check_refuses_and_dispatches_nothing(token: RefusalT
     assert script.dispatched == []
 
 
-@pending("[V2.88] L4: risk and form facts are recomputed after the yes", step=4)
 @pytest.mark.parametrize(
     "recheck",
     [
@@ -302,7 +339,6 @@ def test_any_change_from_what_the_ask_showed_is_screen_changed_during_ask(
     assert script.dispatched == []
 
 
-@pending("[V2.88] L4: a yes is consumed only by a dispatch whose recheck matched", step=4)
 def test_a_yes_voided_by_a_changed_recheck_is_never_spent_later() -> None:
     consents = Consents()
     script = Script(recheck=dataclasses.replace(REQUEST, risk="R3"))
@@ -311,7 +347,6 @@ def test_a_yes_voided_by_a_changed_recheck_is_never_spent_later() -> None:
     assert consents.spend(decision_id=asked, action_key=KEY) is False
 
 
-@pending("[V2.90] (3): input after the answer ends the task as a takeover, record voided", step=4)
 @pytest.mark.parametrize("who", ["takeover", "other_steer_input"])
 def test_input_after_the_answer_ends_as_a_takeover_and_voids_the_record(who: InputClass) -> None:
     script = Script(input=who)
@@ -322,7 +357,6 @@ def test_input_after_the_answer_ends_as_a_takeover_and_voids_the_record(who: Inp
     assert script.dispatched == []
 
 
-@pending("[V2.90] (3): a takeover is never relabelled as a failed check or raise", step=4)
 @pytest.mark.parametrize(
     "script",
     [
@@ -341,7 +375,6 @@ def test_a_failed_recheck_with_input_since_the_answer_ends_as_a_takeover(script:
     assert script.dispatched == []
 
 
-@pending("[V2.90] (3): screen_changed_during_ask only for a differing recheck, no input", step=4)
 def test_a_failed_recheck_without_input_is_screen_changed_during_ask() -> None:
     script = Script(recheck=dataclasses.replace(REQUEST, name="Send all"), input=None)
     end = run(script)
@@ -349,7 +382,6 @@ def test_a_failed_recheck_without_input_is_screen_changed_during_ask() -> None:
     assert REFUSAL_KIND["screen_changed_during_ask"] == "world"
 
 
-@pending("[V2.90] (3): a voided yes is consumed, a new attempt needs a new ask", step=4)
 def test_a_new_attempt_after_a_void_needs_a_new_ask() -> None:
     consents = Consents()
     first = Script(input="takeover")
@@ -362,7 +394,6 @@ def test_a_new_attempt_after_a_void_needs_a_new_ask() -> None:
     assert again.events.count("ask") == 1, "the new attempt asks again"
 
 
-@pending("[V2.90] (3): the void is written only where the dispatch was never called", step=4)
 @pytest.mark.parametrize(
     "script",
     [
@@ -386,31 +417,26 @@ ENTER = 0x0D
 A_KEY = 0x41
 
 
-@pending("[V2.90] (3): the answer key's key-up after the bracket closes is the bracket's", step=4)
 def test_the_answer_keys_late_key_up_is_not_input() -> None:
     events = [InputEvent(ENTER, down=True, in_bracket=True), InputEvent(ENTER, False, False)]
     assert input_after_answer(events) is False
 
 
-@pending("[V2.88] L5: a key pressed after the bracket closes is input", step=4)
 def test_a_key_down_after_the_bracket_is_input() -> None:
     events = [InputEvent(ENTER, down=True, in_bracket=True), InputEvent(A_KEY, True, False)]
     assert input_after_answer(events) is True
 
 
-@pending("[V2.88] L5: a key-up of a key never pressed in the bracket is input", step=4)
 def test_a_key_up_of_another_key_after_the_bracket_is_input() -> None:
     events = [InputEvent(ENTER, down=True, in_bracket=True), InputEvent(A_KEY, False, False)]
     assert input_after_answer(events) is True
 
 
-@pending("[V2.88] L5: a pointer event after the bracket closes is input", step=4)
 def test_a_pointer_event_after_the_bracket_is_input() -> None:
     events = [InputEvent(ENTER, down=True, in_bracket=True), InputEvent(None, True, False)]
     assert input_after_answer(events) is True
 
 
-@pending("[V2.88] L5: input to Steer's own ask window is the bracket's", step=4)
 def test_input_inside_the_bracket_is_not_input() -> None:
     events = [InputEvent(A_KEY, True, True), InputEvent(A_KEY, False, True)]
     assert input_after_answer(events) is False
@@ -419,16 +445,14 @@ def test_input_inside_the_bracket_is_not_input() -> None:
 # ---- the raise after a yes ([V2.88] L4) ------------------------------------------------------
 
 
-@pending("[V2.88] L4: the window is raised once, only after a yes", step=4)
 def test_a_yes_raises_the_window_once_before_the_recheck() -> None:
     script = Script()
     run(script)
     assert script.events.count("raise_window") == 1
-    assert script.events.index("raise_window") == script.events.index("ask") + 1
+    assert script.events.index("raise_window") == script.events.index("keys_up") + 1
     assert script.events.index("raise_window") < script.events.index("after_yes")
 
 
-@pending("[V2.88] L4: no raise without a yes", step=4)
 @pytest.mark.parametrize("answer", ["no", "unanswered", "killed", "y"])
 def test_no_yes_never_raises_the_window(answer: str) -> None:
     script = Script(answer=lambda _ask: answer)
@@ -436,14 +460,12 @@ def test_no_yes_never_raises_the_window(answer: str) -> None:
     assert "raise_window" not in script.events
 
 
-@pending("[V2.88] L4: no raise when the window was not in front before the ask", step=4)
 def test_a_window_not_in_front_before_the_ask_is_never_raised() -> None:
     script = Script(foreground_at_ask=False)
     run(script)
     assert "raise_window" not in script.events
 
 
-@pending("[V2.88] L4: no second raise, and none after a failed recheck", step=4)
 @pytest.mark.parametrize(
     "script",
     [
@@ -460,7 +482,6 @@ def test_a_failed_recheck_is_never_followed_by_a_raise(script: Script) -> None:
     assert script.dispatched == []
 
 
-@pending("[V2.88] L4: another window handle in front after the raise is not_foreground", step=4)
 def test_a_different_handle_after_the_raise_is_not_foreground() -> None:
     script = Script(raised=False)
     end = run(script)
@@ -470,7 +491,6 @@ def test_a_different_handle_after_the_raise_is_not_foreground() -> None:
     assert script.dispatched == []
 
 
-@pending("[V2.88] L11: the scripted no, timeout and state change each dispatch nothing", step=4)
 @pytest.mark.parametrize(
     "script",
     [
@@ -487,7 +507,6 @@ def test_a_scripted_no_timeout_or_state_change_dispatches_nothing(script: Script
     assert "write_ahead" not in script.events
 
 
-@pending("[V2.88] L2: the ask shows the full request and the unchecked recipient", step=4)
 @pytest.mark.parametrize("commit", ["send", "submit"])
 def test_a_commit_ask_shows_the_full_request_and_that_the_recipient_was_not_checked(
     commit: Commit,
@@ -499,7 +518,6 @@ def test_a_commit_ask_shows_the_full_request_and_that_the_recipient_was_not_chec
     assert "recipient_unchecked" in ask.reasons
 
 
-@pending("§8.4: a failed write-ahead dispatches nothing and ends blocked", step=4)
 def test_a_failed_write_ahead_ends_blocked_wal_unavailable() -> None:
     script = Script(written=False)
     end = run(script)
@@ -507,23 +525,277 @@ def test_a_failed_write_ahead_ends_blocked_wal_unavailable() -> None:
     assert script.dispatched == []
 
 
-@pending("§8.4: the dispatch carries the decision bound to the action key", step=4)
 def test_the_dispatched_decision_is_bound_to_the_action_key() -> None:
     script = Script()
     run(script)
     assert script.dispatched[0].action_key == KEY
 
 
-@pending("§8.5: generated text at R2 asks and says the agent wrote it", step=4)
 def test_generated_text_is_asked_with_the_generated_reason() -> None:
     script = Script()
     run(script, dataclasses.replace(REQUEST, text_from="agent"))
     assert "generated_text" in script.asks[0].reasons
 
 
+# ---- the last check before the dispatch ([V2.92] W4, W5; [V2.93] Q1, Q7) ----------------------
+
+
+def test_the_acting_mark_comes_after_the_input_check_and_before_the_last_check() -> None:
+    script = Script()
+    run(script)
+    after = script.events[script.events.index("write_ahead") + 1 :]
+    assert after == ["input_check", "mark_acting", *LAST_CHECK, "dispatch"]
+
+
+def test_input_before_the_acting_mark_voids_without_marking_acting() -> None:
+    script = Script(input="takeover")
+    run(script)
+    assert "mark_acting" not in script.events
+
+
+@pytest.mark.parametrize("who", ["takeover", "other_steer_input"])
+def test_input_at_the_last_check_voids_the_record_and_dispatches_nothing(who: InputClass) -> None:
+    """[V2.93] Q7: input in the gap the acting write takes still stops the dispatch."""
+    script = Script(inputs=[None, who])
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", who, "stopped")
+    assert script.events[-3:] == ["mark_acting", "input_check", "void"]
+    assert script.dispatched == []
+
+
+def test_another_foreground_handle_at_the_last_check_voids_and_is_not_foreground() -> None:
+    script = Script(foreground_kept=[False])
+    end = run(script)
+    assert (end.kind, end.token) == ("refused", "not_foreground")
+    assert script.events[-2:] == ["foreground_check", "void"]
+    assert script.dispatched == []
+
+
+def test_input_and_another_handle_at_the_last_check_end_as_the_input_never_relabelled() -> None:
+    """[V2.90] (3): a takeover is never relabelled, so the input is read before the handle."""
+    script = Script(inputs=[None, "takeover"], foreground_kept=[False])
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", "takeover", "stopped")
+    assert script.events.count("void") == 1
+    assert script.dispatched == []
+
+
+def test_the_kill_flag_after_the_acting_mark_voids_in_process_and_ends_killed() -> None:
+    """[V2.92] W4, [V2.93] Q1: a kill handled before the dispatch call writes the void itself."""
+    script = Script(kill_flags=[True])
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", "killed", "stopped")
+    assert script.events[-2:] == ["kill_check", "void"]
+    assert script.dispatched == []
+
+
+def test_the_kill_flag_is_read_after_the_acting_mark_and_right_before_the_dispatch() -> None:
+    script = Script()
+    run(script)
+    kill = script.events.index("kill_check")
+    assert script.events.index("mark_acting") < kill
+    assert script.events[kill + 1] == "dispatch"
+
+
+def test_a_failed_acting_mark_ends_blocked_wal_unavailable_and_dispatches_nothing() -> None:
+    """Fail closed: the record stays open on disk, so the next start refuses ([V2.93] Q1)."""
+    script = Script(acting=False)
+    end = run(script)
+    assert (end.kind, end.status, end.token) == ("ended", "blocked", "wal_unavailable")
+    assert script.events[-1] == "mark_acting", "[V2.97] (4): no further write is tried"
+    assert script.dispatched == []
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        Script(inputs=[None, "takeover"]),
+        Script(foreground_kept=[False]),
+        Script(kill_flags=[True]),
+        Script(input="takeover"),
+    ],
+    ids=["input", "foreground", "killed", "input_before_acting"],
+)
+def test_a_yes_voided_before_the_dispatch_is_never_spent_again(script: Script) -> None:
+    consents = Consents()
+    run(script, consents=consents)
+    asked = script.asks[0].decision_id
+    assert consents.spend(decision_id=asked, action_key=KEY) is False
+
+
+def test_the_local_retry_repeats_the_last_check_and_not_the_acting_mark() -> None:
+    """[V2.92] W3: the retry repeats the last check; the one yes and the one record cover it."""
+    script = Script(results=[LEFT])
+    run(script)
+    first = script.events.index("dispatch")
+    assert script.events[first + 1 :] == [*LAST_CHECK, "dispatch"]
+    assert script.events.count("mark_acting") == 1
+
+
+@pytest.mark.parametrize(
+    ("script", "token", "status"),
+    [
+        (Script(results=[LEFT], foreground_kept=[True, False]), "not_foreground", None),
+        (Script(results=[LEFT], kill_flags=[False, True]), "killed", "stopped"),
+        (Script(results=[LEFT], inputs=[None, None, "takeover"]), "takeover", "stopped"),
+    ],
+    ids=["foreground", "killed", "input"],
+)
+def test_a_failed_last_check_before_the_retry_sends_nothing_more_and_voids_nothing(
+    script: Script, token: str, status: str | None
+) -> None:
+    """The first dispatch was called, so its record is never voided ([V2.90] (3))."""
+    end = run(script)
+    assert (end.token, end.status) == (token, status)
+    assert script.events.count("dispatch") == 1
+    assert "void" not in script.events
+    assert end.result == LEFT, "the runner closes the record with the first result"
+
+
+class _VoidFails(Script):
+    def void(self, decision: GateDecision) -> None:  # noqa: ARG002 - the port's shape
+        self.events.append("void")
+        raise SteerError(ErrorCode.GATE_BLOCKED, "wal_unavailable")
+
+
+def test_a_void_that_cannot_be_written_raises_and_dispatches_nothing() -> None:
+    """The port raises when it cannot write the void: the pass does not swallow it, so the
+    caller gets the error (not the takeover end) and the open record refuses the next start."""
+    script = _VoidFails(input="takeover")
+    with pytest.raises(SteerError, match="wal_unavailable"):
+        run(script)
+    assert script.dispatched == []
+
+
+def test_a_dispatched_end_carries_the_last_result() -> None:
+    script = Script(results=[LEFT])
+    end = run(script)
+    assert end.result == ActionResult(verb="click", delivery=Delivery.DELIVERED_VERIFIED)
+
+
+def test_an_end_before_the_dispatch_carries_no_result() -> None:
+    assert run(Script(foreground_kept=[False])).result is None
+
+
+# ---- [V2.97]: the send invariant, keys up before the raise, fresh decision ids ---------------
+
+
+def test_an_undeclared_action_that_submits_the_pending_text_is_refused_before_anything() -> None:
+    """[V2.97] (1): no path dispatches a send without the send checks; code classed it as
+    submitting the pending text and the model declared no send or submit."""
+    script = Script()
+    end = run(script, dataclasses.replace(REQUEST, commit="none"))
+    assert (end.kind, end.token) == ("refused", "commit_undeclared")
+    assert script.events == []
+
+
+@pytest.mark.parametrize("commit", ["send", "submit"])
+def test_a_declared_send_that_submits_the_pending_text_runs_the_send_checks(
+    commit: Commit,
+) -> None:
+    script = Script(checks="send_not_typed")
+    end = run(script, dataclasses.replace(REQUEST, commit=commit))
+    assert (end.kind, end.token) == ("refused", "send_not_typed")
+    assert script.events == ["checks"]
+
+
+def test_the_window_is_raised_only_after_every_key_is_up() -> None:
+    """[V2.97] (2): a held answer key could repeat into the raised window."""
+    script = Script()
+    run(script)
+    assert script.events.index("keys_up") < script.events.index("raise_window")
+    assert script.waits == [KEYS_UP_WAIT_S]
+
+
+def test_keys_still_down_after_the_wait_are_a_world_refusal_with_nothing_dispatched() -> None:
+    """[V2.99] (1): no raise, no write, no dispatch; a world refusal, no strike."""
+    script = Script(keys_up=False)
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("refused", "keys_held", None)
+    assert REFUSAL_KIND["keys_held"] == "world"
+    assert "raise_window" not in script.events
+    assert "write_ahead" not in script.events
+    assert script.dispatched == []
+
+
+def test_a_second_keys_held_in_a_row_ends_the_task_and_the_new_attempt_asked_again() -> None:
+    """[V2.99] (1): a second `keys_held` in a row ends the task with that reason (no loop)."""
+    consents = Consents()
+    first, second = Script(keys_up=False), Script(keys_up=False)
+    run(first, consents=consents)
+    end = run(second, consents=consents)
+    assert (end.kind, end.token, end.status) == ("ended", "keys_held", "stopped")
+    assert len(second.asks) == 1, "the new attempt asked again"
+    assert second.asks[0].decision_id != first.asks[0].decision_id
+    assert second.dispatched == []
+
+
+@pytest.mark.parametrize(
+    "between",
+    [Script(), Script(answer=lambda _ask: "no"), Script(checks="commit_conflict")],
+    ids=["dispatched", "declined", "refused_other"],
+)
+def test_keys_held_counts_only_in_a_row(between: Script) -> None:
+    consents = Consents()
+    run(Script(keys_up=False), consents=consents)
+    run(between, consents=consents)
+    end = run(Script(keys_up=False), consents=consents)
+    assert (end.kind, end.token) == ("refused", "keys_held")
+
+
+def test_keys_still_down_with_input_since_the_answer_end_as_the_input() -> None:
+    script = Script(keys_up=False, input="takeover")
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", "takeover", "stopped")
+    assert script.dispatched == []
+
+
+def test_a_yes_with_keys_still_down_is_never_spent_later() -> None:
+    consents = Consents()
+    script = Script(keys_up=False)
+    run(script, consents=consents)
+    assert consents.spend(decision_id=script.asks[0].decision_id, action_key=KEY) is False
+
+
+@pytest.mark.parametrize("answer", ["no", "unanswered", "killed"])
+def test_no_yes_never_waits_for_the_keys(answer: str) -> None:
+    script = Script(answer=lambda _ask: answer)
+    run(script)
+    assert "keys_up" not in script.events
+
+
+def test_the_new_decision_id_is_checked_against_the_ledger_before_the_ask() -> None:
+    script = Script()
+    run(script)
+    assert script.events.index("id_check") == script.events.index("ask") - 1
+
+
+class _Known(Script):
+    def known(self, decision_id: str) -> bool:
+        self.events.append("id_check")
+        self.known_ids.add(decision_id)
+        return True
+
+
+def test_a_decision_id_the_ledger_already_holds_asks_nothing_and_dispatches_nothing() -> None:
+    """[V2.97] (5): fail closed on a reused id; nothing is asked, written or dispatched."""
+    script = _Known()
+    with pytest.raises(SteerError, match="decision_id_reused"):
+        run(script)
+    assert script.asks == []
+    assert "write_ahead" not in script.events
+    assert script.dispatched == []
+
+
 # ---- refusal kinds ([V2.74]) -----------------------------------------------------------------
 
-WORLD = ("not_foreground", "screen_changed_during_ask", "composer_unreadable", "composer_differs")
+WORLD = (
+    "not_foreground",
+    "screen_changed_during_ask",
+    "composer_unreadable",
+    "composer_differs",
+    "keys_held",
+)
 
 
 def test_every_gate_refusal_token_declares_its_kind() -> None:
@@ -536,7 +808,6 @@ def test_the_world_facts_at_the_ask_are_world_and_done_already_is_a_model_fault(
     assert REFUSAL_KIND["done_already"] == "model"
 
 
-@pending("[V2.74], [V2.88] L8: every gate refusal's kind is the table's but one", step=4)
 @pytest.mark.parametrize("token", get_args(RefusalToken))
 @pytest.mark.parametrize("on_row", [True, False])
 def test_every_refusal_kind_is_the_declared_one_but_an_off_row_commit_undeclared(
@@ -551,14 +822,12 @@ def test_every_refusal_kind_is_the_declared_one_but_an_off_row_commit_undeclared
 # ---- the goal check ([V2.15] Q5, packet §3.5) -----------------------------------------------
 
 
-@pending("[V2.15] Q5: the goal check never approves; serves still asks", step=4)
 def test_a_serving_verdict_still_asks() -> None:
     script = Script(verdict="serves")
     run(script)
     assert len(script.asks) == 1
 
 
-@pending("[V2.15] Q5: contrary asks with goal_contrary, never blocks", step=4)
 def test_a_contrary_verdict_asks_and_a_yes_still_dispatches() -> None:
     script = Script(verdict="contrary")
     end = run(script)
@@ -566,7 +835,6 @@ def test_a_contrary_verdict_asks_and_a_yes_still_dispatches() -> None:
     assert end.kind == "dispatched"
 
 
-@pending("[V2.15] Q5: every verdict asks, none blocks", step=4)
 @pytest.mark.parametrize("verdict", ["serves", "unrelated", "contrary", "unknown"])
 def test_no_verdict_blocks(verdict: Verdict) -> None:
     script = Script(verdict=verdict)
@@ -574,7 +842,6 @@ def test_no_verdict_blocks(verdict: Verdict) -> None:
     assert end.kind == "dispatched"
 
 
-@pending("§3.5 the reason token per verdict", step=4)
 @pytest.mark.parametrize(
     ("verdict", "reasons"),
     [
@@ -588,14 +855,12 @@ def test_each_verdict_maps_to_its_reason(verdict: Verdict, reasons: tuple[str, .
     assert goal_reasons(verdict) == reasons
 
 
-@pending("§3.5: the goal check sees one row, never the listing or the history", step=4)
 def test_the_goal_row_holds_only_the_action_facts() -> None:
     row = goal_row(act("click", target=SEND.id), SEND, text=None, text_from=None)
     assert set(dataclasses.asdict(row)) == {"verb", "commit", "role", "name", "text", "text_from"}
     assert (row.verb, row.role, row.name) == ("click", SEND.role, SEND.name)
 
 
-@pending("§3.5: the goal check reuses v1's goal-match system prompt unchanged", step=4)
 def test_the_goal_prompt_keeps_the_v1_system_prompt_and_fences_the_row() -> None:
     row = GoalRow(
         verb="click", commit="send", role="Button", name="Send", text=None, text_from=None
@@ -606,7 +871,6 @@ def test_the_goal_prompt_keeps_the_v1_system_prompt_and_fences_the_row() -> None
     assert "Send" in user
 
 
-@pending("§3.4 step 6: the goal check gets the row of the action asked about", step=4)
 def test_the_goal_check_sees_the_asked_actions_row() -> None:
     script = Script()
     run(script)
@@ -616,7 +880,6 @@ def test_the_goal_check_sees_the_asked_actions_row() -> None:
 # ---- [V2.25] (c): v1's one local retry reuses the record and the answer ----------------------
 
 
-@pending("[V2.25] (c), §8.4: nothing sent is retried once under the same record and answer", step=4)
 @pytest.mark.parametrize("risk", ["R2", "R3"])
 def test_nothing_sent_is_retried_once_with_no_second_ask_or_write_ahead(risk: Risk) -> None:
     script = Script(results=[LEFT])
@@ -628,7 +891,54 @@ def test_nothing_sent_is_retried_once_with_no_second_ask_or_write_ahead(risk: Ri
     assert script.dispatched[0] == script.dispatched[1], "the same decision"
 
 
-@pending("[V2.25] (c): v1's local retry is once", step=4)
+TRIED = ActionResult(
+    verb="click",
+    delivery=Delivery.NOT_DELIVERED,
+    steps=[Step(label="Invoke", mechanism="semantic", outcome="failed")],
+    code=ErrorCode.ELEMENT_NOT_FOUND,
+)
+OTHER_CODE = ActionResult(
+    verb="click", delivery=Delivery.NOT_DELIVERED, code=ErrorCode.GATE_BLOCKED
+)
+UNVERIFIED = ActionResult(
+    verb="click", delivery=Delivery.DELIVERED_UNVERIFIED, code=ErrorCode.ELEMENT_NOT_FOUND
+)
+UNCERTAIN_RETRY_CODE = ActionResult(
+    verb="click", delivery=Delivery.DELIVERY_UNCERTAIN, code=ErrorCode.UNSTABLE_UI
+)
+"""Sent, or maybe sent, with one of v1's retry codes: only the delivery stops the retry."""
+
+
+@pytest.mark.parametrize(
+    "result",
+    [TRIED, OTHER_CODE, UNVERIFIED, UNCERTAIN_RETRY_CODE],
+    ids=[
+        "retry_code_with_a_step_tried",
+        "not_delivered_other_code",
+        "delivered_unverified",
+        "delivery_uncertain",
+    ],
+)
+def test_only_a_provable_nothing_sent_is_retried(result: ActionResult) -> None:
+    """[V2.92] W3: a retry only when the first attempt provably sent no input: a step tried
+    may have acted, another code is not v1's retry, a delivery is never re-sent."""
+    script = Script(results=[result])
+    end = run(script)
+    assert script.events.count("dispatch") == 1
+    assert end.result == result
+
+
+def test_the_retry_dispatches_the_same_decision_with_no_new_observe_or_resolve() -> None:
+    """[V2.88] L4: the retry acts on the element the after-yes recheck matched; between the
+    two dispatches there is no fresh observe, admission or check, only the last check."""
+    script = Script(results=[LEFT])
+    run(script)
+    first = script.events.index("dispatch")
+    between = script.events[first + 1 : len(script.events) - 1]
+    assert not {"after_yes", "checks", "admit", "raise_window"} & set(between)
+    assert script.dispatched[0] is script.dispatched[1]
+
+
 def test_the_local_retry_is_once() -> None:
     script = Script(results=[LEFT, LEFT])
     run(script)
@@ -636,7 +946,6 @@ def test_the_local_retry_is_once() -> None:
     assert script.events.count("write_ahead") == 1
 
 
-@pending("[V2.25] (c), §8.4: an uncertain delivery is never re-sent", step=4)
 def test_an_uncertain_delivery_is_never_re_sent() -> None:
     script = Script(results=[UNCERTAIN])
     run(script)
