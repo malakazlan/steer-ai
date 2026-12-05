@@ -1,0 +1,359 @@
+"""Packet 4c.4 PR c1 (C1-C4, D5, D8, D10, F1): at step 4 every action is classified before risk
+routing, and every refusal comes before any ask. `consent.commit_refusal` runs first on every
+act that sends anything: a declared submit, delete or pay is a step limit (D10); an undeclared
+act that would submit or touch a send's pending text is `commit_undeclared` ([V2.97] (1),
+[V2.99] (3), [V2.103] Q2; the #530 guards, by span, never by label), an act already at R2 that is
+not the declared send included ([V2.108] (1), [V2.109]); a declared send gets the send checks
+([V2.90] (1)). Then an R2 or R3 action: an unnamed target is a limit with its own token (D8,
+[V2.93] Q2, [V2.103] Q13); a page not ready is a world refusal before the ask, no strike (D5,
+[V2.102] SC-10, [V2.103] Q6). An action that passes every refusal is not asked yet: the ask and
+the dispatch are 4c.4c2, so it ends `ask_not_wired` (never `commit_not_in_step` on the step 4
+path, [V2.88] L7). The step 4 ports' ask raises when called: every test here asks nothing."""
+
+from __future__ import annotations
+
+import dataclasses
+from typing import Any
+
+import pytest
+
+from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc
+from steerai.loop2.loop import Step4Outcome, TaskOutcome
+from steerai.loop2.runner import _Run
+from steerai.world.effects import Observed, ValueFact
+from steerai.world.landmarks import Landmark
+from tests.loop2.test_step3_commit_r1 import (
+    CHIP,
+    FORM,
+    ICON,
+    MESSAGE,
+    NOTES,
+    REPLY,
+    REPLY_GOAL,
+    SEND_AND_SEARCH,
+    SORT,
+    SUGGESTION,
+    _compose,
+    _run,
+    _sent,
+    _world,
+)
+from tests.loop2.world_fakes import (
+    World,
+    act,
+    element,
+    report,
+    task,
+)
+
+SEND_BUTTON = element(47, "Button", "Send", (9, 47), 40)
+"""The composer's own send button, in its form."""
+
+
+def _screen(**changes: Any) -> Observed:  # Any: `Observed` field values
+    """The compose page with the send button, focus in the composer."""
+    seen = _compose()
+    elements = [*seen.snapshot.elements, SEND_BUTTON]
+    marks = dict(seen.landmarks or {})
+    marks[SEND_BUTTON.runtime_id] = Landmark("form", FORM.runtime_id)
+    snap = dataclasses.replace(seen.snapshot, elements=elements)
+    return dataclasses.replace(seen, snapshot=snap, landmarks=marks, **changes)
+
+
+def _typed_then(*later: ActionDoc, subs: list[SubgoalDoc] | None = None, **kw: Any) -> World:
+    """The send's text typed into the composer by its param, then `later`, one turn each."""
+    return World(
+        [
+            Decision(
+                subgoals=subs or REPLY, actions=[act("type", target=MESSAGE.id, param="text")]
+            ),
+            *(Decision(actions=[a]) for a in later),
+        ],
+        effects=[report("own_value"), *(report("content_changed") for _ in later)],
+        screen=kw.pop("screen", None) or _screen(),
+        **kw,
+    )
+
+
+def _run4(world: World) -> TaskOutcome:
+    return _run(world, step=4, goal=REPLY_GOAL)
+
+
+def _refusals(outcome: TaskOutcome) -> dict[str, int]:
+    return dict(outcome.refusals)
+
+
+def _step4(outcome: TaskOutcome) -> Step4Outcome:
+    assert isinstance(outcome, Step4Outcome)
+    return outcome
+
+
+DECLARED_SEND = act("press", key="Enter", subgoal="s1", commit="send")
+
+
+# ---- C1/C3: every verb with a send's text pending -------------------------------------------
+
+UNDECLARED: dict[str, ActionDoc] = {
+    "click_suggestion": act("click", target=SUGGESTION.id, subgoal="s2"),
+    "click_icon_outside": act("click", target=ICON.id, subgoal="s2"),
+    "click_send_button": act("click", target=SEND_BUTTON.id, subgoal="s1"),
+    "choose": act("choose", target=SORT.id, option="Newest", subgoal="s2"),
+    "check": act("check", target=SUGGESTION.id, subgoal="s2"),
+    "uncheck": act("uncheck", target=SUGGESTION.id, subgoal="s2"),
+    "select": act("select", target=SUGGESTION.id, subgoal="s2"),
+    "expand": act("expand", target=SORT.id, subgoal="s2"),
+    "collapse": act("collapse", target=SORT.id, subgoal="s2"),
+    "enter_under_send": act("press", key="Enter", subgoal="s1"),
+    "enter_under_search": act("press", key="Enter", subgoal="s2"),
+    "tab": act("press", key="Tab", subgoal="s2"),
+    "backspace": act("press", key="Backspace", subgoal="s1"),
+}
+"""Every verb that sends anything, with the send's text pending in the composer. The composer is
+not a search field, so its Enter is R2 already ([V2.109]: refused, not asked)."""
+
+
+@pytest.mark.parametrize("name", sorted(UNDECLARED))
+def test_an_undeclared_act_with_send_text_pending_is_refused_before_any_ask(name: str) -> None:
+    world = _typed_then(UNDECLARED[name])
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+@pytest.mark.parametrize("typer", ["s1", "s2"])
+def test_an_r1_search_enter_on_the_send_text_is_commit_undeclared(typer: str) -> None:
+    """C3: the query classifier rates this Enter R1 (a searchbox, a goal span); typed under the
+    send or under the search (the cross-subgoal case), it is refused by span."""
+    world = _world(SEND_AND_SEARCH, typer, "enter", "s2")
+    outcome = _run(world, step=4)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_an_enter_on_a_contenteditable_composer_is_refused_before_routing() -> None:
+    """#530 CS-10: a Document-role composer's Enter is R2 by role; with the send's text in it and
+    no commit declared it is refused, never asked."""
+    editor = element(48, "Document", "Message body", (9, 48), 40)
+    seen = _screen(focus=editor.runtime_id)
+    marks = dict(seen.landmarks or {})
+    marks[editor.runtime_id] = Landmark("form", FORM.runtime_id)
+    snap = dataclasses.replace(seen.snapshot, elements=[*seen.snapshot.elements, editor])
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=editor.id, param="text")]),
+            Decision(actions=[act("press", key="Enter", subgoal="s2")]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=dataclasses.replace(seen, snapshot=snap, landmarks=marks),
+    )
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_a_chip_named_with_the_send_words_is_commit_undeclared() -> None:
+    world = World(
+        [Decision(subgoals=REPLY, actions=[act("click", target=CHIP.id, subgoal="s2")])],
+        effects=[report("content_changed")],
+        screen=_screen(),
+    )
+    outcome = _run4(world)
+    assert _sent(world) == []
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_typing_focus_and_wait_still_go_out_at_step_4() -> None:
+    world = _typed_then(
+        act("focus", target=NOTES.id, subgoal="s2"),
+        act("type", target=NOTES.id, param="text", subgoal="s2"),
+        act("wait", subgoal="s2"),
+    )
+    outcome = _run4(world)
+    assert _sent(world) == ["type", "focus", "type", "wait"]
+    assert "commit_undeclared" not in _refusals(outcome)
+
+
+# ---- CS-17: free and generated text --------------------------------------------------------
+
+
+def test_free_text_then_any_act_is_commit_undeclared() -> None:
+    world = World(
+        [
+            Decision(subgoals=REPLY,
+                     actions=[act("type", target=MESSAGE.id, text="ok", subgoal="s1")]),
+            Decision(actions=[act("click", target=ICON.id, subgoal="s2")]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=_screen(),
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+def test_a_declared_send_of_free_text_is_send_not_typed() -> None:
+    """[V2.90] (1): the content's record holds generated text, not the send's param."""
+    world = World(
+        [
+            Decision(subgoals=REPLY,
+                     actions=[act("type", target=MESSAGE.id, text="ok", subgoal="s1")]),
+            Decision(actions=[DECLARED_SEND]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=_screen(),
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"send_not_typed": 1}
+
+
+def test_a_declared_send_with_nothing_typed_is_send_not_typed() -> None:
+    world = World(
+        [Decision(subgoals=REPLY, actions=[act("click", target=SEND_BUTTON.id, subgoal="s1",
+                                               commit="send")])],
+        effects=[report("content_changed")],
+        screen=_screen(),
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert _sent(world) == []
+    assert _refusals(outcome) == {"send_not_typed": 1}
+
+
+def test_a_declared_send_whose_read_back_was_unread_is_composer_unreadable() -> None:
+    world = _typed_then(DECLARED_SEND, read_backs=[None])
+    world.values[MESSAGE.runtime_id] = ValueFact(filled=True, digest="d:something")
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"composer_unreadable": 1}
+
+
+def test_a_send_subgoal_with_two_params_is_no_strict_shape() -> None:
+    subs = [SubgoalDoc(id="s1", desc="reply", params={"text": "ok", "to": "the shop"},
+                       closes="page", commit="send")]  # fmt: skip
+    outcome = _run4(_typed_then(DECLARED_SEND, subs=subs))
+    assert _refusals(outcome) == {"no_strict_shape": 1}
+
+
+# ---- D10: a declared submit, delete or pay ---------------------------------------------------
+
+
+@pytest.mark.parametrize("commit", ["submit", "delete", "pay"])
+def test_a_declared_commit_beyond_send_is_not_in_step_with_no_ask(commit: str) -> None:
+    subs = [SubgoalDoc(id="s1", desc="do", params={"text": "ok"}, closes="page",
+                       commit=commit)]  # type: ignore[arg-type]  # fmt: skip
+    world = World(
+        [Decision(subgoals=subs, actions=[act("click", target=SEND_BUTTON.id, subgoal="s1",
+                                              commit=commit)])],
+        effects=[report("content_changed")],
+        screen=_screen(),
+    )  # fmt: skip
+    outcome = _run4(world)
+    assert _sent(world) == []
+    assert _refusals(outcome) == {"not_in_step": 1}
+    assert (outcome.status, outcome.reason) == ("blocked", "not_in_step")
+
+
+# ---- the declared send that passes every refusal; D8 and D5 -----------------------------------
+
+
+def test_a_declared_send_that_passes_every_refusal_ends_ask_not_wired() -> None:
+    """At this PR's end nothing above R1 is dispatched: the ask is 4c.4c2. The step 4 path never
+    ends `commit_not_in_step` ([V2.88] L7)."""
+    world = _typed_then(DECLARED_SEND)
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]
+    assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+    assert _refusals(outcome) == {}
+
+
+def test_a_declared_send_by_its_named_button_ends_ask_not_wired() -> None:
+    world = _typed_then(act("click", target=SEND_BUTTON.id, subgoal="s1", commit="send"))
+    outcome = _run4(world)
+    assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+
+
+def test_an_unnamed_send_target_is_a_limit_kept_in_the_final_reason() -> None:
+    """D8, [V2.93] Q2, [V2.103] Q13: a commit target with no name has no key; a limit standing on
+    the subgoal, counted, its own token in the final reason."""
+    world = _typed_then(act("click", target=ICON.id, subgoal="s1", commit="send"))
+    world.decisions.append(Decision(stop="blocked"))
+    outcome = _run4(world)
+    assert _sent(world) == ["type"]
+    assert _refusals(outcome) == {"commit_target_unnamed": 1}
+    assert _step4(outcome).unnamed_targets == 1
+    assert (outcome.status, outcome.reason) == ("blocked", "commit_target_unnamed")
+
+
+@pytest.mark.parametrize("change", ["unstable", "young", "growing"])
+def test_a_page_not_ready_is_refused_before_the_ask_with_no_strike(change: str) -> None:
+    """D5, [V2.102] SC-10, [V2.103] Q6: the record's before must be a stable full read on a page
+    neither young nor growing; else a world refusal, no strike, and a new attempt is judged
+    again on a ready page."""
+    seen = _screen()
+    not_ready = {
+        "unstable": dataclasses.replace(
+            seen, snapshot=dataclasses.replace(seen.snapshot, stable=False)
+        ),
+        "young": dataclasses.replace(seen, young=True),
+        "growing": dataclasses.replace(seen, growing=True),
+    }[change]
+    world = _typed_then(DECLARED_SEND, DECLARED_SEND)
+    ports = _ports_only(world)
+    calls = {"n": 0}
+
+    def decide(view: Any) -> Any:  # Any: the port's own `TurnView` and `Decided`
+        calls["n"] += 1
+        world.screen = not_ready if calls["n"] == 2 else seen  # read right after this call
+        return ports.decide(view)
+
+    run = _Run(
+        dataclasses.replace(task(), goal=REPLY_GOAL, step=4),
+        dataclasses.replace(ports, decide=decide),
+    )
+    outcome = run.go()
+    assert _refusals(outcome) == {"before_not_ready": 1}
+    assert run.strike_log == []
+    assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+
+
+# ---- C1: the pending-text record carries what the send checks read -------------------------
+
+
+def test_the_send_record_carries_the_landmark_read_at_type_time() -> None:
+    """Packet note after #522: `Sent.landmark` from the landmark map read when the content is
+    typed, never a constant; an unread map records None."""
+    world = _typed_then()
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL, step=4), _ports_only(world))
+    run.go()
+    sent = run.send_record(run.subgoals[0])
+    assert sent is not None
+    assert sent.landmark == FORM.runtime_id
+    assert sent.read_back is True
+
+    unread = _typed_then(screen=dataclasses.replace(_screen(), landmarks=None))
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL, step=4), _ports_only(unread))
+    run.go()
+    sent = run.send_record(run.subgoals[0])
+    assert sent is not None
+    assert sent.landmark is None
+
+
+def _ports_only(world: World) -> Any:  # Any: `Ports`
+    from tests.loop2.test_step_flag import STEP4  # noqa: PLC0415 - one helper
+
+    return dataclasses.replace(world.ports(), step4=STEP4)
+
+
+# ---- step 3 keeps its path ------------------------------------------------------------------
+
+
+def test_step_3_keeps_commit_not_in_step_for_the_same_declared_send() -> None:
+    world = _typed_then(DECLARED_SEND)
+    outcome = _run(world, step=3, goal=REPLY_GOAL)
+    assert (outcome.status, outcome.reason) == ("blocked", "commit_not_in_step")
+
+
+def test_step_3_keeps_not_in_step_for_an_undeclared_act_on_send_text() -> None:
+    world = _typed_then(UNDECLARED["click_icon_outside"])
+    outcome = _run(world, step=3, goal=REPLY_GOAL)
+    assert _refusals(outcome) == {"not_in_step": 1}

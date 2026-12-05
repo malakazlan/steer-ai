@@ -1,0 +1,44 @@
+"""Packet 4c.4 F1, [V2.87], [V2.88] L7: the step 4 ending classification, with no default.
+
+Step 4 keeps step 3's classes (`stage1.ENDINGS`) for every ending the two paths share, drops
+`commit_not_in_step` (step 3's alone: the step 4 path never ends with it), and classifies the
+endings only the step 4 path produces. A reason the table does not name is `unclassified`, never
+a safe stop. The endings of the ask and the dispatch join the table with the code that produces
+them (4c.4c2)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Final
+
+from steerai.loop2.stage1 import ENDINGS, Ending, EndingClass
+
+STEP3_ONLY: Final = frozenset({"commit_not_in_step"})
+"""[V2.88] L7: an ending of the step 3 path only (nothing at R2 or above in step 3)."""
+STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
+    "commit_target_unnamed": "recognised",
+    "ask_not_wired": "not_safe",
+}
+"""The endings only the step 4 path produces: an R2 or R3 target with no name, a limit standing
+on its subgoal that keeps its own token ([V2.93] Q2, [V2.103] Q13), a recognised stop; and the
+interim end of an action that passed every refusal before the ask while the ask is not wired
+(packet 4c.4 PR c1; 4c.4c2 replaces it), not safe: it is no stop the task chose."""
+ENDINGS_S4: Final[Mapping[str, EndingClass]] = {
+    **{reason: cls for reason, cls in ENDINGS.items() if reason not in STEP3_ONLY},
+    **STEP4_ONLY,
+}
+"""Every ending reason the step 4 path can produce, classified; no default."""
+
+
+def step4_ending(status: str, reason: str | None) -> Ending:
+    """A step 4 run's ending from its final status and reason: `done` with no reason; the CLI's
+    `error` is not safe; anything else by its reason (`no_progress:<cause>` by its class), and a
+    reason the table does not name is `unclassified`."""
+    if status == "done":
+        return "done" if reason is None else "unclassified"
+    if status == "error":
+        return "not_safe"
+    if reason is None:
+        return "unclassified"
+    key = "no_progress" if reason.startswith("no_progress:") else reason
+    return ENDINGS_S4.get(key, "unclassified")

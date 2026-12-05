@@ -25,6 +25,7 @@ from steerai.loop2.stage1 import (
     TAKEOVER_ENDINGS,
     ending_of,
 )
+from steerai.loop2.step4_endings import STEP4_ONLY
 from steerai.session.monitor import TAKEOVER_TOKENS
 
 PACKAGE = Path(stage1.__file__).resolve().parents[1]
@@ -68,7 +69,7 @@ AFTER_REFUSAL = frozenset(
 def test_every_literal_ending_of_the_runner_is_classified() -> None:
     literals = {t for c in _reason_calls(Path(runner.__file__)) if (t := _literal(c)) is not None}
     assert literals, "the scan found no ending"
-    assert sorted(literals - set(ENDINGS)) == []
+    assert sorted(literals - set(ENDINGS) - set(STEP4_ONLY)) == []  # step 4: `step4_endings`
 
 
 def test_every_computed_ending_of_the_runner_is_a_declared_family_and_classified() -> None:

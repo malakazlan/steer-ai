@@ -42,6 +42,7 @@ def ready(step: int) -> bool:
         stage2,
         stage2_expected,
         stage2a,
+        step4_endings,
         task,
         text,
         turn_trace,

@@ -27,8 +27,21 @@ from steerai.action.dispositions import Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.actuate import may_retry, press_allowed, type_focus_ok
 from steerai.loop2.batch import batch_continues
-from steerai.loop2.claims import Checked, SubgoalFacts, Withheld, check_content
-from steerai.loop2.consent import effective_commit
+from steerai.loop2.claims import (
+    Checked,
+    NoLandmark,
+    RuntimeId,
+    Sent,
+    SubgoalFacts,
+    Withheld,
+    check_content,
+)
+from steerai.loop2.consent import (
+    CLICK_OR_PRESS,
+    commit_refusal,
+    effective_commit,
+    refusal_kind,
+)
 from steerai.loop2.controller import (
     TOKEN,
     ControllerError,
@@ -141,6 +154,7 @@ from steerai.loop2.query import (
     spans_shared,
     top_document_replaced,
 )
+from steerai.loop2.record import UNNAMED_TARGET
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
@@ -236,6 +250,8 @@ REFUSAL_KIND: Final[Mapping[str, RefusalKind]] = {
     "composer_unreadable": "world",
     "composer_differs": "world",
     "keys_held": "world",
+    "before_not_ready": "world",
+    "commit_target_unnamed": "step",
     "ask_empty": "model",
     "ask_with_actions": "model",
     "ask_with_stop": "model",
@@ -320,6 +336,10 @@ class _Typed:
     span: GoalSpan | None = None
     """[V2.106]: the request span typed (its param's), from the type's own param; None for
     generated text. A submit of it is decided by span, never by the subgoal label."""
+    landmark: RuntimeId | NoLandmark | None = None
+    """§7.1 ([V2.20]): the field's nearest landmark when the text was typed, from the landmark
+    map read then (`no_landmark`: it had none; None: the map or its entry was not read); the
+    send record carries it (`Sent.landmark`, packet note after #522)."""
 
 
 @dataclass(frozen=True)
@@ -394,6 +414,23 @@ class _Step4Counts:
     claims_ended: int = 0
     partial_matches: int = 0
     not_settled: int = 0
+    unnamed_targets: int = 0
+
+
+@dataclass(frozen=True)
+class _Classified:
+    """Packet 4c.4 C1, C2, [V2.99] (3): one action after every refusal before routing: its tier,
+    whether it is a submit through the Enter table and a trigger for the watch, and whether a
+    Backspace goes to Steer's own text. Built only by `_Run._classify` (an AST test), and
+    `_Run._route`, the only caller of the dispatch, takes nothing else, so no path routes an
+    action that was not classified (at step 4: after `consent.commit_refusal`)."""
+
+    action: ActionDoc
+    element: Element | None
+    risk: Risk
+    submit: bool
+    trigger: bool
+    own_text: bool
 
 
 class _End(Exception):  # noqa: N818 - a control-flow signal, not an error
@@ -795,6 +832,7 @@ class _Run:
             claims_ended=self.step4.claims_ended,
             partial_matches=self.step4.partial_matches,
             not_settled=self.step4.not_settled,
+            unnamed_targets=self.step4.unnamed_targets,
             commit_guards=tuple(self.commit_guards.items()),
         )
 
@@ -812,7 +850,7 @@ class _Run:
             total += used * (rate or 0.0)
         return math.nan if self.usage_incomplete else total
 
-    def _stopped(self, stop: Stop) -> _End:
+    def _stopped(self, stop: Stop) -> _End:  # noqa: PLR0911 - one return per ending kind
         """[V2.12], [V2.37] P5: the status after a stop, from the latest refusal since the last
         progress."""
         standing = [
@@ -823,12 +861,16 @@ class _Run:
         ]
         if standing:  # [V2.42] RT-30: by the RT-29 order, then the latest
             kind, token, _seq = min(standing, key=lambda e: (KIND_ORDER.index(e[0]), -e[2]))
+            if token == UNNAMED_TARGET:  # [V2.103] Q13: a step 4 limit keeps its own token
+                return _End("blocked", Reason("commit_target_unnamed"))
             return _End("blocked", Reason(token if kind == "policy" else "not_in_step"))
         if self.refusal is None:
             return _End(stop, Reason("controller_stop"))
         kind, token = self.refusal
         if kind == "policy":
             return _End("blocked", Reason(token))
+        if kind == "step" and token == UNNAMED_TARGET:
+            return _End("blocked", Reason("commit_target_unnamed"))
         if kind == "step":
             return _End("blocked", Reason("not_in_step"))
         return _End(stop, Reason(token, after_refusal=True))
@@ -1740,12 +1782,28 @@ class _Run:
         own_text = self._verb_checks(action, element, listed, observed)
         if own_text is None:
             return None
-        rated = self._risk(action, element, observed)
-        if rated is None:
+        classified = self._classify(action, element, observed, own_text=own_text)
+        if classified is None:
             return None
-        risk, submit, trigger = rated
+        return self._route(classified, observed)
+
+    def _route(
+        self, classified: _Classified, observed: Observed
+    ) -> tuple[Observed, tuple[ActResult, EffectReport]] | None:
+        """Packet 4c.4 C2: the only caller of the dispatch, and it takes only a classified
+        action. Nothing at R2 or above is dispatched: step 3 ends `commit_not_in_step` before any
+        write-ahead; at step 4 the last refusals before the ask run (`_before_ask`), and an
+        action that passes them ends `ask_not_wired`: the ask, the write-ahead and the dispatch
+        are 4c.4c2 ([V2.88] L7: the step 4 path never ends `commit_not_in_step`)."""
+        action, element = classified.action, classified.element
+        risk, submit, trigger = classified.risk, classified.submit, classified.trigger
         if RISKS.index(risk) >= _R2:
-            raise _End("blocked", Reason("commit_not_in_step"))
+            if self.task.step != 4:
+                raise _End("blocked", Reason("commit_not_in_step"))
+            if not self._before_ask(action, element, observed):
+                return None
+            raise _End("blocked", Reason("ask_not_wired"))
+        own_text = classified.own_text
         text = self._text(action)
         digest = None if action.text is None else self.ports.fact_of(action.text).digest
         key = None if element is None else _key(action, element, text_digest=digest)
@@ -1950,15 +2008,20 @@ class _Run:
             return None
         return element
 
-    def _risk(
-        self, action: ActionDoc, element: Element | None, observed: Observed
-    ) -> tuple[Risk, bool, bool] | None:
-        """The action's risk, and whether it is a submit that goes through the Enter table
-        ([V2.28] item 1: an Enter on a field, or a click or key that submits pending text)."""
+    def _classify(
+        self, action: ActionDoc, element: Element | None, observed: Observed, *, own_text: bool
+    ) -> _Classified | None:
+        """Packet 4c.4 C1: the action's risk, and whether it is a submit that goes through the
+        Enter table ([V2.28] item 1: an Enter on a field, or a click or key that submits pending
+        text), after every refusal before routing; None when it was refused. At step 4
+        `consent.commit_refusal` runs on every action that sends anything, first: a step limit,
+        an undeclared commit (an act that would submit or touch a send's pending text, by the
+        pending-text record's span, never the label: [V2.99] (3), [V2.103] Q2), the send
+        checks. Step 3 keeps its own path (`not_in_step` for the #530 guards)."""
         if element is None:  # a wait sends nothing; validate refuses a commit on it (RT-42)
             risk = COMMIT_RISK[action.commit]
             self.turn.ratings[self.turn.at] = (risk, None if risk == "R0" else "commit_declared")
-            return risk, False, False
+            return _Classified(action, None, risk, submit=False, trigger=False, own_text=own_text)
         verdict = action_risk(
             action,
             element,
@@ -1972,33 +2035,105 @@ class _Run:
             self.turn.facts.setdefault(self.turn.at, {})["submit"] = True
         if verdict.submit_parent is not None:  # [V2.25]: counted where it fires, once an action
             self.submit_parents[verdict.submit_parent] += 1
-        if verdict.refusal is not None:
-            self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
-            return None
         guard = verdict.commit_text or self._send_guard(action, element, verdict.risk)
         if guard is not None:
             self.turn.facts.setdefault(self.turn.at, {})["commit_text"] = guard
-            # [V2.106], [V2.108]: a send's text never leaves by another route, in either step:
-            # refused as a step limit (the token controller-15 explains); why, counted apart
+        if self.task.step == 4:
+            subgoal = self._subgoal(action.subgoal)
+            token = commit_refusal(
+                subgoal_commit=subgoal.commit,
+                prior=[d.action.commit for d in self.dispatched if d.action.subgoal == subgoal.id],
+                action_commit=action.commit,
+                verb=action.verb,
+                raised_by=(
+                    "deny"  # every class raises a click or a key press alike ([V2.17] item 1)
+                    if RISKS.index(verdict.deny) >= _R2 and action.verb in CLICK_OR_PRESS
+                    else None
+                ),
+                params=subgoal.params,
+                pending=self.send_record(subgoal),
+                submits_pending=guard is not None,
+            )
+            if token is not None:
+                if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
+                    self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
+                kind = refusal_kind(token, commit_on_row=False)  # [V2.88] L8: no row fact yet
+                handle = self._handle_of(element)
+                self._refuse(token, subgoal=action.subgoal, handle=handle, kind=kind)
+                return None
+        if verdict.refusal is not None:  # after the commit refusal (step 4 runs it first)
+            self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
+            return None
+        if self.task.step != 4 and guard is not None:
+            # [V2.106], [V2.108]: a send's text never leaves by another route: refused as a step
+            # limit (the token controller-15 explains); why, counted apart
             self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
             self._refuse("not_in_step", subgoal=action.subgoal, handle=self._handle_of(element))
             return None
-        return verdict.risk, verdict.submit, verdict.trigger  # #350: one classification
+        return _Classified(  # #350: one classification
+            action,
+            element,
+            verdict.risk,
+            submit=verdict.submit,
+            trigger=verdict.trigger,
+            own_text=own_text,
+        )
+
+    def send_record(self, subgoal: Subgoal) -> Sent | None:
+        """[V2.88] L3, [V2.90] (1): the pending-text record of the send's content, as the send
+        checks see it: the latest field still pending whose typed span is the subgoal's one
+        param (by provenance and digest, never by the label on the `type`); None when there is
+        none, or the subgoal does not have exactly one param (`no_strict_shape` comes first).
+        `read_back`: the digest read right after the verified type equals the span's (None:
+        unread)."""
+        params = tuple(subgoal.params.values())
+        if len(params) != 1:
+            return None
+        (content,) = params
+        typed = next((t for t in reversed(self.typed) if t.span == content), None)
+        if typed is None:
+            return None
+        read = typed.typed
+        same = None if read is None else read.digest == self.ports.fact_of(content.text).digest
+        return Sent(field=typed.field, span=typed.span, read_back=same, landmark=typed.landmark)
+
+    def _before_ask(self, action: ActionDoc, element: Element | None, observed: Observed) -> bool:
+        """Packet 4c.4 D8, D5, step 4: the refusals between the commit refusal and the ask. A
+        target with no name has no action key: a limit standing on the subgoal, counted, its
+        own token kept in the final reason ([V2.93] Q2, [V2.103] Q13). The read the record's
+        before would hold must be a stable full read on a page neither young nor growing, else
+        a world refusal, no strike, and a new attempt is judged again ([V2.102] SC-10, [V2.103]
+        Q6). False: refused."""
+        handle = self._handle_of(element)
+        if element is not None and not normalise_name(element.name):
+            self.step4.unnamed_targets += 1
+            self._refuse(UNNAMED_TARGET, subgoal=action.subgoal, handle=handle)
+            return False
+        if not _complete(observed):
+            self._refuse("before_not_ready", subgoal=action.subgoal, handle=handle)
+            self.turn.neutral = True  # no strike
+            return False
+        return True
 
     def _commits(self) -> CommitScope:
         """[V2.106], [V2.108]: the frozen subgoals and the spans a send will transmit."""
         return CommitScope(self.subgoals, send_spans(self.subgoals, step=self.task.step))
 
     def _send_guard(self, action: ActionDoc, element: Element, risk: Risk) -> CommitGuard | None:
-        """[V2.108] for an action every other rule rated below R2 (an R2 or R3 one keeps its own
-        path: step 3 ends `commit_not_in_step` as before): (1) the quarantine: while a send's
+        """[V2.108] at step 3 for an action every other rule rated below R2 (an R2 or R3 one keeps
+        its own path: step 3 ends `commit_not_in_step` as before); at step 4 for every action
+        but the declared send ([V2.109]: an act already at R2 that is not the declared send is
+        refused, not asked): (1) the quarantine: while a send's
         text is pending anywhere (a field kept but unseen included), only a type, a focus, a
         scroll or a wait goes out, whatever the target, anywhere in the scope Document; (2) the
         target-name rule: an activation of an element whose name holds every word of a send
         param, with or without pending text. Pending text typed with no span (free text) cannot
         be told apart from a send's, so while the task declares a send it is quarantined too."""
-        if RISKS.index(risk) >= _R2 or action.verb in QUARANTINE_VERBS:
+        step4 = self.task.step == 4
+        if action.verb in QUARANTINE_VERBS or (not step4 and RISKS.index(risk) >= _R2):
             return None
+        if step4 and action.commit == "send":
+            return None  # [V2.108] (1): the declared send passes, through its own checks
         scope = self._commits()
         if any(is_send_text(p.typed.span, scope) for p in self.pending):
             return "quarantine"
@@ -2390,6 +2525,7 @@ class _Run:
             goal_span=sent.provenance == "goal_span",
             words=text_words,
             span=span,
+            landmark=_landmark_at(observed, element.runtime_id),
         )
         self.typed = [t for t in self.typed if t.field != typed.field]
         self.typed.append(typed)
@@ -2475,6 +2611,7 @@ class _Run:
         handle: int | None = None,
         detail: object = None,
         cause: object = None,
+        kind: RefusalKind | None = None,
     ) -> None:
         """[V2.11] decision 4, [V2.37] P5: nothing dispatched is a refusal with a token and a
         strike; it replaces the latest refusal, whatever its kind. [V2.42] RT-29: several tokens
@@ -2482,7 +2619,9 @@ class _Run:
         refusal also attaches to the refused action's subgoal and stands until it is proven.
         [V2.85] (iv): the history shows `cause`, the act's own closed detail, in place of the
         broader `not_delivered` when code knows one; the kind and the counts stay the token's."""
-        kind, token = refusal_of(tokens)
+        derived, token = refusal_of(tokens)
+        if kind is None or len(tokens) != 1:
+            kind = derived  # [V2.88] L8: a one-token refusal may carry its own kind
         self.refusal = (kind, token)
         shown = detail_token(detail)  # [V2.67] D: every token, closed, with its detail
         self.turn.refusals.extend(RefusalFact(word, shown) for word in tokens)
@@ -2760,6 +2899,17 @@ def _proved_param(claim: Claim, subgoal: Subgoal) -> str | None:
         return claim.param if claim.param in subgoal.params else None
     names = list(subgoal.params)
     return names[0] if len(names) == 1 else None
+
+
+def _landmark_at(observed: Observed, field: RuntimeId) -> RuntimeId | NoLandmark | None:
+    """§7.1 ([V2.20]): the field's nearest landmark in this read's landmark map, by RuntimeId;
+    `no_landmark` when the map holds the field with none; None when the map or the field's
+    entry was not read."""
+    marks = observed.landmarks
+    if marks is None or field not in marks:
+        return None
+    mark = marks[field]
+    return "no_landmark" if mark is None else mark.runtime_id
 
 
 def _complete(observed: Observed) -> bool:

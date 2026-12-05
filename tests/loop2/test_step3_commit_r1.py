@@ -84,6 +84,10 @@ def _run(world: World, *, step: int = 3, goal: str | None = None) -> TaskOutcome
     return run_task(the_task, ports)
 
 
+_STEP_TOKEN = {3: "not_in_step", 4: "commit_undeclared"}
+"""The refusal the model sees: step 3's step limit; at step 4 the commit refusal's (4c.4c1)."""
+
+
 def _refusals(outcome: TaskOutcome) -> dict[str, int]:
     return dict(outcome.refusals)
 
@@ -127,7 +131,7 @@ def test_step_4_shares_the_rule_and_counts_a_shared_span(typer: str) -> None:
     world = _world(SEND_AND_SEARCH, typer, "enter", "s2")
     outcome = _run(world, step=4)
     assert _sent(world) == ["type"]
-    assert _refusals(outcome) == {"not_in_step": 1}
+    assert _refusals(outcome) == {"commit_undeclared": 1}  # the step 4 token (4c.4c1)
     assert _guards(outcome) == {"span_shared": 1}
 
 
@@ -364,7 +368,7 @@ def test_nothing_but_typing_goes_out_while_send_text_is_pending(name: str, step:
     )
     outcome = _run(world, step=step, goal=REPLY_GOAL)
     assert _sent(world) == ["type"]
-    assert _refusals(outcome) == {"not_in_step": 1}
+    assert _refusals(outcome) == {_STEP_TOKEN[step]: 1}
     if step == 4:
         assert _guards(outcome) == {"quarantine": 1}
 
@@ -395,7 +399,7 @@ def test_a_chip_named_with_the_send_words_is_refused_with_nothing_typed(step: in
     )
     outcome = _run(world, step=step, goal=REPLY_GOAL)
     assert _sent(world) == []
-    assert _refusals(outcome) == {"not_in_step": 1}
+    assert _refusals(outcome) == {_STEP_TOKEN[step]: 1}
     if step == 4:
         assert _guards(outcome) == {"target_name": 1}
 
@@ -417,7 +421,7 @@ def test_free_text_is_send_text_while_a_send_is_declared(step: int) -> None:
     )
     outcome = _run(world, step=step, goal=REPLY_GOAL)
     assert _sent(world) == ["type"]
-    assert _refusals(outcome) == {"not_in_step": 1}
+    assert _refusals(outcome) == {_STEP_TOKEN[step]: 1}
     if step == 4:
         assert _guards(outcome) == {"free_text": 1}
 

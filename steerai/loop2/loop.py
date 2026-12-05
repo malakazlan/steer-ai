@@ -739,6 +739,9 @@ class Step4Outcome(TaskOutcome):
     not_settled: int = 0
     """[V2.105] CR-06: content_present claims not judged because the listing was not a stable,
     settled full read (`not_settled`, no strike)."""
+    unnamed_targets: int = 0
+    """[V2.93] Q2, packet 4c.4 D8: R2 or R3 actions refused because their target has no name (no
+    action key): decides later whether an automation id can serve as identity."""
     commit_guards: tuple[tuple[str, int], ...] = ()
     """[V2.106], [V2.108]: actions refused `not_in_step` by a send-text guard, by its rule:
     `subgoal`, `span`, `span_shared` (a submit of a commit's text), `quarantine` (any act but a
@@ -916,6 +919,9 @@ class RiskVerdict:
     fired), decided by the same call; the watch holds it as a submit."""
     why: RiskWhy | None = None
     """[V2.67] D: the rule that set `risk`; None at R0 with nothing raised."""
+    deny: Risk = "R0"
+    """[V2.17] item 1: the tier v1's deny, control, consent and billing patterns alone raise the
+    action to (`gate.deny_tier_of`); the step 4 commit refusal reads it (`commit_refusal`)."""
     commit_text: CommitText | None = None
     """[V2.106], [V2.108]: the action declares no commit, was rated below R2 by every other rule,
     and may submit a field's pending text that is a commit's (`query.commit_text`): raised to
@@ -1018,6 +1024,7 @@ def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, k
         trigger=kind in TRIGGER_CLASSES,
         submit=kind == "enter_field" or tally.submit_parent is not None,
         why=tally.why,
+        deny=deny,
         commit_text=flagged,
     )
 
