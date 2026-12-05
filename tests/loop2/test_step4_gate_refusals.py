@@ -1412,12 +1412,52 @@ def test_own_typing_refused_a_money_reading() -> None:
     assert dict(_step4(outcome).send_types) == {"money": 1}
 
 
-def test_a_focus_on_a_deny_named_field_stays_commit_undeclared() -> None:
-    """[V2.130] (2): the FOCUS half waits for #541 (a focus is a physical click at the target's
-    centre); until it is merged into this branch a focus on a deny-raised target is refused."""
-    world = _own_type(REPLY_BOX)
-    world.decisions = [Decision(subgoals=REPLY, actions=[act("focus", target=REPLY_BOX.id,
-                                                             subgoal="s1")])]  # fmt: skip
+# ---- [V2.130] (2), the FOCUS half (after #541 merged into this branch) ------------------------
+
+
+def _focus_world(target: Any, *, subs: list[SubgoalDoc] | None = None) -> World:  # Any: element
+    seen = _inner(target)
+    return World(
+        [Decision(subgoals=subs or REPLY, actions=[act("focus", target=target.id,
+                                                        subgoal="s1")])],
+        effects=[report("focus")],
+        screen=seen,
+    )  # fmt: skip
+
+
+def test_a_focus_on_the_send_named_composer_goes_out() -> None:
+    """[V2.130] (2): a send-class-only raise on an Edit, the task holding a frozen send
+    subgoal; the act port's editable-target rule (#541) still judges the focus itself."""
+    world = _focus_world(REPLY_BOX)
     outcome = _run4(world)
-    assert _sent(world) == []
+    assert _sent(world) == ["focus"]
+    assert "commit_undeclared" not in _refusals(outcome)
+    assert dict(_step4(outcome).send_types) == {"focus_allowed": 1}
+
+
+def test_a_focus_refused_on_a_combobox() -> None:
+    box = element(91, "ComboBox", "Reply", (9, 91), 70)
+    outcome = _run4(_focus_world(box))
     assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"not_an_edit": 1}
+
+
+def test_a_focus_refused_another_raise() -> None:
+    odd = element(92, "Edit", "Reply", (9, 92), 99)
+    outcome = _run4(_focus_world(odd))
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"other_raise": 1}
+
+
+def test_a_focus_refused_a_money_reading() -> None:
+    paying = element(94, "Edit", "Reply with payment", (9, 94), 70)
+    outcome = _run4(_focus_world(paying))
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"money": 1}
+
+
+def test_a_focus_refused_without_a_frozen_send_subgoal() -> None:
+    subs = [SubgoalDoc(id="s1", desc="look", params={"text": "ok"}, closes="page")]
+    outcome = _run4(_focus_world(REPLY_BOX, subs=subs))
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"no_send": 1}

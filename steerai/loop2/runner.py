@@ -342,7 +342,13 @@ LOWERED_BY_UNDECLARED: Final = frozenset({
 """[V2.129] (10): the recognised step 4 endings (`step4_endings.ENDINGS_S4`, pinned equal by
 a test); after a step-kind `commit_undeclared` none of them is reported."""
 SendTypeWhy = Literal[
-    "not_an_edit", "not_the_content", "money", "other_raise", "not_read_empty", "second_field"
+    "not_an_edit",
+    "not_the_content",
+    "money",
+    "other_raise",
+    "not_read_empty",
+    "second_field",
+    "no_send",
 ]
 """[V2.130] (2): why the send's own typing into a send-class-raised target stayed refused."""
 SendConflict = Literal["outside_send_class", "money", "no_send_word", "control_in_scope"]
@@ -2186,7 +2192,8 @@ class _Run:
             pending=pending,
             commits=self._commits(),
         )
-        if self.task.step == 4 and action.verb == "type" and RISKS.index(verdict.risk) >= _R2:
+        own = action.verb in ("type", "focus") and RISKS.index(verdict.risk) >= _R2
+        if self.task.step == 4 and own:
             verdict = self._own_send_type(action, element, observed, verdict, pending)
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
         self._note_subgoal(action)
@@ -2525,9 +2532,12 @@ class _Run:
             self.step4.send_types[why] = self.step4.send_types.get(why, 0) + 1
             return verdict
 
-        if element.role != "Edit":
-            return refused("not_an_edit")
+        focus = action.verb == "focus"
+        if element.role not in (("Edit", "Document") if focus else ("Edit",)):
+            return refused("not_an_edit")  # never a ComboBox; a Document only for a focus
         sends = [s for s in self.subgoals if s.commit == "send" and len(s.params) == 1]
+        if focus:
+            return self._own_send_focus(action, element, observed, verdict, pending, sends=sends)
         span = (
             None if action.param is None else self._subgoal(action.subgoal).params.get(action.param)
         )
@@ -2535,19 +2545,7 @@ class _Run:
             return refused("not_the_content")
         if money_reading(deny_facts(action, element, observed)):
             return refused("money")
-        stripped = dataclasses.replace(
-            element,
-            name=strip_send_words(element.name),
-            automation_id=strip_send_id(element.automation_id),
-        )
-        again = action_risk(
-            action,
-            stripped,
-            goal=self.task.goal,
-            observed=observed,
-            pending=pending,
-            commits=self._commits(),
-        )
+        again = self._stripped_risk(action, element, observed, pending)
         if RISKS.index(again.risk) >= _R2:
             return refused("other_raise")
         value = self._read_value(element, observed)
@@ -2558,6 +2556,59 @@ class _Run:
         self.own_send_field = element.runtime_id
         self.step4.send_types["allowed"] = self.step4.send_types.get("allowed", 0) + 1
         return again
+
+    def _own_send_focus(  # noqa: PLR0913 - the action, its facts and the frozen send subgoals
+        self,
+        action: ActionDoc,
+        element: Element,
+        observed: Observed,
+        verdict: RiskVerdict,
+        pending: Sequence[PendingText],
+        *,
+        sends: Sequence[Subgoal],
+    ) -> RiskVerdict:
+        """[V2.130] (2), the FOCUS half (after #541): a focus on a send-class-only target is
+        allowed while the task holds a frozen send subgoal, on the type half's conditions that
+        apply: no money reading (f), and re-rated below R2 with its send-class words gone (b).
+        An Edit, or a Document the act port's editable-target rule judges by a live read (a
+        focus never goes to anything else, [V2.124], [V2.128]); never a ComboBox."""
+
+        def refused(why: SendTypeWhy) -> RiskVerdict:
+            self.step4.send_types[why] = self.step4.send_types.get(why, 0) + 1
+            return verdict
+
+        if len(sends) != 1:
+            return refused("no_send")
+        if money_reading(deny_facts(action, element, observed)):
+            return refused("money")
+        again = self._stripped_risk(action, element, observed, pending)
+        if RISKS.index(again.risk) >= _R2:
+            return refused("other_raise")
+        self.step4.send_types["focus_allowed"] = self.step4.send_types.get("focus_allowed", 0) + 1
+        return again
+
+    def _stripped_risk(
+        self,
+        action: ActionDoc,
+        element: Element,
+        observed: Observed,
+        pending: Sequence[PendingText],
+    ) -> RiskVerdict:
+        """[V2.130] (2) (b): the action re-rated on its target with the send-class words gone
+        from its name and automation id."""
+        stripped = dataclasses.replace(
+            element,
+            name=strip_send_words(element.name),
+            automation_id=strip_send_id(element.automation_id),
+        )
+        return action_risk(
+            action,
+            stripped,
+            goal=self.task.goal,
+            observed=observed,
+            pending=pending,
+            commits=self._commits(),
+        )
 
     def _log_text(self, action: ActionDoc, element: Element, text: str | None) -> None:
         """[V2.129] (6), [V2.130] (6): every text dispatch attempt of the task, logged before
