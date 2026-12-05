@@ -280,8 +280,7 @@ def test_a_declared_send_by_its_named_button_ends_ask_not_wired() -> None:
 def test_an_unnamed_send_target_is_a_limit_kept_in_the_final_reason() -> None:
     """D8, [V2.93] Q2, [V2.103] Q13: a commit target with no name has no key; a limit standing on
     the subgoal, counted, its own token in the final reason."""
-    icon = element(59, "Button", "", (9, 59), 40)  # in the composer's form: bound
-    world = _typed_then(_send_click(icon), screen=_form(icon))
+    world = _unnamed_composer("")  # [V2.130] (7): a click-send needs a send word, so an Enter
     world.decisions.append(Decision(stop="blocked"))
     outcome = _run4(world)
     assert _sent(world) == ["type"]
@@ -713,9 +712,8 @@ def _paced(world: World, screens: dict[int, Observed]) -> TaskOutcome:
 def test_readiness_is_judged_before_the_unnamed_check() -> None:
     """[V2.115] (3): on a young page a name may not have loaded; only a settled read can give
     the standing limit."""
-    icon = element(59, "Button", "", (9, 59), 40)
-    world = _typed_then(_send_click(icon), screen=_form(icon))
-    young = dataclasses.replace(_form(icon), young=True)
+    world = _unnamed_composer("")
+    young = dataclasses.replace(world.screen, young=True)
     outcome = _paced(world, {2: young})
     assert _refusals(outcome) == {"before_not_ready": 1}
     assert _step4(outcome).unnamed_targets == 0
@@ -758,8 +756,7 @@ def test_one_unnamed_predicate_for_the_runner_and_the_key(name: str) -> None:
     assert unnamed(name)
     with pytest.raises(UnnamedTargetError):
         key_for(b"k" * 32, _send_click(target), target, text=None)
-    world = _typed_then(_send_click(target), screen=_form(target))
-    assert _refusals(_run4(world)) == {"commit_target_unnamed": 1}
+    assert _refusals(_run4(_unnamed_composer(name))) == {"commit_target_unnamed": 1}
 
 
 @pytest.mark.parametrize("name", ["Send", "\u00adSend", "x"])
@@ -1175,3 +1172,62 @@ def test_gs28_a_task_built_with_two_sends_at_step_4_ends_before_anything() -> No
     outcome = _Run(built, _ports_only(world)).go()
     assert _sent(world) == []
     assert _end(outcome) == ("blocked", "no_strict_shape")
+
+
+def _unnamed_composer(name: str) -> World:
+    """The send's text typed into a composer with no name, then an Enter-send on it (D8: the
+    ask would key on the composer)."""
+    composer = element(83, "Edit", name, (9, 83), 40)
+    seen = _form(composer)
+    world = World(
+        [
+            Decision(subgoals=REPLY, actions=[act("type", target=composer.id, param="text")]),
+            Decision(actions=[ENTER_SEND]),
+        ],
+        effects=[report("own_value"), report("content_changed")],
+        screen=dataclasses.replace(seen, focus=composer.runtime_id),
+    )
+    return world
+
+
+# ---- [V2.130] (7), (8): a click-send names a send; no money on or beside it ------------------
+
+
+@pytest.mark.parametrize("name", ["Resend", "Unsend", "Schedule", "Start video call", ""])
+def test_a_click_send_target_without_a_send_word_is_commit_conflict(name: str) -> None:
+    button = element(84, "Button", name, (9, 84), 40)
+    outcome = _run4(_typed_then(_send_click(button), screen=_form(button)))
+    assert _refusals(outcome) == {"commit_conflict": 1}
+    assert dict(_step4(outcome).send_conflicts) == {"no_send_word": 1}
+
+
+@pytest.mark.parametrize("name", ["Reply all", "Schedule send", "Send", "Post"])
+def test_a_click_send_target_with_a_send_word_passes(name: str) -> None:
+    button = element(84, "Button", name, (9, 84), 40)
+    outcome = _run4(_typed_then(_send_click(button), screen=_form(button)))
+    assert _end(outcome) == ("blocked", "ask_not_wired")
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Send money", "Send tip", "Send gift", "Send " + chr(0x24) + "5", "Send 5,00 " + chr(0x20AC),
+     "Send EUR 5", "Send " + chr(0x20B9) + "100", "Send " + chr(0x20A9) + "500",
+     "Send " + chr(0xA5) + "300", "Send " + chr(0x20BF) + "1", "Send billing"],
+)  # fmt: skip
+def test_money_on_a_send_target_is_commit_conflict(name: str) -> None:
+    button = element(84, "Button", name, (9, 84), 40)
+    outcome = _run4(_typed_then(_send_click(button), screen=_form(button)))
+    assert _refusals(outcome) == {"commit_conflict": 1}
+
+
+@pytest.mark.parametrize("name", ["Donate", "Order now", "Top 10", "MP4 2"])
+def test_money_on_a_control_in_the_enter_sends_scope(name: str) -> None:
+    """[V2.130] (8): an acting control in an Enter-send's scope; Top 10 and MP4 2 are no
+    currency."""
+    control = element(85, "Button", name, (9, 85), 70)
+    outcome = _run4(_inner_then(ENTER_SEND, screen=_inner(control)))
+    money = name in ("Donate", "Order now")
+    if money:
+        assert _refusals(outcome) == {"commit_conflict": 1}
+    else:
+        assert _end(outcome) == ("blocked", "ask_not_wired")

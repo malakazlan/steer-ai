@@ -16,7 +16,7 @@ import dataclasses
 import re
 from typing import Final
 
-from steerai.orchestrator.gate import DENY_PATTERNS, DenyFacts, deny_tier_of
+from steerai.orchestrator.gate import BILLING_PATTERNS, DENY_PATTERNS, DenyFacts, deny_tier_of
 from steerai.verify.predicates import comparable
 
 SEND_WORDS: Final = frozenset({"send", "reply", "post"})
@@ -51,3 +51,72 @@ def raised_outside_send(facts: DenyFacts) -> bool:
         group_name=None if facts.group_name is None else _strip(facts.group_name),
     )
     return deny_tier_of(stripped) != "R0"
+
+
+def carries_send_word(facts: DenyFacts) -> bool:
+    """[V2.130] (7): the target itself raises in the send class by v1's whole-word reading of
+    its name or automation id (Reply all, Schedule send: yes; Resend, Unsend, Schedule, an
+    icon with no name: no)."""
+    name = comparable(facts.name)
+    ident = comparable(_CAMEL.sub(" ", facts.automation_id))
+    return bool(_SEND.search(name) or _SEND.search(ident))
+
+
+MONEY_WORDS: Final = frozenset({
+    "payment", "payments", "money", "transfer", "donate", "donation", "purchase", "checkout",
+    "invoice", "tip", "tips", "gift", "fund", "funds", "wire", "remit", "deposit", "withdraw",
+    "cash", "charge", "refund", "wallet", "order", "bid", "subscription",
+})  # fmt: skip
+"""[V2.129] (8), [V2.130] (8): the closed money words, read as whole words on any role, beside
+v1's billing words (`BILLING_PATTERNS`, read here on any role too). English only: a recorded
+limit."""
+CURRENCY_SIGNS: Final = frozenset(chr(c) for c in (
+    0x24, 0xA2, 0xA3, 0xA5, 0x20AC, 0x20B9, 0x20A9, 0x20BF, 0x20BD, 0x20BA, 0x20B1, 0x20AA,
+))  # fmt: skip
+"""A currency sign before or after an amount: dollar, cent, pound, yen, euro, rupee, won,
+bitcoin, rouble, lira, peso, shekel."""
+CURRENCY_CODES: Final = frozenset({
+    "usd", "eur", "gbp", "jpy", "inr", "krw", "cny", "chf", "cad", "aud", "nzd", "sek", "nok",
+    "dkk", "pln", "czk", "huf", "rub", "brl", "mxn", "zar", "try", "sgd", "hkd", "aed", "sar",
+    "ils", "thb", "idr", "myr", "php", "vnd", "ngn", "egp", "pkr", "bdt", "uah", "ron", "clp",
+    "cop", "ars", "pen", "kes", "twd",
+})  # fmt: skip
+"""A closed ISO 4217 list: a code counts only next to a digit (Top 10 and MP4 2 are no
+currency)."""
+_SIGN: Final = "[" + re.escape("".join(sorted(CURRENCY_SIGNS))) + "]"
+_CODE: Final = "(?:" + "|".join(sorted(CURRENCY_CODES)) + ")"
+_AMOUNT: Final = re.compile(
+    rf"{_SIGN}\s?\d|\d(?:[.,]\d+)?\s?{_SIGN}"
+    rf"|(?<![^\W\d_]){_CODE}\s?\d|\d(?:[.,]\d+)?\s?{_CODE}(?![^\W\d_])"
+)
+"""A currency amount on the comparable form (case-folded): a sign or a listed code next to a
+digit, either side, with a decimal part."""
+_WORD: Final = re.compile(r"[^\W\d_]+")
+"""v1's word: letters only (`gate._WORD`)."""
+
+
+def _money_text(text: str) -> bool:
+    folded = comparable(text)
+    words = _WORD.findall(folded)
+    if MONEY_WORDS & set(words) or _AMOUNT.search(folded):
+        return True
+    return any(_phrase(words, pattern) for pattern in BILLING_PATTERNS)
+
+
+def _phrase(words: list[str], pattern: str) -> bool:
+    wanted = pattern.split()
+    n = len(wanted)
+    return any(words[i : i + n] == wanted for i in range(len(words) - n + 1))
+
+
+def money_reading(facts: DenyFacts) -> bool:
+    """[V2.129] (8), [V2.130] (8): a money reading on any role, over the facts v1 reads (the
+    name, the automation id split on a case change, a choose's option, the bound name, the
+    element ids, the group name): send money is pay, never a send ([V2.102])."""
+    texts = [
+        facts.name,
+        _CAMEL.sub(" ", facts.automation_id),
+        *(t for t in (facts.option, facts.bound_name, facts.group_name) if t),
+        *(_CAMEL.sub(" ", i) for i in facts.element_ids),
+    ]
+    return any(_money_text(t) for t in texts)

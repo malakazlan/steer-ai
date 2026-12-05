@@ -168,7 +168,7 @@ from steerai.loop2.query import (
     top_document_replaced,
 )
 from steerai.loop2.record import UNNAMED_TARGET, unnamed
-from steerai.loop2.send_class import raised_outside_send
+from steerai.loop2.send_class import carries_send_word, money_reading, raised_outside_send
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
@@ -202,6 +202,7 @@ from steerai.loop2.verify import (
     rival_field,
 )
 from steerai.orchestrator.contracts import RISKS, Risk
+from steerai.orchestrator.gate import DenyFacts
 from steerai.orchestrator.loop import REUSE_FRESHNESS_S
 from steerai.session.monitor import TAKEOVER_TOKENS
 from steerai.verify.predicates import FIELD_ROLES
@@ -334,6 +335,9 @@ LOWERED_BY_UNDECLARED: Final = frozenset({
 })  # fmt: skip
 """[V2.129] (10): the recognised step 4 endings (`step4_endings.ENDINGS_S4`, pinned equal by
 a test); after a step-kind `commit_undeclared` none of them is reported."""
+SendConflict = Literal["outside_send_class", "money", "no_send_word", "control_in_scope"]
+"""[V2.116] GR-07, [V2.129] (3), [V2.130] (7), (8): why a declared send's target conflicts
+(`Step4Outcome.send_conflicts`)."""
 UnboundWhy = Literal[
     "other_text", "field_unseen", "focus_off", "out_of_scope", "wide_scope", "other_field"
 ]
@@ -466,6 +470,7 @@ class _Step4Counts:
     unnamed_targets: int = 0
     state_verb_deny: int = 0
     unbound_sends: dict[UnboundWhy, int] = field(default_factory=dict)
+    send_conflicts: dict[SendConflict, int] = field(default_factory=dict)
     latched_high: dict[str, int] = field(default_factory=dict)
 
 
@@ -897,6 +902,7 @@ class _Run:
             unnamed_targets=self.step4.unnamed_targets,
             state_verb_deny=self.step4.state_verb_deny,
             unbound_sends=tuple(self.step4.unbound_sends.items()),
+            send_conflicts=tuple(self.step4.send_conflicts.items()),
             latched_high=tuple(self.step4.latched_high.items()),
             commit_guards=tuple(self.commit_guards.items()),
         )
@@ -2273,15 +2279,21 @@ class _Run:
         field, else `commit_undeclared`, counted by why. GR-06: the composer read again now:
         unread `composer_unreadable`, a digest other than the typed text's `composer_differs`
         ([V2.90] (1))."""
-        if raised_outside_send(deny_facts(action, element, observed)):
+        conflict = _send_conflict(action, deny_facts(action, element, observed))
+        if conflict is not None:
+            self.step4.send_conflicts[conflict] = self.step4.send_conflicts.get(conflict, 0) + 1
             return "commit_conflict"
         (content,) = subgoal.params.values()  # `commit_refusal` passed: exactly one param
         record = self.send_record(subgoal)
         if record is None:  # `commit_refusal` refuses this first (`send_not_typed`)
             raise AssertionError("send_record")
         field = next((e for e in observed.snapshot.elements if e.runtime_id == record.field), None)
-        if action.verb == "press" and field is not None and self._conflict_beside(field, observed):
-            return "commit_conflict"
+        if action.verb == "press" and field is not None:
+            beside_why = self._conflict_beside(field, observed)
+            if beside_why is not None:
+                counts = self.step4.send_conflicts
+                counts[beside_why] = counts.get(beside_why, 0) + 1
+                return "commit_conflict"
         why = self._unbound(action, element, observed, content, field)
         if why is not None:
             self.step4.unbound_sends[why] = self.step4.unbound_sends.get(why, 0) + 1
@@ -2325,17 +2337,21 @@ class _Run:
             return "other_field"
         return None
 
-    def _conflict_beside(self, field: Element, observed: Observed) -> bool:
-        """[V2.129] (3): GR-07 over every acting control in the Enter-send's field scope."""
+    def _conflict_beside(self, field: Element, observed: Observed) -> SendConflict | None:
+        """[V2.129] (3), [V2.130] (8): GR-07 and the money reading over every acting control in
+        the Enter-send's field scope."""
         for control in observed.snapshot.elements:
             if control.role not in ACTING_ROLES or control.runtime_id == field.runtime_id:
                 continue
             if beside(observed, field.runtime_id, control) is not True:
                 continue
             click = ActionDoc(verb="click", target=control.id, subgoal="_scope")
-            if raised_outside_send(deny_facts(click, control, observed)):
-                return True
-        return False
+            facts = deny_facts(click, control, observed)
+            if raised_outside_send(facts):
+                return "control_in_scope"
+            if money_reading(facts):
+                return "money"
+        return None
 
     def _other_text_in_scope(self, target: Element, field: RuntimeId, observed: Observed) -> bool:
         """GR-04, [V2.129] (5), [V2.130] (5): a field other than the send's own in the
@@ -3210,6 +3226,18 @@ def _proved_param(claim: Claim, subgoal: Subgoal) -> str | None:
         return claim.param if claim.param in subgoal.params else None
     names = list(subgoal.params)
     return names[0] if len(names) == 1 else None
+
+
+def _send_conflict(action: ActionDoc, facts: DenyFacts) -> SendConflict | None:
+    """GR-07: a raise outside the send class; [V2.130] (8): a money reading on any role;
+    [V2.130] (7): a click-send's target that carries no send-class word of its own."""
+    if raised_outside_send(facts):
+        return "outside_send_class"
+    if money_reading(facts):
+        return "money"
+    if action.verb == "click" and not carries_send_word(facts):
+        return "no_send_word"
+    return None
 
 
 def _narrow(observed: Observed, field: Element, target: Element) -> bool:

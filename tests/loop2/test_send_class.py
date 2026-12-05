@@ -72,3 +72,72 @@ def test_each_fact_v1_reads_is_read(facts: DenyFacts, outside: bool) -> None:
     """The name, the automation id (split on a case change as v1 splits it), a choose's option,
     the group name (read on a Button only where v1 reads it) and a price."""
     assert raised_outside_send(facts) is outside
+
+
+# ---- [V2.130] (7), (8): a send word of the target's own; the money table ---------------------
+
+from steerai.loop2.send_class import (  # noqa: E402 - the second half of this file's subject
+    MONEY_WORDS,
+    carries_send_word,
+    money_reading,
+)
+
+
+def _button(name: str, automation_id: str = "") -> DenyFacts:
+    return DenyFacts(verb="click", role="Button", name=name, automation_id=automation_id)
+
+
+@pytest.mark.parametrize(
+    ("facts", "carries"),
+    [
+        (_button("Reply all"), True),
+        (_button("Schedule send"), True),
+        (_button("Go", "postBtn"), True),
+        (_button("Resend"), False),
+        (_button("Unsend"), False),
+        (_button("Schedule"), False),
+        (_button("Start video call"), False),
+        (_button(""), False),
+    ],
+)
+def test_a_send_word_is_read_as_v1_reads_a_whole_word(facts: DenyFacts, carries: bool) -> None:
+    assert carries_send_word(facts) is carries
+
+
+@pytest.mark.parametrize("word", sorted(MONEY_WORDS | set(BILLING_PATTERNS)))
+def test_every_money_word_reads_on_any_role(word: str) -> None:
+    assert money_reading(_button(f"Send {word}"))
+    assert money_reading(DenyFacts(verb="click", role="Hyperlink", name=word.title()))
+
+
+@pytest.mark.parametrize(
+    ("name", "money"),
+    [
+        ("Send " + chr(0x24) + "5", True),
+        ("Send 5" + chr(0x20AC), True),
+        ("Send 5,00 " + chr(0x20AC), True),
+        ("Send " + chr(0x20B9) + "100", True),
+        ("Send " + chr(0x20A9) + "500", True),
+        ("Send " + chr(0xA5) + "300", True),
+        ("Send " + chr(0x20BF) + "1", True),
+        ("Send EUR 5", True),
+        ("Send 20 usd", True),
+        ("Top 10", False),
+        ("MP4 2", False),
+        ("Send", False),
+        ("Reply", False),
+        ("Order", True),
+    ],
+)
+def test_a_currency_amount_counts_and_a_word_next_to_a_digit_does_not(
+    name: str, money: bool
+) -> None:
+    assert money_reading(_button(name)) is money
+
+
+def test_money_reads_every_fact_v1_reads() -> None:
+    assert money_reading(_button("Go", "sendMoneyBtn"))
+    assert money_reading(DenyFacts(verb="click", role="Button", name="Go", group_name="Tips"))
+    assert money_reading(DenyFacts(verb="choose", role="ComboBox", name="Do", option="Refund"))
+    assert money_reading(DenyFacts(verb="click", role="Button", name="Go",
+                                   element_ids=("payBillingBtn",)))  # fmt: skip

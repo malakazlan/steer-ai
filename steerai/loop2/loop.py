@@ -782,6 +782,10 @@ class Step4Outcome(TaskOutcome):
     state_verb_deny: int = 0
     """[V2.113] (e), [V2.116] GR-19: state-verb actions with a deny-word raise and no commit
     declared that passed every refusal toward the ask (asked in 4c.4c2, counted now)."""
+    send_conflicts: tuple[tuple[str, int], ...] = ()
+    """[V2.116] GR-07, [V2.129] (3), [V2.130] (7), (8): declared sends refused
+    `commit_conflict` for their target or a control beside an Enter-send, by why
+    (`runner.SendConflict`)."""
     unbound_sends: tuple[tuple[str, int], ...] = ()
     """[V2.115] (1), [V2.116] GR-04, [V2.129] (3)-(5): declared sends refused because the send
     would not carry only its own text from its own field, by why (`runner.UnboundWhy`), in the
