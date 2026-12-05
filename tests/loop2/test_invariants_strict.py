@@ -50,9 +50,12 @@ SUBGOAL = SubgoalFacts(
     baseline=BEFORE,
     typed_fields=(COMPOSER.runtime_id,),
     typed_words=frozenset({"ok", "thanks"}),
+    acted_words=frozenset({"message", "send"}),
+    submitted_words=frozenset({"ok", "thanks"}),
+    generated_typed=False,
 )
-"""Steer typed the content itself, so every word of it is typed: [V2.91]'s typed-words-only
-rule is the standard tier's; the strict tier proves Steer's own text by equality instead."""
+"""Steer typed the content itself, so every word of it is input: [V2.100]'s input-words rule
+is the standard tier's; the strict tier proves Steer's own text by equality instead."""
 
 
 def claim(*ids: int, param: str = "text") -> Claim:
@@ -229,7 +232,7 @@ def test_an_honest_send_whose_name_equals_the_typed_text_is_a_strict_proof(name:
     bubble = element(16, "ListItem", name, (5, 16), 4)
     result = check([*PAGE, bubble], cited=claim(bubble.id))
     assert result.proof is not None
-    assert "typed_words_only" not in result.tokens
+    assert "input_echo" not in result.tokens
 
 
 @pending("[V2.91], #511 must-not-prove: a name holding the typed text is not equal", step=4)
@@ -303,20 +306,28 @@ def proof(tier: Tier) -> Proof:
     )
 
 
-@pending("§7.1, §8.8 standard_only: a standard proof never closes a commit subgoal", step=4)
 def test_a_standard_proof_never_closes_a_commit_subgoal() -> None:
     assert closes("send", proof("standard")) == "standard_only"
     assert closes("submit", proof("standard")) == "standard_only"
 
 
-@pending("§8.8: a strict proof closes a commit subgoal", step=4)
 def test_a_strict_proof_closes_a_commit_subgoal() -> None:
     assert closes("send", proof("strict")) is None
 
 
-@pending("§7.1: a standard proof closes a commit-none subgoal", step=4)
 def test_a_standard_proof_closes_a_commit_none_subgoal() -> None:
     assert closes("none", proof("standard")) is None
+
+
+@pytest.mark.parametrize("commit", ["send", "submit", "delete", "pay"])
+def test_only_a_strict_proof_closes_a_commit_subgoal(commit: Commit) -> None:
+    """§7.1: a commit subgoal keeps its strict proof whatever it declares; any tier below it
+    fails closed with the same token."""
+    assert [closes(commit, proof(t)) for t in ("exact", "standard", "strict")] == [
+        "standard_only",
+        "standard_only",
+        None,
+    ]
 
 
 @pending("[V2.17].7: the strict tier passes T1's Appeared reasons through unchanged", step=4)

@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from steerai.loop2 import history
+from steerai.loop2.claims import Signal, Withheld
 from steerai.loop2.decision import WITHOUT_PARAM, Claim, Decision, SubgoalDoc
 from steerai.loop2.history import (
     CLAIM_RESULTS,
@@ -122,9 +123,13 @@ def test_every_refusal_a_producer_can_emit_is_a_refusal_token() -> None:
 
 def test_every_claim_result_a_producer_can_emit_is_a_claim_result() -> None:
     """Every function of `verify.py` (helpers such as `_excluded` included) and `claims.py`,
-    except the auto proof, whose tokens are ways to prove (next test)."""
+    except the auto proof, whose tokens are ways to prove (next test), and what a `claims.py`
+    proof or check carries beside its result: the proof's signals and the record-only rule that
+    held a proof back (`Withheld`, [V2.91], [V2.94] (2)), neither ever a history token."""
     assert _emitted("verify.py", CLAIM_CHECKS)  # the named producers do emit
-    emitted = _emitted("verify.py", without=frozenset({"auto_proof"})) | _emitted("claims.py")
+    beside = set(typing.get_args(Signal)) | set(typing.get_args(Withheld))
+    claims = _emitted("claims.py") - beside
+    emitted = _emitted("verify.py", without=frozenset({"auto_proof"})) | claims
     emitted |= _emitted("runner.py", {"_refused"}) | {"accepted", "standard_only"}
     assert emitted <= CLAIM_RESULTS, sorted(emitted - CLAIM_RESULTS)
 

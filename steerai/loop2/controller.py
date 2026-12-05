@@ -20,6 +20,7 @@ from typing import Any, Final, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from steerai.loop2.claims import MAX_EVIDENCE
 from steerai.loop2.decision import (
     CHECKED_KINDS,
     MAX_ACTIONS,
@@ -216,8 +217,49 @@ def _s4_rules(rules: str, substitutions: Substitutions) -> str:
     return rules
 
 
-S4_SUBSTITUTIONS: Final[Substitutions] = ()
-"""The decide rules' step 4 substitutions (controller-s4-1); empty in 4a.3, the flag alone."""
+S4_SUBSTITUTIONS: Final[Substitutions] = (
+    (
+        "evidence_missing, too_much_evidence (none, or more than one), id_not_listed.",
+        "evidence_missing, too_much_evidence (none, or more than one; content_present cites 1 "
+        "to 4), id_not_listed.",
+    ),
+    (
+        "param_missing, param_unproven, words_missing: a param is absent, unproven or not on the "
+        "element.",
+        "param_missing, param_unproven, words_missing: a param is absent, unproven or not on the "
+        "element. too_short: a param of one word under 3 letters is never shown by "
+        "content_present. input_echo: content_present never proves a param any word of "
+        "which you put into the page in this task (text you typed or its start, the name of an "
+        "element you acted on, a value you submitted), nor any param once you typed text not "
+        "copied from the request.",
+    ),
+    (
+        "In this step it can be proven only when the address or title shows it; otherwise stop "
+        "with blocked.",
+        "It can be proven when the address or title shows it, or when listed elements that "
+        "appeared hold its params' words (content_present); otherwise stop with blocked.",
+    ),
+    (
+        "- Claim a subgoal only with a kind code can check: state, value, navigated. If a subgoal "
+        "can only be shown by another kind, stop with blocked.",
+        "- Claim a subgoal only with a kind code can check: state, value, navigated, "
+        "content_present. If a subgoal can only be shown by another kind, stop with blocked.\n"
+        "- content_present: name one param of the subgoal and cite 1 to 4 ids of listed elements "
+        "that appeared or changed, each holding every word of one param in its own name; each "
+        "param needs an element of its own. Never cite a field you typed into, a suggestion "
+        "list, a list option, a menu or a tooltip. A search closes by the page or the address "
+        "showing it, never by the words you typed appearing on the page.",
+    ),
+    (
+        "option_evidence (an option of text you typed)",
+        "option_evidence (a list option: a choice offered, never content shown)",
+    ),
+)
+"""The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present
+claim, its cite rule and its results ([V2.88] L10, [V2.90] (2)); [V2.91]'s one search line and
+the input_echo legend as [V2.100] widens it (every input word: typed text, acted names,
+submitted values), which also covers [V2.94] (2)'s generated text; [V2.100] (3)'s option
+line."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
 
 
@@ -664,8 +706,8 @@ the claim checks read them (`verify.check_claim`): value and state cite exactly 
 value names its param; a state names none, its subgoal declared the wanted state ([V2.78]),
 its param only a hint ([V2.39] (2));
 navigated may cite rows; content_present (step 4, read only when the step offers it) cites the
-elements whose names carry the param's words (V2 §7.1). A kind added to `STEP_KINDS` needs its
-row here first."""
+1 to `MAX_EVIDENCE` elements whose own names carry the params' words (V2 §7.1, [V2.88] L10). A
+kind added to `STEP_KINDS` needs its row here first."""
 ONE_ELEMENT_KINDS: Final = frozenset({"value", "state"})
 """The claim kinds whose evidence is exactly one element (the element read)."""
 
@@ -683,6 +725,8 @@ def _claim_variant(
     }
     if kind in ONE_ELEMENT_KINDS:  # value and state read exactly one element
         properties["evidence"] = {**properties["evidence"], "minItems": 1, "maxItems": 1}
+    elif kind == "content_present":  # step 4 only: 1 to 4 ids (packet §3.1 rule 2)
+        properties["evidence"] = {**properties["evidence"], "minItems": 1, "maxItems": MAX_EVIDENCE}
     elif "evidence" in needed:
         properties["evidence"] = {**properties["evidence"], "minItems": 1}
     return {
@@ -799,8 +843,19 @@ AUDIT_RULES = (
 """[V2.68] One, [V2.69] One: the final audit's fixed rules, pinned by `AUDIT_PROMPT_VERSION`:
 sufficiency over facts code verified, never a re-verification of them. #457 review: the params
 are printed fenced as `param:<n>` lines, so the rules name them so, never as quoted words."""
-AUDIT_S4_SUBSTITUTIONS: Final[Substitutions] = ()
-"""The audit rules' step 4 substitutions (audit-s4-1); empty in 4a.3, the flag alone."""
+AUDIT_S4_SUBSTITUTIONS: Final[Substitutions] = (
+    (
+        "results beside the address, or a claim it checked).\n",
+        "results beside the address, or a claim it checked).\n"
+        "- content_present:claim: code checked a claim that elements which appeared on the page "
+        "hold every param's words, each in its own name, none of them a field the agent typed "
+        "into or owned by one, and no param word is one the agent typed, acted on or "
+        "submitted.\n",
+    ),
+)
+"""The audit rules' step 4 substitutions (audit-s4-1, step 4b): the meaning of the
+content_present proof line; it names no element ([V2.91] (c): page text never enters the
+audit)."""
 AUDIT_RULES_S4: Final = _s4_rules(AUDIT_RULES, AUDIT_S4_SUBSTITUTIONS)
 
 
