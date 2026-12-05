@@ -47,6 +47,11 @@ from steerai.world.model import Snapshot
 from tests.action.fakes import (
     TYPE_IDS,
     UIA_E_ELEMENTNOTAVAILABLE,
+    UIA_EXPAND,
+    UIA_INVOKE,
+    UIA_SELECTION_ITEM,
+    UIA_TOGGLE,
+    UIA_VALUE,
     FakeHandle,
     FakeWindows,
     com_error,
@@ -782,6 +787,57 @@ def test_a_failed_identity_read_is_a_taxonomy_failure() -> None:
     with pytest.raises(SteerError) as failed:
         elements.identity(handle)
     assert failed.value.code is ErrorCode.ELEMENT_NOT_FOUND
+
+
+def test_the_acting_patterns_are_the_patterns_the_element_exposes_now() -> None:
+    """[V2.122] SL-02: availability as `GetCurrentPattern` non-null, one token per pattern."""
+    platform = Platform()
+    elements = UiaElements(platform.client, platform.bindings)
+    handle = _Handle(patterns={UIA_INVOKE, UIA_VALUE, UIA_TOGGLE, UIA_EXPAND, UIA_SELECTION_ITEM})
+    assert elements.acting_patterns(handle) == frozenset(
+        {"invoke", "value", "toggle", "expand_collapse", "selection_item"}
+    )
+    assert elements.acting_patterns(_Handle(patterns={10003})) == frozenset({"range_value"})
+    assert elements.acting_patterns(_Handle(patterns=set())) == frozenset()
+
+
+def test_editable_is_value_present_and_not_read_only() -> None:
+    """[V2.125]: Microsoft, Value pattern: IsReadOnly says whether the value is read-only."""
+    platform = Platform()
+    elements = UiaElements(platform.client, platform.bindings)
+    assert elements.value_editable(_Handle(patterns={UIA_VALUE})) is True
+    assert elements.value_editable(_Handle(patterns={UIA_VALUE}, read_only=True)) is False
+    assert elements.value_editable(_Handle(patterns=set())) is False
+
+
+def test_the_text_pattern_is_read_by_availability() -> None:
+    platform = Platform()
+    elements = UiaElements(platform.client, platform.bindings)
+    assert elements.text_pattern(_Handle(patterns={10014})) is True
+    assert elements.text_pattern(_Handle(patterns={UIA_VALUE})) is False
+
+
+def test_the_raw_parent_is_the_clients_raw_view_read() -> None:
+    class Client:
+        def raw_parent_runtime_id(self, handle: object) -> tuple[int, ...]:
+            return (42, 7) if handle == "h" else ()
+
+    elements = UiaElements(Client(), Platform().bindings)
+    assert elements.raw_parent("h") == (42, 7)
+    assert elements.raw_parent("orphan") == ()
+
+
+def test_a_failed_pattern_read_is_a_taxonomy_failure_never_an_empty_set() -> None:
+    class _Dead(_Handle):
+        def GetCurrentPattern(self, _pattern_id: int) -> Any:  # noqa: N802 - COM naming
+            raise com_error(UIA_E_ELEMENTNOTAVAILABLE)
+
+    platform = Platform()
+    elements = UiaElements(platform.client, platform.bindings)
+    with pytest.raises(SteerError) as failed:
+        elements.acting_patterns(_Dead())
+    assert failed.value.code is ErrorCode.ELEMENT_NOT_FOUND
+    assert failed.value.message == "patterns_unread"
 
 
 # ---- the real platform ------------------------------------------------------------------------

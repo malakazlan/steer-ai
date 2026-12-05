@@ -24,6 +24,7 @@ def ready(step: int) -> bool:
         controller,
         decide_port,
         decision,
+        focus_hit,
         form,
         goal_check_latency,
         guards,

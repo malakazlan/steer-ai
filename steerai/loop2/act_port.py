@@ -26,10 +26,14 @@ The order of every act:
    listed, unread or live secure field (AP-08, AP-09); a type and a press go only where the live
    focus is the target itself (a ComboBox: or its own Edit), and the guard is armed on exactly
    that set (AP-10, AP-11);
-6. the executor for the verb; v1's `Admission` re-checks the live element; a check or uncheck
-   whose second Toggle never went (`ToggleGuard`, v1's `unchanged`, or a read that failed after
-   the first) is one delivered Toggle, `second_toggle_refused`, and one the guard's re-read found
-   in the wanted state is verified (`settled_on_reread`, [V2.52] (a));
+6. the executor for the verb (a focus goes only to a target editable by a live read, else
+   `focus_needs_field` before any cursor move, [V2.125]; it is v1's click carrying `focus_hit`'s
+   rule: the element under the point is the target, a ComboBox's own Edit or plain text inside
+   it, else nothing is sent, `focus_would_activate`, [V2.122] SL-02, [V2.124]); v1's
+   `Admission` re-checks the live element; a check or uncheck whose second Toggle never went
+   (`ToggleGuard`, v1's `unchanged`, or a read that failed after the first) is one delivered
+   Toggle, `second_toggle_refused`, and one the guard's re-read found in the wanted state is
+   verified (`settled_on_reread`, [V2.52] (a));
 7. a click whose semantic call was refused for `no_InvokePattern` with nothing tried falls back
    to v1's physical click, exactly as v1 does (AP-04..06, 5.9 [v2.50]). A tree item's
    expand or collapse by click (v1's `expand_by_click`, packet §3) is deferred (AP-25, #353):
@@ -59,6 +63,7 @@ from steerai.loop2.act_guards import (
     ToggleGuard,
 )
 from steerai.loop2.actuate import key_targets
+from steerai.loop2.focus_hit import editable_target, focus_hit
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, WindowCovered
 from steerai.loop2.verify import list_closed
 from steerai.loop2.world_ports import KILL_POLL_S, kill_sleep
@@ -108,6 +113,25 @@ class Reads(Protocol):
     def read_value(self, element: Element) -> ValueFact | None: ...
     def read_state(self, element: Element, wanted: str) -> bool | None: ...
     def read_secure(self, element: Element) -> bool | None: ...
+    def read_patterns(self, element: Element) -> frozenset[str] | None:
+        """[V2.122] SL-02: the element's acting patterns, read live (`focus_hit.PATTERNS`);
+        None when unread."""
+        ...
+
+    def read_editable(self, element: Element) -> bool | None:
+        """[V2.125]: Value present and not read-only, read live; None when unread."""
+        ...
+
+    def read_has_text(self, element: Element) -> bool | None:
+        """The Text pattern is present, read live (a ComboBox that takes typed text); None when
+        unread."""
+        ...
+
+    def read_live_parent(self, element: Element) -> tuple[int, ...] | None:
+        """[V2.125] FH-06/FH-08: the RuntimeId of the element's raw-view parent, read live;
+        None when unread."""
+        ...
+
     def fact_of(self, text: str) -> ValueFact: ...
 
 
@@ -356,10 +380,12 @@ class ActPort:
         self, dispatch: Dispatch, element: Element, snapshot: Snapshot
     ) -> ActionResult:
         verb = dispatch.action.verb
-        if verb == "focus":  # a hit-tested click, as in v1
-            return self._executed(
-                self._physical.execute(PhysicalAction("click", element.id), snapshot)
-            )
+        if verb == "focus":  # a hit-tested click, as in v1, never on an acting element
+            if not editable_target(element, snapshot, self._world):  # [V2.125], no cursor moved
+                raise _Refused(ErrorCode.GATE_BLOCKED, "focus_needs_field")
+            check = focus_hit(element, snapshot, self._world)  # [V2.122] SL-02, [V2.125]
+            click = PhysicalAction("click", element.id, hit_check=check)
+            return self._executed(self._physical.execute(click, snapshot))
         _check_secure(element, snapshot, self._world.read_secure(element))
         allowed = key_targets(element, snapshot)
         if self._desk.focused() not in allowed:
