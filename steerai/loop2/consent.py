@@ -384,7 +384,10 @@ class GateSteps:
     dispatch: Callable[[GateDecision], ActionResult]
     """Step 11, returning v1's result. [V2.25] (c): a `not_delivered` with v1's retry codes and
     no step tried gets v1's one local retry under the SAME decision: one ask, one write-ahead,
-    a second dispatch only (v1 `orchestrator/loop.py` `_act`); an uncertain one is never re-sent."""
+    a second dispatch only (v1 `orchestrator/loop.py` `_act`); an uncertain one is never re-sent.
+    [V2.88] L4: every call, the retry included, acts only on the element the after-yes recheck
+    matched (the same runtime id); it never re-observes or re-resolves a target (unlike v1's
+    `_retry_target`, #89). A missing element is a `not_delivered` result, never another one."""
 
 
 @dataclass(frozen=True)
