@@ -70,6 +70,9 @@ class World:
         self.values: dict[tuple[int, ...], ValueFact | None] = {}
         self.states: dict[tuple[tuple[int, ...], str], bool | None] = {}
         self.secure: dict[tuple[int, ...], bool | None] = {}
+        self.patterns: dict[tuple[int, ...], frozenset[str] | None] = {}
+        self.editable: dict[tuple[int, ...], bool | None] = {}
+        self.text: dict[tuple[int, ...], bool | None] = {}
         self.reads: list[str] = []
         self.looks = 0
         self.broken = False
@@ -94,6 +97,26 @@ class World:
 
     def read_secure(self, element: Element) -> bool | None:
         return self.secure.get(element.runtime_id, False)
+
+    def read_patterns(self, element: Element) -> frozenset[str] | None:
+        """[V2.122]: the live patterns; plain unless a test says otherwise."""
+        return self.patterns.get(element.runtime_id, frozenset())
+
+    def read_editable(self, element: Element) -> bool | None:
+        """[V2.125]: editable unless a test says otherwise."""
+        return self.editable.get(element.runtime_id, True)
+
+    def read_has_text(self, element: Element) -> bool | None:
+        """Every field holds text unless a test says otherwise."""
+        return self.text.get(element.runtime_id, True)
+
+    def read_live_parent(self, element: Element) -> tuple[int, ...] | None:
+        """[V2.125]: the live parent is the snapshot's."""
+        last = self.last
+        if last is None:
+            return None
+        parents = [e for e in last.snapshot.elements if e.id == element.parent_id]
+        return parents[0].runtime_id if parents else None
 
     def fact_of(self, text: str) -> ValueFact:
         return ValueFact(filled=bool(text), digest=f"d:{text}")

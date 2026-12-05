@@ -415,6 +415,15 @@ class UiaClient:
             pending.extend((children.GetElement(i), above) for i in range(count))
         return PageFacts(roles=roles, headings=headings, landmarks=nearest_landmarks(nodes))
 
+    def raw_parent_runtime_id(self, element: Any) -> tuple[int, ...]:  # Any: a COM element
+        """RuntimeId of the element's parent in the raw view (`RawViewWalker`, the unfiltered
+        tree), empty when it has none. A COM failure is raised as it is (the caller maps it)."""
+        parent = self._uia.RawViewWalker.GetParentElement(element)
+        if not parent:
+            return ()
+        runtime_id = parent.GetRuntimeId()
+        return tuple(int(v) for v in runtime_id) if runtime_id else ()
+
     def focused_runtime_id(self) -> tuple[int, ...]:
         """RuntimeId of the element with keyboard focus (`GetFocusedElement`), empty when none."""
         try:

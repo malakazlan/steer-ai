@@ -27,6 +27,7 @@ from steerai.loop2.controller import ErrorCode as ControllerCode
 from steerai.loop2.controller import FocusState
 from steerai.loop2.decision import ClaimKind, Closes, Key, Stop, ValidateToken, Verb
 from steerai.loop2.history import (
+    HIDDEN_DETAILS,
     MAX_LINE,
     POSITIONAL_GRAMMAR,
     REFUSAL_TOKENS,
@@ -230,8 +231,9 @@ trace is undecided for the send-text question, always (`commit_scan`)."""
 MAX_NUMBER: Final = 2**31 - 1
 """#444: the largest number a turn record may hold (counts, positions, tokens, seconds); a
 number is never negative."""
-ACT_DETAILS: Final = REFUSAL_DETAILS | PORT_DETAILS | _words(Unlisted)
-"""Every detail a turn record may carry: the executors' and the act port's own closed sets."""
+ACT_DETAILS: Final = REFUSAL_DETAILS | PORT_DETAILS | HIDDEN_DETAILS | _words(Unlisted)
+"""Every detail a turn record may carry: the executors' and the act port's own closed sets, and
+the act port's details the history does not show ([V2.122] SL-02)."""
 ACT_RESULTS: Final = frozenset(d.value for d in Delivery) | _words(ActOutcome)
 REPAIR_TOKENS: Final = _words(ValidateToken, ControllerCode)
 """What a failed attempt is rejected with: `validate`'s tokens and the controller's codes."""

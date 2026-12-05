@@ -23,6 +23,8 @@ from steerai.action.physical import PhysicalExecutor
 from steerai.action.tree import ExpandDecision
 from steerai.loop2.act_guards import SECOND_REFUSED, SECOND_UNCERTAIN, SETTLED, InputGuard
 from steerai.loop2.act_port import ActPort
+from steerai.loop2.focus_hit import FOCUS_WOULD_ACTIVATE
+from steerai.loop2.history import HIDDEN_DETAILS
 from steerai.loop2.loop import PORT_DETAILS
 from steerai.session.hook_classifier import TAKEOVER_TOKENS
 
@@ -62,6 +64,9 @@ DYNAMIC = Counter(
         ("action/executor.py", "_chosen", "refusal"): 1,  # `_option_refusal`
         ("action/physical.py", "PhysicalExecutor._hit_test", "detail"): 1,
         ("action/physical.py", "PhysicalExecutor._hit_test", "moved_detail"): 1,
+        ("action/physical.py", "PhysicalExecutor._hit_test", "refusal"): 1,  # `hit_check`
+        ("action/physical.py", "PhysicalExecutor._hit_test", "moved_detail or 'target_moved'"):
+            1,  # the point read again after a passing `hit_check`
         ("action/physical.py", "PhysicalExecutor._hit_test", "moved_detail or 'covered'"): 1,
         ("action/physical.py", "PhysicalExecutor._press", "_unfocused_detail(snapshot, focused)"):
             1,
@@ -235,6 +240,13 @@ def test_each_dynamic_detail_value_is_in_the_shared_set() -> None:
         | {"target_not_focused", "press_not_at_focus"}
     )
     assert values <= ALL, sorted(values - ALL)
+
+
+def test_the_only_hit_check_refuses_with_a_hidden_detail() -> None:
+    """[V2.122] SL-02: `PhysicalAction.hit_check` is passed only by the v2 focus
+    (`focus_hit`); its one refusal is a detail the trace records and the history never shows."""
+    assert {FOCUS_WOULD_ACTIVATE} == HIDDEN_DETAILS
+    assert not HIDDEN_DETAILS & ALL
 
 
 def test_the_two_sets_name_no_token_twice() -> None:
