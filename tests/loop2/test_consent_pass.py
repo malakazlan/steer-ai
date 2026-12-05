@@ -5,6 +5,7 @@ input check before v1's one local retry, and the bracket's edge cases."""
 from __future__ import annotations
 
 import dataclasses
+import json
 from dataclasses import dataclass
 
 import pytest
@@ -216,6 +217,33 @@ def test_the_goal_prompt_caps_the_name_and_the_text_as_v1_does() -> None:
     assert "n" * GOAL_NAME_CAP + "..." in user
     assert "n" * (GOAL_NAME_CAP + 1) not in user
     assert "t" * GOAL_TEXT_CAP + "..." in user
+
+
+def _row_fields(name: str, text: str | None = None) -> dict[str, object]:
+    row = GoalRow(
+        verb="click", commit="none", role="Button", name=name, text=text, text_from="agent"
+    )
+    _, user = goal_prompt(GOAL, row, tag="t1")
+    line = user.split("<steps-t1>\n", 1)[1].split("\n", 1)[0]
+    fields: dict[str, object] = json.loads(line)
+    return fields
+
+
+def test_the_goal_row_drops_a_zero_width_character_inside_a_word() -> None:
+    """[V2.114] GC-02: folded as the proof rules fold (NFKC, format characters dropped,
+    whitespace collapsed) before the cap."""
+    assert _row_fields("Dele\u200bte account")["name"] == "Delete account"
+    assert _row_fields("Send", "wire \u200d500\u2060 USD")["text"] == "wire 500 USD"
+
+
+def test_zero_width_padding_cannot_push_the_deciding_word_past_the_cap() -> None:
+    fields = _row_fields("\u200b" * 199 + "Delete account")
+    assert fields["name"] == "Delete account"
+
+
+def test_a_bidi_override_is_dropped_and_nfkc_applied() -> None:
+    assert _row_fields("\u202eDelete\u202c account")["name"] == "Delete account"
+    assert _row_fields("\uff24elete\u00a0\u00a0account")["name"] == "Delete account"
 
 
 def test_the_goal_prompt_row_carries_the_commit_and_who_wrote_the_text() -> None:

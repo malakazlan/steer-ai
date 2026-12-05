@@ -23,10 +23,12 @@ from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict, build_prompt
 from steerai.loop2.consent import (
     KEYS_UP_WAIT_S,
+    NO_CALLS_LEFT,
     Consents,
     GateEnd,
     GateRequest,
     GateSteps,
+    GoalFailure,
     GoalRow,
     InputClass,
     InputEvent,
@@ -38,6 +40,7 @@ from steerai.loop2.consent import (
     input_after_answer,
     refusal_kind,
 )
+from steerai.loop2.loop import GoalChecked, PortInterrupted, TokenUsage
 from steerai.loop2.runner import REFUSAL_KIND
 from steerai.loop2.task import Commit
 from steerai.orchestrator.contracts import GateDecision, Risk
@@ -60,6 +63,9 @@ REQUEST = GateRequest(
 )
 
 
+ZERO = TokenUsage(input_tokens=0, output_tokens=0)
+
+
 def yes(ask: Ask) -> str:
     return f"yes:{ask.decision_id}"
 
@@ -71,6 +77,10 @@ class Script:
     checks: RefusalToken | None = None
     admission: Admission = "fresh"
     verdict: Verdict = "serves"
+    failure: GoalFailure | None = None
+    """[V2.110] (1): the goal check's failure token, only with an `unknown` verdict."""
+    goal_raises: BaseException | None = None
+    """[V2.114] GC-06: what the goal check raises (a kill), instead of answering."""
     answer: Callable[[Ask], str] = yes
     after: RefusalToken | None = None
     recheck: GateRequest | None = None
@@ -111,10 +121,13 @@ class Script:
         self.events.append("admit")
         return self.admission
 
-    def _goal(self, row: GoalRow) -> Verdict:
+    def _goal(self, row: GoalRow) -> GoalChecked:
         self.events.append("goal_check")
         self.rows.append(row)
-        return self.verdict
+        if self.goal_raises is not None:
+            raise self.goal_raises
+        failure = None if self.verdict != "unknown" else self.failure
+        return GoalChecked(self.verdict, ZERO, calls=1, latency_ms=1.0, failure=failure)
 
     def _ask(self, ask: Ask) -> str:
         self.events.append("ask")
@@ -858,6 +871,49 @@ def test_no_verdict_blocks(verdict: Verdict) -> None:
 )
 def test_each_verdict_maps_to_its_reason(verdict: Verdict, reasons: tuple[str, ...]) -> None:
     assert goal_reasons(verdict) == reasons
+
+
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [
+        ("timeout", "goal_unknown"),
+        ("refusal", "goal_unknown"),
+        ("malformed_output", "goal_unknown"),
+        (NO_CALLS_LEFT, "goal_not_run"),
+    ],
+)
+def test_a_goal_check_that_failed_or_did_not_run_asks_and_never_blocks(
+    failure: GoalFailure, reason: str
+) -> None:
+    """[V2.110] (3), (4), [V2.114] GC-03: a failed check asks with `goal_unknown`; one not run
+    for want of calls asks with its own `goal_not_run` (never both). A yes still dispatches."""
+    script = Script(verdict="unknown", failure=failure)
+    end = run(script)
+    goal_tokens = [r for r in script.asks[0].reasons if r.startswith("goal_")]
+    assert goal_tokens == [reason]
+    assert end.kind == "dispatched"
+
+
+def test_a_kill_during_the_goal_check_asks_writes_and_dispatches_nothing() -> None:
+    """[V2.114] GC-06: the kill propagates out of the pass before the ask."""
+    script = Script(goal_raises=PortInterrupted("killed"))
+    with pytest.raises(PortInterrupted):
+        run(script)
+    assert script.asks == []
+    assert "write_ahead" not in script.events
+    assert script.dispatched == []
+
+
+@pytest.mark.parametrize("verdict", ["unrelated", "contrary", "unknown"])
+def test_goal_reasons_never_enter_the_rechecked_request(verdict: Verdict) -> None:
+    """[V2.114] GC-18: the goal token is on the ask only; the fresh observe after the yes is
+    compared with the request as code built it, so a warning verdict plus a yes dispatches."""
+    script = Script(verdict=verdict, recheck=dataclasses.replace(REQUEST))
+    end = run(script)
+    assert any(r.startswith("goal_") for r in script.asks[0].reasons)
+    assert not any(r.startswith("goal_") for r in REQUEST.reasons)
+    assert end.kind == "dispatched"
+    assert script.events.count("after_yes") == 1
 
 
 def test_the_goal_row_holds_only_the_action_facts() -> None:
