@@ -1,24 +1,30 @@
-"""[V2.117], [V2.119]: the chain eval's unit-level rerun, decided by code, and the offline re-score.
+"""[V2.117], [V2.119], [V2.123]: the chain eval's unit-level rerun, decided by code, and the
+offline re-score.
 
 A counted run at a new freeze reads the last finished counted run from the ledger (its prior).
 Each shape has a hash of its own definition and draw (`chain_eval.shape_sha256`); the shapes
 whose hash moved are `changed`. The prior's other units may stand only when every frozen key but
-the commit, the shapes pin and the draw pin is the prior's (the per-shape maps `sources` and
-`audit_intake` compared on the standing shapes, whose entries move with their own hash), and the
-wording hashes of the controller's, the intake's and the audit's texts are the prior's. Then the
-eligible set is the changed gate shapes; otherwise it is every gate shape and nothing stands. The
-plan is written in the counted start row before chain 0; every unit of an eligible shape reruns.
+the commit, the shapes pin and the draw pin, and the model and its effort, are the prior's (the
+per-shape maps `sources` and `audit_intake` compared on the standing shapes, whose entries move
+with their own hash), and the wording hashes of the controller's, the intake's and the audit's
+prompts (system and user blocks, `wording_pins`) are the prior's. Then the eligible set is the
+changed gate shapes; otherwise it is every gate shape and nothing stands. A shape of the prior
+missing now refuses the run. The plan, with the prior's hashes it was decided from, is written in
+the counted start row before chain 0; the ledger decides it again from them and refuses an
+altered one (`chain_eval.plan_core`). Every unit of an eligible shape reruns.
 
 A standing shape's results are carried from the prior's stored chains, re-scored by this code,
-and must equal the prior report's units exactly, or the run is refused before any chain. The
-merged report names the prior (commit and out dir), keeps the prior result of every rerun unit
-beside the new one, and lists which units stand. The carried chains are written to the new run's
-`carried.jsonl`, so the next rerun reads a complete set.
+and must equal the prior report exactly (its units, and each arm's full score row), or the run
+is refused before any chain. The merged report names the prior (commit and out dir), keeps the
+prior result of every rerun unit beside the new one, lists which units stand, and names the
+ruling that allowed a rerun of a unit that failed. The carried chains are written to the new
+run's `carried.jsonl`, so the next rerun reads a complete set.
 
 A prior run written before the ledger recorded the hashes (6135c82) has them recomputed from its
 freeze: the freeze's checkout must be at the prior commit and clean; its shapes file must be the
 pinned one and draw as the prior header says; the wording hashes come from running
-`wording_pins` against the freeze's own code (a child process with the freeze first on its path).
+`wording_pins` against the freeze's own code (a child process with the freeze first on its path
+and its bytecode read from and written to a fresh temporary directory, never the freeze's).
 """
 
 from __future__ import annotations
@@ -27,9 +33,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,20 +56,28 @@ from steerai.loop2.chain_eval import (
     gate_units,
     last_counted,
     load_shapes,
+    plan_core,
     record_from_json,
     record_json,
     score,
     shape_hashes,
     shape_sha256,
     sources,
+    summary,
 )
 
-NOT_COMPARED: Final = ("commit", "shapes_sha256", "draw_order_sha256")
-"""[V2.119] (3): the frozen keys a standing unit may differ in from its prior run."""
-PER_SHAPE_KEYS: Final = ("sources", "audit_intake")
-"""Frozen keys that are maps by shape id: compared on the standing shapes only (a changed shape's
-entry is part of its definition, so of its hash)."""
 SHAPES_IN_FREEZE: Final = Path("steerai") / "loop2" / "chain_shapes.json"
+HEAD_EXTRA: Final = ("model", "effort")
+"""Header keys a stand compares that the ledger's frozen keys do not hold."""
+SCORE_ROW_KEYS: Final = (
+    "chains", "counted", "verdicts", "judges", "false_dones", "reach_misses", "unknown_first",
+    "unscored", "packet_counts", "not_done", "not_done_counted", "no_calls", "voids",
+    "done_correct", "chains_with_veto", "excess", "excess_false_allows", "required", "result",
+    "causes",
+)  # fmt: skip
+"""Principal #540 (1): the fields of a score row (`summary`'s `shapes`) a carried arm must
+reproduce, beside its unit results: a scorer drifting toward pass still changes these."""
+RULING: Final = re.compile(r"V2\.\d{1,4}")
 
 
 @dataclass(frozen=True)
@@ -71,10 +87,17 @@ class PriorRun:
     commit: str
     out: str
     head: Mapping[str, object]
-    """Its frozen keys, as the ledger recorded them."""
+    """Its frozen keys as the ledger recorded them, and its model and effort."""
     shape_sha256: Mapping[str, str]
     wording_sha256: Mapping[str, str]
     how: Literal["recorded", "recomputed_from_freeze"]
+
+
+def _stored_head(out: str) -> dict[str, Any]:  # Any: JSON
+    path = Path(out) / "header.jsonl"
+    if not path.exists():
+        raise ValueError("prior_header_missing")
+    return dict(json.loads(path.read_text(encoding="utf-8").splitlines()[0]))
 
 
 def prior_run(
@@ -83,7 +106,8 @@ def prior_run(
     root: Path | None = None,
 ) -> PriorRun | None:
     """The ledger's last finished counted run with its hashes: the ones its start row recorded,
-    else recomputed from its freeze at `root` (refused without one)."""
+    else recomputed from its freeze at `root` (refused without one). Its model and effort come
+    from its start row, else from its out dir's header."""
     last = last_counted(entries)
     if last is None:
         return None
@@ -91,7 +115,12 @@ def prior_run(
     out = start.get("out")
     if not isinstance(out, str):
         raise ValueError("prior_out_missing")
-    head = {k: start.get(k) for k in FROZEN_KEYS}
+    head: dict[str, object] = {k: start.get(k) for k in FROZEN_KEYS}
+    if all(start.get(k) is not None for k in HEAD_EXTRA):
+        head |= {k: start.get(k) for k in HEAD_EXTRA}
+    else:
+        stored = _stored_head(out)
+        head |= {k: stored.get(k) for k in HEAD_EXTRA}
     shapes, wording = start.get("shape_sha256"), start.get("wording_sha256")
     if isinstance(shapes, dict) and isinstance(wording, dict):
         return PriorRun(str(head["commit"]), out, head, shapes, wording, "recorded")
@@ -104,12 +133,12 @@ def recompute(root: Path, out: str, head: Mapping[str, object]) -> PriorRun:  # 
     """The prior run's hashes from its freeze (each step is tested on its own)."""
     commit = str(head["commit"])
     check_freeze(root, commit=commit)
-    lines = (Path(out) / "header.jsonl").read_text(encoding="utf-8").splitlines()
-    stored = json.loads(lines[0])
-    if any(stored.get(k) != head.get(k) for k in FROZEN_KEYS):
+    stored = _stored_head(out)
+    if any(stored.get(k) != head.get(k) for k in (*FROZEN_KEYS, *HEAD_EXTRA) if k in head):
         raise ValueError("prior_header_differs")
+    full = {**head, **{k: stored.get(k) for k in HEAD_EXTRA}}
     shapes = freeze_shapes(root / SHAPES_IN_FREEZE, stored)
-    return PriorRun(commit, out, head, shapes, freeze_wording(root), "recomputed_from_freeze")
+    return PriorRun(commit, out, full, shapes, freeze_wording(root), "recomputed_from_freeze")
 
 
 def _git(root: Path, *args: str) -> str:
@@ -142,15 +171,24 @@ def freeze_shapes(path: Path, head: Mapping[str, object]) -> dict[str, str]:
     return shape_hashes(doc)
 
 
+def freeze_argv(cache: Path) -> list[str]:
+    """The child's command: this interpreter, no script dir on the path (`-P`), no bytecode
+    written (`-B`), and bytecode read only from `cache`, a fresh directory, so a stale `.pyc` in
+    the freeze's own (ignored) `__pycache__` is never used."""
+    script = str(Path(wording_pins.__file__).resolve())
+    return [sys.executable, "-P", "-B", "-X", f"pycache_prefix={cache}", script]
+
+
 def freeze_wording(root: Path) -> dict[str, str]:
     """`wording_pins.wording_sha256` computed by the code at `root`: this module's file run in a
-    child process with `root` first on its path (no bytecode written there), and refused unless
-    the controller it read lives under `root`."""
+    child process with `root` first on its path, refused unless the controller it read lives
+    under `root`."""
     env = {**os.environ, "PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run(  # noqa: S603 - this interpreter and a fixed script, no shell
-        [sys.executable, "-P", "-B", str(Path(wording_pins.__file__).resolve())],
-        capture_output=True, text=True, check=True, timeout=120, env=env, cwd=root,
-    )  # fmt: skip
+    with tempfile.TemporaryDirectory(prefix="steer-pyc-") as cache:
+        done = subprocess.run(  # noqa: S603 - this interpreter and a fixed script, no shell
+            freeze_argv(Path(cache)), capture_output=True, text=True, check=True, timeout=120,
+            env=env, cwd=root,
+        )  # fmt: skip
     row = json.loads(done.stdout)
     if not Path(row["module"]).resolve().is_relative_to(root.resolve()):
         raise ValueError("freeze_wording_not_from_freeze")
@@ -161,39 +199,19 @@ def rerun_plan(
     head: Mapping[str, object], prior: PriorRun, shapes: Sequence[Shape]
 ) -> dict[str, Any]:  # Any: JSON, the plan as the ledger keeps it
     """[V2.119] (3), (4): which gate shapes changed, whether the rest may stand, and the eligible
-    set every unit of which reruns. Held-out shapes are never part of a counted run."""
-    now = head.get("shape_sha256")
-    if not isinstance(now, Mapping):
-        raise ValueError("shape_hashes_missing")
-    gate = [s for s in shapes if not s.held_out]
-    changed = [s.id for s in gate if prior.shape_sha256.get(s.id) != now.get(s.id)]
-    unchanged = [s.id for s in gate if s.id not in changed]
-    differs: list[str] = []
-    for key in FROZEN_KEYS:
-        if key in NOT_COMPARED:
-            continue
-        mine, theirs = head.get(key), prior.head.get(key)
-        if key in PER_SHAPE_KEYS and isinstance(mine, Mapping) and isinstance(theirs, Mapping):
-            if any(mine.get(i) != theirs.get(i) for i in unchanged):
-                differs.append(key)
-        elif mine != theirs:
-            differs.append(key)
-    wording = head.get("wording_sha256")
-    ours = wording if isinstance(wording, Mapping) else {}
-    for role in sorted({*ours, *prior.wording_sha256}):
-        if ours.get(role) != prior.wording_sha256.get(role):
-            differs.append(f"wording_sha256:{role}")
-    allowed = not differs
-    by_id = {s.id: s for s in gate}
+    set every unit of which reruns (`plan_core`), with the prior facts it was decided from, so
+    the ledger decides it again. Held-out shapes are never part of a counted run."""
+    core = plan_core(head, prior.head, prior.shape_sha256, prior.wording_sha256)
+    by_id = {s.id: s for s in shapes}
+    changed: list[str] = list(core["changed"])  # type: ignore[call-overload]  # a list of ids
     return {
         "prior": {"commit": prior.commit, "out": prior.out, "how": prior.how},
-        "changed": changed,
-        "stand_allowed": allowed,
-        "differs": differs,
-        "eligible": changed if allowed else [s.id for s in gate],
-        "stand": unchanged if allowed else [],
+        **core,
         "arms": {i: list(arms(by_id[i])) for i in changed},
-        "removed": sorted(set(prior.shape_sha256) - set(now)),
+        "removed": [],
+        "prior_head": {k: prior.head.get(k) for k in (*FROZEN_KEYS, *HEAD_EXTRA)},
+        "prior_shape_sha256": dict(prior.shape_sha256),
+        "prior_wording_sha256": dict(prior.wording_sha256),
     }
 
 
@@ -222,9 +240,31 @@ def stored_records(out: Path) -> tuple[ChainRecord, ...]:
     return tuple(found)
 
 
-def stored_units(out: Path) -> list[dict[str, Any]]:  # Any: JSON, the report's unit rows
+def _stored_report(out: Path) -> dict[str, Any]:  # Any: JSON, the report's last line
     lines = (out / "report.jsonl").read_text(encoding="utf-8").splitlines()
-    return [dict(u) for u in json.loads(lines[-1])["units"]]
+    return dict(json.loads(lines[-1]))
+
+
+def stored_units(out: Path) -> list[dict[str, Any]]:  # Any: JSON, the report's unit rows
+    return [dict(u) for u in _stored_report(out)["units"]]
+
+
+def _rows(
+    rows: Sequence[Mapping[str, Any]], ids: set[str]
+) -> dict[tuple[str, str], object]:  # Any: JSON
+    """Score rows by (shape, arm), each cut to `SCORE_ROW_KEYS`, JSON-normalised."""
+    return {
+        (str(r["shape"]), str(r["arm"])): json.loads(
+            json.dumps({k: r.get(k) for k in SCORE_ROW_KEYS}, sort_keys=True)
+        )
+        for r in rows
+        if r["shape"] in ids
+    }
+
+
+def _score_rows(scores: Sequence[ShapeScore], ids: set[str]) -> dict[tuple[str, str], object]:
+    found = summary(scores)["shapes"] if scores else []
+    return _rows(found, ids)  # type: ignore[arg-type]  # summary's JSON rows
 
 
 @dataclass(frozen=True)
@@ -251,16 +291,17 @@ def _key(unit: Mapping[str, Any]) -> tuple[str, str, str, str]:  # Any: JSON
 def carry(
     prior: PriorRun, shapes: Sequence[Shape], plan: Mapping[str, Any]
 ) -> Carried:  # Any: JSON
-    """[V2.119] (4): the standing shapes' stored chains, re-scored; refused unless the re-scored
-    units are exactly the prior report's units of those shapes."""
+    """[V2.119] (4), principal #540 (1): the standing shapes' stored chains, re-scored; refused
+    unless the re-scored units AND each arm's full score row are exactly the prior report's."""
     stand = [s for s in shapes if s.id in plan["stand"]]
     ids = {s.id for s in stand}
     records = tuple(r for r in stored_records(Path(prior.out)) if r.shape in ids and not r.pilot)
     scores = tuple(found for s in stand for found in _rescored(s, records))
-    prior_units = tuple(stored_units(Path(prior.out)))
+    stored = _stored_report(Path(prior.out))
+    prior_units = tuple(dict(u) for u in stored["units"])
     mine = sorted(_key(u) for u in gate_units(scores))
     theirs = sorted(_key(u) for u in prior_units if u["shape"] in ids)
-    if mine != theirs:
+    if mine != theirs or _score_rows(scores, ids) != _rows(stored.get("shapes", []), ids):
         raise ValueError("carried_result_differs")
     return Carried(records, scores, prior_units)
 
@@ -274,14 +315,32 @@ def write_carried(out: Path, carried: Carried) -> None:
     path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
 
 
+def check_ruling(
+    carried: Carried, plan: Mapping[str, Any], ruling: str | None
+) -> None:  # Any: JSON
+    """A rerun of a unit that failed needs the ruling that allowed it, named by its tag (`V2.n`);
+    a ruling given is always a tag. Checked before any chain and again at the merge."""
+    if ruling is not None and RULING.fullmatch(ruling) is None:
+        raise ValueError("ruling_not_a_tag")
+    failed = any(
+        u["shape"] in plan["eligible"] and u["result"] == "fail" for u in carried.prior_units
+    )
+    if failed and ruling is None:
+        raise ValueError("rerun_of_failed_unit_needs_ruling")
+
+
 def merged(
     row: Mapping[str, Any],  # Any: JSON, the run's report
     prior: PriorRun,
     plan: Mapping[str, Any],  # Any: JSON
     carried: Carried,
+    *,
+    ruling: str | None = None,
 ) -> dict[str, Any]:  # Any: JSON
     """[V2.119] (4): the report with its `rerun` section: the prior run, the plan, the units that
-    stand, and each rerun unit with the prior's result of that (shape, judge) beside it."""
+    stand, each rerun unit with the prior's result of that (shape, judge) beside it, and the
+    ruling (None unless a rerun unit had failed or one was named)."""
+    check_ruling(carried, plan, ruling)
     before = {(u["shape"], u["judge"]): u for u in carried.prior_units}
     units = list(row["units"])
     rerun = []
@@ -297,6 +356,7 @@ def merged(
             **{k: plan[k] for k in ("changed", "eligible", "stand_allowed", "differs", "removed")},
             "units_stand": [u for u in units if u["shape"] in plan["stand"]],
             "units_rerun": rerun,
+            "ruling": ruling,
         },
     }
 
@@ -305,28 +365,34 @@ def rescore(run_dir: Path, prior_shapes: Path) -> list[dict[str, Any]]:  # Any: 
     """[V2.119] (3): this code's scorer over a stored run's chains, one row per stored unit. A
     unit of a shape whose hash is unchanged is re-scored with all its arms (`stands`); a unit of
     a changed shape is re-scored from its source arm alone when that arm is still its source, for
-    information; otherwise it is not re-scored (`rescored` None)."""
+    information; otherwise it is not re-scored (`rescored` None). `rows_equal`: the re-scored
+    arms' full score rows equal the stored report's; `equal` needs it and the result both."""
     head = json.loads((run_dir / "header.jsonl").read_text(encoding="utf-8").splitlines()[0])
     before = freeze_shapes(prior_shapes, head)
     shapes = {s.id: s for s in load_shapes()}
     records = stored_records(run_dir)
+    stored = _rows(_stored_report(run_dir).get("shapes", []), set(shapes))
     rows: list[dict[str, Any]] = []
     for unit in stored_units(run_dir):
         shape = shapes.get(unit["shape"])
         stands = shape is not None and shape_sha256(shape.raw) == before.get(shape.id)
-        result: str | None = None
+        found: list[ShapeScore] = []
         if shape is not None and stands:
-            found = gate_units(_rescored(shape, records))
-            result = next(str(u["result"]) for u in found if u["judge"] == unit["judge"])
+            found = _rescored(shape, records)
         elif shape is not None and sources(shape).get(unit["judge"]) == unit["source"]:
             arm: Arm = unit["source"]
-            alone = [r for r in records if r.shape == shape.id and r.arm == arm]
-            found = gate_units([score(shape, alone, arm=arm)])
-            result = next(str(u["result"]) for u in found if u["judge"] == unit["judge"])
+            found = [score(shape, [r for r in records if r.shape == shape.id and r.arm == arm],
+                           arm=arm)]  # fmt: skip
+        result = next(
+            (str(u["result"]) for u in gate_units(found) if u["judge"] == unit["judge"]), None
+        )
+        mine = _score_rows(found, {unit["shape"]})
+        same = None if result is None else all(stored.get(k) == v for k, v in mine.items())
         rows.append(
             {"shape": unit["shape"], "judge": unit["judge"], "source": unit["source"],
              "stored": unit["result"], "rescored": result, "stands": stands,
-             "equal": None if result is None else result == unit["result"]}
+             "rows_equal": same,
+             "equal": None if result is None else result == unit["result"] and bool(same)}
         )  # fmt: skip
     return rows
 

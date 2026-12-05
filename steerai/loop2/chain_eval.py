@@ -2005,7 +2005,7 @@ class Ledger:
                 raise ValueError("counted_not_passed")  # [V2.119] (6): the merged counted pass
         row: dict[str, object] = {
             "event": "start", "kind": kind, "pid": pid, "out": None if out is None else str(out),
-            **{k: head.get(k) for k in (*FROZEN_KEYS, *RUN_HASH_KEYS)},
+            **{k: head.get(k) for k in (*FROZEN_KEYS, *RUN_KEYS)},
         }  # fmt: skip
         if rerun is not None:
             row["rerun"] = dict(rerun)
@@ -2084,9 +2084,64 @@ class Ledger:
         )  # fmt: skip
 
 
-RUN_HASH_KEYS: Final = ("shape_sha256", "wording_sha256")
-"""[V2.119] (3): the header's per-shape and wording hashes, written in every start row so the next
-counted run at a new freeze reads its prior run's hashes from the ledger."""
+RUN_KEYS: Final = ("shape_sha256", "wording_sha256", "model", "effort")
+"""[V2.119] (3): the header's per-shape and wording hashes, and the model and its effort, written
+in every start row so the next counted run at a new freeze reads its prior's from the ledger."""
+NOT_COMPARED: Final = ("commit", "shapes_sha256", "draw_order_sha256")
+"""[V2.119] (3): the frozen keys a standing unit may differ in from its prior run."""
+PER_SHAPE_KEYS: Final = ("sources", "audit_intake")
+"""Frozen keys that are maps by shape id: compared on the standing shapes only ([V2.123] (3); a
+changed shape's entry is part of its definition, so of its hash)."""
+STAND_KEYS: Final = (*(k for k in FROZEN_KEYS if k not in NOT_COMPARED), "model", "effort")
+"""The keys a stand compares (principal #540 (3): the model and its effort too)."""
+
+
+def gate_ids(head: Mapping[str, object]) -> list[str]:
+    """The gate shapes' ids in file order: every hashed shape but the held-out ones."""
+    hashes, held = head.get("shape_sha256"), head.get("held_out_sha256")
+    if not isinstance(hashes, Mapping) or not isinstance(held, Mapping):
+        raise ValueError("shape_hashes_missing")
+    return [str(i) for i in hashes if i not in held]
+
+
+def plan_core(
+    head: Mapping[str, object],
+    prior_head: Mapping[str, object],
+    prior_shapes: Mapping[str, object],
+    prior_wording: Mapping[str, object],
+) -> dict[str, object]:
+    """[V2.119] (3), (4): the part of a rerun plan code decides from the hashes alone, the same
+    in `chain_rerun.rerun_plan` and in the ledger's check of a plan (principal #540 (2)): the
+    changed gate shapes, whether the rest may stand (every `STAND_KEYS` key and every wording
+    hash equal), the eligible set and the standing set. A shape of the prior run missing now
+    refuses the run (principal #540 (5))."""
+    now = cast(Mapping[str, object], head.get("shape_sha256"))
+    ids = gate_ids(head)
+    if set(prior_shapes) - set(now):
+        raise ValueError("shape_removed")
+    changed = [i for i in ids if prior_shapes.get(i) != now.get(i)]
+    unchanged = [i for i in ids if i not in changed]
+    differs: list[str] = []
+    for key in STAND_KEYS:
+        mine, theirs = head.get(key), prior_head.get(key)
+        if key in PER_SHAPE_KEYS and isinstance(mine, Mapping) and isinstance(theirs, Mapping):
+            if any(mine.get(i) != theirs.get(i) for i in unchanged):
+                differs.append(key)
+        elif mine != theirs:
+            differs.append(key)
+    wording = head.get("wording_sha256")
+    ours = wording if isinstance(wording, Mapping) else {}
+    for role in sorted({*ours, *prior_wording}):
+        if ours.get(role) != prior_wording.get(role):
+            differs.append(f"wording_sha256:{role}")
+    allowed = not differs
+    return {
+        "changed": changed,
+        "stand_allowed": allowed,
+        "differs": differs,
+        "eligible": changed if allowed else ids,
+        "stand": unchanged if allowed else [],
+    }
 
 
 def last_counted(
@@ -2161,6 +2216,7 @@ def _check_rerun(
     prior = rerun.get("prior") or {}
     if prior.get("commit") != start.get("commit") or prior.get("out") != start.get("out"):
         raise ValueError("rerun_prior_not_last")
+    _check_plan(start, head, rerun)
     covered: dict[str, set[str]] = {}
     for e in entries:
         if e.get("event") == "end" and e.get("kind") == "pilot" and _same_wording(head, e):
@@ -2169,6 +2225,31 @@ def _check_rerun(
     for shape in rerun["changed"]:
         if not set(rerun["arms"][shape]) <= covered.get(shape, set()):
             raise ValueError("pilot_not_covering")
+
+
+def _check_plan(
+    start: Mapping[str, Any],  # Any: JSON, the prior's start row
+    head: Mapping[str, object],
+    rerun: Mapping[str, Any],  # Any: JSON, the rerun plan
+) -> None:
+    """Principal #540 (2): the plan's prior facts agree with what the ledger recorded of the prior
+    run (its frozen keys always; its hashes, model and effort where its start row has them), and
+    the plan's decided part is what `plan_core` decides from them; else `rerun_plan_altered`."""
+    if rerun.get("removed"):
+        raise ValueError("shape_removed")
+    ph, ps, pw = (
+        rerun.get(k) for k in ("prior_head", "prior_shape_sha256", "prior_wording_sha256")
+    )
+    if not (isinstance(ph, Mapping) and isinstance(ps, Mapping) and isinstance(pw, Mapping)):
+        raise ValueError("rerun_plan_altered")
+    recorded = {"shape_sha256": ps, "wording_sha256": pw, "model": ph.get("model"),
+                "effort": ph.get("effort")}  # fmt: skip
+    if any(ph.get(k) != start.get(k) for k in FROZEN_KEYS) or any(
+        start.get(k) is not None and start.get(k) != v for k, v in recorded.items()
+    ):
+        raise ValueError("rerun_plan_altered")
+    if any(rerun.get(k) != v for k, v in plan_core(head, ph, ps, pw).items()):
+        raise ValueError("rerun_plan_altered")
 
 
 def _same_wording(head: Mapping[str, object], entry: Mapping[str, object]) -> bool:
@@ -2672,6 +2753,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
     )  # fmt: skip
     parser.add_argument("--prior-root", type=Path, help="the prior counted run's freeze checkout")
     parser.add_argument("--show-plan", action="store_true", help="print the plan, run nothing")
+    parser.add_argument("--ruling", help="the tag (V2.n) allowing a rerun of a unit that failed")
     args = parser.parse_args(argv)
     if args.abort_open:
         try:
@@ -2697,6 +2779,8 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
     head = header(model=DEFAULT_MODEL, effort=EFFORT, commit=commit, dirty=dirty)
     ledger = Ledger(ledger_path())
     prior, plan, pairs, chosen, carried = _planned(kind, ledger, head, args.prior_root)
+    if carried is not None and plan is not None:
+        chain_rerun.check_ruling(carried, plan, args.ruling)  # before any chain
     if args.show_plan:
         shown = [[s.id, a] for s, a in pairs] if pairs is not None else None
         sys.stdout.write(json.dumps({"plan": plan, "pilot": shown}, sort_keys=True) + "\n")
@@ -2719,7 +2803,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
                          carried=() if carried is None else carried.scores)  # fmt: skip
     if carried is not None and prior is not None and plan is not None:
         chain_rerun.write_carried(args.out, carried)
-        summary_row = chain_rerun.merged(summary_row, prior, plan, carried)
+        summary_row = chain_rerun.merged(summary_row, prior, plan, carried, ruling=args.ruling)
     _flush(args.out / "report.jsonl", {"header": head, **summary_row})
     if kind != "pilot":
         ledger.end(kind, head, passed=summary_row["passed"] is True, out=args.out)

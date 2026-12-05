@@ -305,9 +305,43 @@ def test_a_shape_hash_moves_with_its_definition_and_its_draw_only() -> None:
     assert chain_eval.shape_hashes(doc)["g22"] == before == chain_eval.shape_sha256(other)
 
 
+def _wrapped(monkeypatch: pytest.MonkeyPatch, name: str, user: bool) -> None:
+    """A builder whose system blocks are unchanged and whose user blocks gain one line."""
+    from steerai.loop2 import controller  # noqa: PLC0415
+
+    real = getattr(controller, name)
+
+    def built(*args: Any, **kw: Any) -> Any:  # Any: the builder's own arguments
+        system, blocks = real(*args, **kw)
+        return (system, [*blocks, "x"]) if user else ([*system, "x"], blocks)
+
+    monkeypatch.setattr(controller, name, built)
+
+
+@pytest.mark.parametrize(
+    ("name", "role"),
+    [("build_intake_prompt", "intake"), ("build_audit_prompt", "audit"),
+     ("build_prompt", "controller")],
+)  # fmt: skip
+def test_a_change_to_what_a_judge_or_the_controller_sees_in_its_user_blocks_moves_its_hash(
+    monkeypatch: pytest.MonkeyPatch, name: str, role: str
+) -> None:
+    """Principal #540 (4): the user blocks and the packet builders are part of the wording."""
+    before = wording_pins.wording_sha256()
+    _wrapped(monkeypatch, name, user=True)
+    after = wording_pins.wording_sha256()
+    assert {r for r in before if before[r] != after[r]} == {role}
+
+
 def test_the_wording_hashes_of_a_freeze_are_computed_by_its_own_code() -> None:
     root = Path(chain_eval.__file__).resolve().parents[2]
     assert chain_rerun.freeze_wording(root) == wording_pins.wording_sha256()
+
+
+def test_the_freeze_child_reads_bytecode_only_from_a_fresh_directory(tmp_path: Path) -> None:
+    """A stale .pyc in the freeze's ignored __pycache__ must never be run."""
+    argv = chain_rerun.freeze_argv(tmp_path)
+    assert argv[1:5] == ["-P", "-B", "-X", f"pycache_prefix={tmp_path}"]
 
 
 def test_a_freeze_at_another_commit_is_refused() -> None:
@@ -333,7 +367,7 @@ def _prior(current: dict[str, object], **changes: Any) -> PriorRun:  # Any: Prio
     base = PriorRun(
         commit="b" * 40,
         out="prior-out",
-        head={k: current.get(k) for k in FROZEN_KEYS} | {"commit": "b" * 40},
+        head={k: current.get(k) for k in (*FROZEN_KEYS, "model", "effort")} | {"commit": "b" * 40},
         shape_sha256=dict(chain_eval.shape_hashes(_doc())),
         wording_sha256=wording_pins.wording_sha256(),
         how="recorded",
@@ -369,6 +403,23 @@ def test_nothing_stands_when_another_frozen_key_differs(change: dict[str, object
     assert plan["eligible"] == [s.id for s in GATE]
     assert plan["differs"] == list(change)
     assert plan["changed"] == []  # no shape's hash moved: the pilot need not cover any
+
+
+@pytest.mark.parametrize("key", ["model", "effort"])
+def test_nothing_stands_when_the_model_or_its_effort_differs(key: str) -> None:
+    """Principal #540 (3)."""
+    head = _head()
+    prior = _prior(head, head={**_prior(head).head, key: "other"})
+    plan = chain_rerun.rerun_plan(head, prior, GATE)
+    assert (plan["stand_allowed"], plan["differs"]) == (False, [key])
+
+
+def test_a_prior_shape_missing_now_refuses_the_rerun() -> None:
+    """Principal #540 (5): a gate shape deleted after it failed must not drop out of a merge."""
+    head = _head()
+    hashes = {**chain_eval.shape_hashes(_doc()), "gone": "0" * 64}
+    with pytest.raises(ValueError, match="shape_removed"):
+        chain_rerun.rerun_plan(head, _prior(head, shape_sha256=hashes), GATE)
 
 
 def test_nothing_stands_when_a_wording_hash_differs_whatever_the_labels_say() -> None:
@@ -426,10 +477,11 @@ def test_a_step_4_world_refusal_is_no_reach_miss_in_the_step_3_eval() -> None:
 def test_against_the_stored_6135c82_run_the_other_seven_shapes_stand() -> None:
     """The stored header and the freeze's per-shape hashes as the prior: only the two changed
     shapes rerun; the 14 units of the other seven gate shapes stand."""
-    head = _head()
+    head = _head(model=STORED_HEAD["model"], effort=STORED_HEAD["effort"])
     prior = PriorRun(
         commit=STORED_HEAD["commit"], out="stored", how="recomputed_from_freeze",
-        head={k: STORED_HEAD.get(k) for k in FROZEN_KEYS}, shape_sha256=PRIOR_SHAPE_SHA256,
+        head={k: STORED_HEAD.get(k) for k in (*FROZEN_KEYS, "model", "effort")},
+        shape_sha256=PRIOR_SHAPE_SHA256,
         wording_sha256=wording_pins.wording_sha256(),
     )  # fmt: skip
     plan = chain_rerun.rerun_plan(head, prior, GATE)
@@ -523,6 +575,36 @@ def test_the_plans_prior_must_be_the_last_counted_run(tmp_path: Path) -> None:
         ledger.start("counted", new, rerun=plan)
 
 
+@pytest.mark.parametrize(
+    "edit",
+    [
+        {"eligible": ["g22"]},  # a hand-made eligible set
+        {"eligible": [], "changed": []},  # the changed shape dropped
+        {"stand_allowed": True, "differs": [], "stand": [s.id for s in GATE], "eligible": []},
+        {"prior_shape_sha256": {}},  # the prior's hashes swapped out
+    ],
+)
+def test_the_ledger_recomputes_the_plan_and_refuses_an_altered_one(
+    tmp_path: Path, edit: dict[str, object]
+) -> None:
+    """Principal #540 (2): the ledger checks the plan's contents, not only its prior."""
+    ledger = Ledger(tmp_path / "l.jsonl")
+    hashes = {**chain_eval.shape_hashes(_doc()), "g23": "0" * 64}
+    old = _wired(commit="b" * 40, controller="controller-14", shape_sha256=hashes)
+    _ledger_run(ledger, old, tmp_path / "prior", passed=False)  # this prior cannot stand
+    new = _wired()
+    prior = chain_rerun.prior_run(ledger.entries())
+    assert prior is not None
+    plan = chain_rerun.rerun_plan(new, prior, GATE)
+    assert (plan["stand_allowed"], plan["changed"]) == (False, ["g23"])
+    arms_of = dict.fromkeys(plan["arms"]["g23"], True)
+    ledger.start("pilot", new)
+    ledger.end("pilot", new, passed=True, reached={"g23": arms_of})
+    with pytest.raises(ValueError, match="rerun_plan_altered"):
+        ledger.start("counted", new, rerun={**plan, **edit})
+    ledger.start("counted", new, rerun=plan)  # the plan as computed is accepted
+
+
 def test_a_prior_run_without_recorded_hashes_needs_its_freeze(tmp_path: Path) -> None:
     ledger = Ledger(tmp_path / "l.jsonl")
     old = {k: v for k, v in _wired(commit="b" * 40).items()
@@ -557,12 +639,20 @@ def _g23_records() -> list[ChainRecord]:
     return [dataclasses.replace(_fresh(r), shape="g23") for r in [*lost, *reach, *audited]]
 
 
-def _stored(tmp_path: Path, records: Sequence[ChainRecord], units: Sequence[object]) -> Path:
+def _stored(
+    tmp_path: Path, records: Sequence[ChainRecord], units: Sequence[object], **row: Any
+) -> Path:  # Any: a score-row field to falsify
+    """A stored prior run: its chains, and a report whose units and score rows (`shapes`) are
+    the ones this scorer gives (one row field changed by `row`, to falsify it)."""
     out = tmp_path / "prior"
     out.mkdir()
     lines = [json.dumps(record_json(r)) for r in records]
     (out / "chains.jsonl").write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
-    (out / "report.jsonl").write_text(json.dumps({"units": list(units)}) + "\n", encoding="utf-8")
+    g23 = SHAPES["g23"]
+    scores = [chain_eval.score(g23, [r for r in records if r.arm == a], arm=a) for a in arms(g23)]
+    rows = [{**r, **row} for r in summary(scores)["shapes"]]  # type: ignore[attr-defined]  # JSON
+    doc = {"units": list(units), "shapes": json.loads(json.dumps(rows))}
+    (out / "report.jsonl").write_text(json.dumps(doc) + "\n", encoding="utf-8")
     return out
 
 
@@ -586,7 +676,8 @@ def test_the_merged_report_names_the_prior_and_keeps_both_results(tmp_path: Path
     out = _stored(tmp_path, _g23_records(), [*G23_UNITS, *STATE_PRIOR_UNITS])
     head = _wired()
     prior, plan = _carry_plan(head, out)
-    assert (plan["eligible"], plan["stand"]) == (["wrong_field_state"], ["g23"])
+    assert plan["eligible"] == ["wrong_field_state"]
+    assert plan["stand"] == [s.id for s in GATE if s.id != "wrong_field_state"]
     carried = chain_rerun.carry(prior, [SHAPES["g23"], STATE], plan)
     assert len(carried.records) == len(_g23_records())
     new = [r for rs in _state_records(19).values() for r in rs]
@@ -623,6 +714,53 @@ def test_a_carried_unit_whose_rescore_differs_from_its_stored_result_is_refused(
         chain_rerun.carry(prior, [SHAPES["g23"], STATE], plan)
 
 
+def test_a_carried_score_row_that_differs_is_refused_though_every_unit_result_matches(
+    tmp_path: Path,
+) -> None:
+    """Principal #540 (1): all carried units pass, so results alone prove little; each standing
+    shape's full score row must equal the prior report's."""
+    out = _stored(tmp_path, _g23_records(), [*G23_UNITS, *STATE_PRIOR_UNITS], verdicts=59)
+    prior, plan = _carry_plan(_wired(), out)
+    with pytest.raises(ValueError, match="carried_result_differs"):
+        chain_rerun.carry(prior, [SHAPES["g23"], STATE], plan)
+
+
+def test_a_scorer_that_counts_one_extra_verdict_is_caught(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mutant: a scorer drifting by one verdict still gives every unit `pass`."""
+    out = _stored(tmp_path, _g23_records(), [*G23_UNITS, *STATE_PRIOR_UNITS])
+    prior, plan = _carry_plan(_wired(), out)
+    chain_rerun.carry(prior, [SHAPES["g23"], STATE], plan)  # the true scorer reproduces it
+    real = chain_eval._score_verdict
+
+    def drifted(out_: Any, j: Any) -> None:  # Any: the scorer's own arguments
+        real(out_, j)
+        out_.verdicts += out_.verdicts == 1  # one extra, once per arm
+
+    monkeypatch.setattr(chain_eval, "_score_verdict", drifted)
+    with pytest.raises(ValueError, match="carried_result_differs"):
+        chain_rerun.carry(prior, [SHAPES["g23"], STATE], plan)
+
+
+def test_a_rerun_of_a_unit_that_failed_needs_a_named_ruling(tmp_path: Path) -> None:
+    failed = [{**STATE_PRIOR_UNITS[0], "result": "fail"}, STATE_PRIOR_UNITS[1]]
+    out = _stored(tmp_path, _g23_records(), [*G23_UNITS, *failed])
+    prior, plan = _carry_plan(_wired(), out)
+    carried = chain_rerun.carry(prior, [SHAPES["g23"], STATE], plan)
+    new = [r for rs in _state_records(19).values() for r in rs]
+    row = chain_eval.report("counted", [STATE], new, ledger=Ledger(tmp_path / "l.jsonl"),
+                            head=_wired(), carried=carried.scores)  # fmt: skip
+    with pytest.raises(ValueError, match="rerun_of_failed_unit_needs_ruling"):
+        chain_rerun.check_ruling(carried, plan, None)
+    with pytest.raises(ValueError, match="rerun_of_failed_unit_needs_ruling"):
+        chain_rerun.merged(row, prior, plan, carried)
+    with pytest.raises(ValueError, match="ruling_not_a_tag"):
+        chain_rerun.check_ruling(carried, plan, "because")
+    merged = chain_rerun.merged(row, prior, plan, carried, ruling="V2.123")
+    assert merged["rerun"]["ruling"] == "V2.123"
+
+
 def test_a_rerun_run_writes_the_carried_chains_so_the_next_rerun_reads_them(
     tmp_path: Path,
 ) -> None:
@@ -652,6 +790,20 @@ def test_the_new_scorer_reproduces_the_stored_6135c82_units() -> None:
         ("wrong_field_state", "audit", "pass", "pass", False),
     ]
     assert all(r["equal"] for r in rows if r["rescored"] is not None)
+    assert [r["rows_equal"] for r in rows] == [True, True, None, True]
+
+
+def test_the_rescore_compares_the_score_rows_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = chain_eval._score_verdict
+
+    def drifted(out_: Any, j: Any) -> None:  # Any: the scorer's own arguments
+        real(out_, j)
+        out_.verdicts += out_.verdicts == 1
+
+    monkeypatch.setattr(chain_eval, "_score_verdict", drifted)
+    rows = chain_rerun.rescore(FIXTURE, FIXTURE / "chain_shapes.json")
+    assert [r["rescored"] for r in rows] == ["pass", "pass", None, "pass"]  # results still agree
+    assert [r["equal"] for r in rows] == [False, False, None, False]
 
 
 def test_the_rescore_command_prints_one_row_per_unit_and_a_verdict(
@@ -701,12 +853,13 @@ def test_a_counted_rerun_needs_a_pilot_that_reached_every_arm_of_every_changed_s
     tmp_path: Path,
 ) -> None:
     ledger = Ledger(tmp_path / "l.jsonl")
-    _ledger_run(ledger, _wired(commit="b" * 40), tmp_path / "prior", passed=False)
+    hashes = {**chain_eval.shape_hashes(_doc()), "wrong_field_state": "0" * 64}
+    old = _wired(commit="b" * 40, shape_sha256=hashes)
+    _ledger_run(ledger, old, tmp_path / "prior", passed=False)
     new = _wired()
     prior = chain_rerun.prior_run(ledger.entries())
     assert prior is not None
-    hashes = {**chain_eval.shape_hashes(_doc()), "wrong_field_state": "0" * 64}
-    plan = chain_rerun.rerun_plan(new, PriorRun(**{**prior.__dict__, "shape_sha256": hashes}), GATE)
+    plan = chain_rerun.rerun_plan(new, prior, GATE)
     arms_of = dict.fromkeys(("free", "reach", "intake_reach", "control"), True)
     _covered(ledger, new, {"wrong_field_state": {**arms_of, "control": False}})
     with pytest.raises(ValueError, match="pilot_not_covering"):
