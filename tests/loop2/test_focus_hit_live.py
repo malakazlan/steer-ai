@@ -21,6 +21,7 @@ import pytest
 from steerai.action.dispositions import ActionResult, Delivery
 from steerai.action.execution import (
     UIA_EXPAND_COLLAPSE_PATTERN,
+    UIA_SCROLL_ITEM_PATTERN,
     UIA_TOGGLE_PATTERN,
     UIA_VALUE_PATTERN,
     UiaBindings,
@@ -327,3 +328,67 @@ def test_a_refused_select_does_not_open_or_change(chrome: Page) -> None:
     )
     value = handle.GetCurrentPattern(UIA_VALUE_PATTERN)
     assert str(value.QueryInterface(bindings.interfaces[UIA_VALUE_PATTERN]).CurrentValue) == "One"
+
+
+GALLERY_ROWS = {
+    "g12": ("ComboBox", "Country", NEEDS_FIELD),
+    "g13": ("ComboBox", "Time zone", NEEDS_FIELD),
+    "g14": ("ComboBox", "Colour", NEEDS_FIELD),
+    "g22": ("Edit", "Full name", None),
+    "g23": ("Edit", "Find articles", None),
+}
+"""Stage 1's gallery controls (`stage1_expected`) and what a v2 focus on each does: None is
+delivered. g12/g13 are `<select>`s; g14 is a read-only `<input role=combobox>` with a listbox
+(a select-like combobox, chosen from its list); g22/g23 are the text inputs stage 1 types into."""
+
+
+@pytest.fixture
+def gallery() -> Iterator[Page]:
+    """The gallery exactly as stage 1 serves it: `PageServer(gallery_page.pages())` on 127.0.0.1,
+    Chrome at its default window size, `/page.html`."""
+    from steerai.probes.gallery_page import pages  # noqa: PLC0415 - Windows-only test
+    from steerai.probes.layer_b_pages import PageServer  # noqa: PLC0415
+
+    profile = Path(tempfile.mkdtemp(prefix="steer-focus-gallery-"))
+    with PageServer(pages()) as server:
+        url = f"http://127.0.0.1:{server.port}/page.html"
+        proc = launch_chrome(CHROME_DEFAULT, profile, 9347, url)
+        try:
+            window = wait_window_for_pid(
+                proc.pid, title_contains="Google Chrome", image="chrome.exe", process=proc
+            )
+            acquire_foreground(window.hwnd)
+            client = UiaClient()
+            elements = UiaElements(client, UiaBindings.load())
+            yield Page(window.hwnd, WorldModel(client), elements, client)
+        finally:
+            stop_chrome(proc, profile)
+
+
+@pytest.mark.parametrize("row", list(GALLERY_ROWS))
+def test_a_focus_on_each_stage1_gallery_control(gallery: Page, row: str) -> None:
+    role, name, expected = GALLERY_ROWS[row]
+    snapshot, target = _look(gallery, role, name)
+    handle = snapshot.handle(target.id)
+    scroll = handle.GetCurrentPattern(UIA_SCROLL_ITEM_PATTERN)  # as a run scrolls to it first
+    if scroll:
+        scroll.QueryInterface(
+            UiaBindings.load().interfaces[UIA_SCROLL_ITEM_PATTERN]
+        ).ScrollIntoView()
+        time.sleep(0.5)
+    reads = Reads(gallery, snapshot)
+    facts = {
+        "row": row,
+        "role": target.role,
+        "value_editable": reads.read_editable(target),
+        "text_pattern": reads.read_has_text(target),
+        "own_children": [e.role for e in snapshot.elements if e.parent_id == target.id],
+    }
+    LOG.info(json.dumps(facts))
+    focused = _focus(gallery, role, name)
+    if expected == NEEDS_FIELD:
+        assert focused.result is None
+    else:
+        assert focused.result is not None
+        assert focused.result.delivery is not Delivery.NOT_DELIVERED, focused.result.evidence
+        assert gallery.client.focused_runtime_id() == focused.target.runtime_id
