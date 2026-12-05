@@ -154,6 +154,7 @@ def refusal(
         raised_by="deny",
         params=SUBGOAL.params if params is None else params,
         pending=pending,
+        submits_pending=True,
     )
 
 

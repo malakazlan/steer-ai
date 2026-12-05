@@ -57,8 +57,16 @@ RefusalToken = Literal[
     "not_foreground",
 ]
 EndReason = Literal[
-    "user_declined", "unanswered", "killed", "wal_unavailable", "takeover", "other_steer_input"
+    "user_declined",
+    "unanswered",
+    "killed",
+    "wal_unavailable",
+    "takeover",
+    "other_steer_input",
+    "keys_held",
 ]
+"""`keys_held` ([V2.97] (2)): a key was still down when the wait after the yes ran out, so the
+window was not raised and nothing was dispatched."""
 InputClass = Literal["takeover", "other_steer_input"]
 """[V2.58] (2): who made an input, as the monitor classes it (`hook_classifier.TAKEOVER_TOKENS`)."""
 PostCheck = Literal["none", "query_outcome", "strict_claim"]
@@ -79,6 +87,9 @@ RETRY_CODES: Final[frozenset[ErrorCode]] = frozenset(
 GOAL_NAME_CAP: Final = 200
 GOAL_TEXT_CAP: Final = 500
 """v1's goal-match caps on a row's name and text (`goal_match`; pinned equal by a test)."""
+KEYS_UP_WAIT_S: Final = 0.5
+"""[V2.97] (2): how long after a yes the pass waits for every key to be up before the raise.
+Unmeasured: a provisional value, set by the 4c.5 laptop probe of the ask bracket."""
 UNKNOWN_ATTEMPT: Final = "unknown"
 """§8.4: the `previous_attempt` an ask shows after an unknown or uncertain outcome (`confirm`)."""
 
@@ -111,6 +122,7 @@ def commit_refusal(  # noqa: PLR0911, PLR0913 - §3.3's ordered checks over its 
     raised_by: WordClass | None,
     params: Mapping[str, GoalSpan],
     pending: Sent | None,
+    submits_pending: bool,
 ) -> CommitToken | None:
     """§3.3, before any ask: two non-`none` kinds on one subgoal (`commit_conflict`); a raise
     with declared commit `none` (`commit_undeclared`) by a deny word on any verb, or by a
@@ -122,13 +134,17 @@ def commit_refusal(  # noqa: PLR0911, PLR0913 - §3.3's ordered checks over its 
     (`send_not_typed`, a model fault; [V2.88] L3: the label on the `type` is ignored); else a
     digest read back that differs (`composer_differs`) or was unread (`composer_unreadable`),
     both world facts ([V2.90] (1)). `prior` are the declared commits of the subgoal's
-    dispatched actions; `params` are the subgoal's params.
+    dispatched actions; `params` are the subgoal's params. `submits_pending`: code classes the
+    action as submitting a field's pending text ([V2.97] (1)): with no send or submit declared
+    it is `commit_undeclared`, so no path dispatches a send without the send checks.
 
     The content checks bind to the action that declares the send or submit: the other actions
     of a commit subgoal (typing the content first) have no record to check yet."""
     kinds = _kinds(subgoal_commit, *prior, action_commit)
     if len(kinds) > 1:
         return "commit_conflict"
+    if action_commit not in CONTENT_COMMITS and submits_pending:
+        return "commit_undeclared"
     if action_commit == "none" and (raised_by == "deny" or (raised_by and verb in CLICK_OR_PRESS)):
         return "commit_undeclared"
     if kinds & NOT_IN_STEP_COMMITS:
@@ -313,6 +329,9 @@ class GateRequest:
     text: str | None
     text_from: TextFrom | None
     window: str
+    submits_pending: bool
+    """[V2.97] (1): code classes the action as submitting a field's pending text. With no
+    send or submit declared, the pass refuses `commit_undeclared` before any other step."""
     reasons: tuple[str, ...] = ()
     """The closed reason tokens code computed from the risk and the form facts (e.g.
     `submit_rule`), shown on the ask."""
@@ -322,6 +341,11 @@ class GateLedger(Protocol):
     """The record's writes around one dispatch ([V2.90] (3), [V2.92] W4, W5, [V2.93] Q1, Q7),
     each durable before it returns. The live adapter is the v2 ledger (#512)."""
 
+    def known(self, decision_id: str) -> bool:
+        """[V2.97] (5): whether the ledger already holds a record for `decision_id` (#512's
+        `record_for`; its `record_unknown` means fresh, False)."""
+        ...
+
     def write_ahead(self, decision: GateDecision) -> bool:
         """Step 10: the record, phase `written`, consuming `decision`. False when it could not
         be written: nothing is dispatched (blocked `wal_unavailable`)."""
@@ -330,7 +354,8 @@ class GateLedger(Protocol):
     def mark_acting(self, decision: GateDecision) -> bool:
         """[V2.92] W5: the record for `decision` moves to `acting` just before the dispatch is
         called. False when it could not be written: nothing is dispatched (blocked
-        `wal_unavailable`) and the record stays open, so the next start refuses."""
+        `wal_unavailable`), no further write is tried ([V2.97] (4)) and the record stays open,
+        so the next start refuses."""
         ...
 
     def void(self, decision: GateDecision) -> None:
@@ -356,6 +381,10 @@ class GateSteps:
     """Steps 7 and 8: the person's answer token."""
     foreground_at_ask: bool
     """[V2.88] L4: whether the bound window was in front just before the ask was shown."""
+    keys_released: Callable[[float], bool]
+    """[V2.97] (2): called once after a yes, before the raise: waits up to the given seconds
+    (`KEYS_UP_WAIT_S`) for every key to be up; False when one is still down at the end (a
+    held answer key could repeat into the raised window). False: no raise, no dispatch."""
     raise_window: Callable[[], bool]
     """[V2.88] L4, the narrow exception to never-raise: called only after a yes and only when
     `foreground_at_ask`, at most once per pass, before the recheck (so never after a failed
@@ -480,15 +509,29 @@ def _unanswered(answer: str, decision_id: str) -> GateEnd:
     return GateEnd("ended", "unanswered", "paused")
 
 
-def _after_yes(request: GateRequest, steps: GateSteps) -> RefusalToken | None:
-    """[V2.88] L4: the raise (only when the window was in front before the ask, once), then
-    the fresh observe; any difference from what the ask showed is `screen_changed_during_ask`."""
+def _after_yes(request: GateRequest, steps: GateSteps) -> RefusalToken | EndReason | None:
+    """[V2.97] (2): every key up first (`keys_held` otherwise); [V2.88] L4: the raise (only
+    when the window was in front before the ask, once), then the fresh observe; any difference
+    from what the ask showed is `screen_changed_during_ask`."""
+    if not steps.keys_released(KEYS_UP_WAIT_S):
+        return "keys_held"
     if steps.foreground_at_ask and not steps.raise_window():
         return "not_foreground"
     fresh = steps.after_yes()
     if isinstance(fresh, GateRequest):
         return None if fresh == request else "screen_changed_during_ask"
     return fresh
+
+
+def _failed_after_yes(failed: RefusalToken | EndReason, steps: GateSteps) -> GateEnd:
+    """[V2.90] (3): input since the answer ends the task with its class, never relabelled;
+    else `keys_held` stops the task and an after-yes check or raise is refused."""
+    who = steps.input_since_answer()
+    if who is not None:
+        return GateEnd("ended", who, "stopped")
+    if failed == "keys_held":
+        return GateEnd("ended", failed, "stopped")
+    return GateEnd("refused", failed, None)
 
 
 def _last_check(steps: GateSteps) -> GateEnd | None:
@@ -532,6 +575,8 @@ def gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     ([V2.92] W3); once a dispatch was called nothing is voided.
     [V2.88] L2: a commit ask shows the full request (`goal`) and the closed reason
     `recipient_unchecked` (Steer did not check the recipient)."""
+    if request.submits_pending and request.commit not in CONTENT_COMMITS:
+        return GateEnd("refused", "commit_undeclared", None)
     refused = steps.checks()
     if refused is not None:
         return GateEnd("refused", refused, None)
@@ -548,6 +593,8 @@ def gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     )
     verdict = steps.goal_check(row)
     decision_id = uuid.uuid4().hex[:12]
+    if steps.ledger.known(decision_id):
+        raise SteerError(ErrorCode.GATE_BLOCKED, "decision_id_reused")
     ask = _ask(
         request,
         verdict,
@@ -562,10 +609,7 @@ def gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     failed = _after_yes(request, steps)
     if failed is not None:
         consents.withdraw(decision_id)
-        who = steps.input_since_answer()
-        if who is not None:
-            return GateEnd("ended", who, "stopped")
-        return GateEnd("refused", failed, None)
+        return _failed_after_yes(failed, steps)
     if not consents.spend(decision_id=decision_id, action_key=request.action_key):
         raise SteerError(ErrorCode.GATE_BLOCKED, "yes_not_spendable")
     decision = GateDecision(
@@ -579,6 +623,12 @@ def gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
         return GateEnd("ended", who, "stopped")
     if not steps.ledger.mark_acting(decision):
         return GateEnd("ended", "wal_unavailable", "blocked")
+    return _dispatch(decision, steps)
+
+
+def _dispatch(decision: GateDecision, steps: GateSteps) -> GateEnd:
+    """From the acting record: the last check (a failure voids the record in-process), the
+    dispatch, and v1's one local retry after the same last check (nothing voided then)."""
     stopped = _last_check(steps)
     if stopped is not None:
         steps.ledger.void(decision)
