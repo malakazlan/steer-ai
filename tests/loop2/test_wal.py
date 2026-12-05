@@ -1115,3 +1115,36 @@ def test_the_default_codec_is_dpapi(tmp_path: Path) -> None:
     assert [r.verb for r in unsettled(tmp_path, "t-1")] == ["type"]
     with pytest.raises(WalError, match="ledger_unreadable"):
         unsettled(tmp_path, "t-1", codec=FAKE)
+
+
+# ---- the consent port's interface (4c.2, #515) -------------------------------------------------
+
+
+def test_a_void_after_acting_closes_the_record_released(ledger: V2Ledger) -> None:
+    """W5, Q7: the second check failed after the acting write; the dispatch was never called.
+    The in-process no-dispatch outcome is `not_delivered` (W5's `not_dispatched`)."""
+    record = ledger.void(ledger.mark_acting(_write(ledger)))
+    assert _decoded(ledger.path)[-1] == {"v": 1, "e": "void", "seq": 0}
+    assert ledger.admit(record.action_key, "R2") == "fresh"
+    assert ledger.refusal() is None
+
+
+def test_a_record_is_found_by_its_decision_id(ledger: V2Ledger) -> None:
+    record = ledger.mark_acting(_write(ledger))
+    found = ledger.record_for(record.decision_id)
+    assert found is record
+    assert ledger.close_record(found, "delivered").phase == "verified"
+
+
+def test_an_unknown_decision_id_names_no_record(ledger: V2Ledger) -> None:
+    with pytest.raises(WalError, match="record_unknown"):
+        ledger.record_for("d-999999999999")
+
+
+def test_a_retry_never_closes_the_first_attempt(ledger: V2Ledger) -> None:
+    """W3: the record stays open across the retry; the runner closes it once afterwards."""
+    gate = _Gate(ledger, deliveries=[Delivery.NOT_DELIVERED, Delivery.DELIVERED_UNVERIFIED])
+    out = gate.run(_write(ledger))
+    assert all(e["e"] != "outcome" for e in _decoded(ledger.path))
+    assert out.record.phase == "acting"
+    ledger.close_record(out.record, "delivered")

@@ -563,6 +563,14 @@ class V2Ledger:
         entry.issued.append(entry.record)
         return entry.record
 
+    def record_for(self, decision_id: str) -> V2Record:
+        """The current record written under `decision_id` (a yes is consumed by exactly one
+        record), for a port keyed by decision; `record_unknown` when none was."""
+        for entry in self._state.entries:
+            if entry.record.decision_id == decision_id:
+                return entry.issued[-1]
+        raise WalError("record_unknown", "no record was written under that decision")
+
     def _find(self, record: V2Record) -> int:
         for seq, entry in enumerate(self._state.entries):
             if entry.record is record or any(r is record for r in entry.issued):
