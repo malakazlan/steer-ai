@@ -70,6 +70,9 @@ RunnerClaim = Literal[
     "evidence_taken", "accepted",
 ]  # fmt: skip
 """The runner's own claim results: `_refused`'s refusals, and a param proof held (`accepted`)."""
+Step4Claim = Literal["claims_ended"]
+"""The runner's step 4 claim results ([V2.103] Q14): a subgoal's claims ended by the loop guard.
+Apart from `RunnerClaim`, so step 3's legend and vocabulary pins stay as they are."""
 PortDetail = Literal[
     # the act port's own refusals and results
     "port_error",
@@ -123,8 +126,8 @@ def is_cause(detail: object) -> TypeGuard[Cause]:
 
 RefusalWord = ValidateToken | RunnerRefusal | PolicyRefusal | StrictRefusal | CommitToken
 """#349: a refusal token, by the producers' own Literals ([V2.49]: an enum)."""
-ClaimWord = ClaimCheck | ClaimToken | RunnerClaim
-"""#349: a claim result: the step 3 checks', the strict tier's (step 4) and the runner's."""
+ClaimWord = ClaimCheck | ClaimToken | RunnerClaim | Step4Claim
+"""#349: a claim result: the step 3 checks', step 4's tiers', and the runner's (both steps)."""
 ProvenHow = Literal["claim"] | ProofToken
 """How a subgoal was proven: a claim, or the auto proof's token."""
 

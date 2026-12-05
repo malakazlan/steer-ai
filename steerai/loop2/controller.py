@@ -230,7 +230,16 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "content_present. input_echo: content_present never proves a param any word of "
         "which you put into the page in this task (text you typed or its start, the name of an "
         "element you acted on, a value you submitted), nor any param once you typed text not "
-        "copied from the request.",
+        "copied from the request. claims_ended: the same result three times on an unchanged "
+        "page; that subgoal takes no more claims. A commit subgoal's content_present is checked "
+        "against what you sent: no_record, param_not_sent (no dispatched commit for it, or not "
+        "the text you typed); inside_composer, composer_not_cleared, composer_unreadable (the "
+        "field you typed in); window_changed, windows_changed, windows_unread, dialog_outside, "
+        "clock_stepped_back, evaluate_failed, anchor_vanished, scope_churn, scope_shifted, "
+        "ambiguous_landmark, unstable, anchor_transient (the reads cannot be compared); not_new, "
+        "no_match, not_replaced, duplicate_effect, count_unchanged, pending_status, "
+        "failed_status (your text did not appear as itself); extra_effect (something else "
+        "appeared or changed).",
     ),
     (
         "In this step it can be proven only when the address or title shows it; otherwise stop "
@@ -258,7 +267,8 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
 claim, its cite rule and its results ([V2.88] L10, [V2.90] (2)); [V2.91]'s one search line and
 the input_echo legend as [V2.100] widens it (every input word: typed text, acted names,
 submitted values), which also covers [V2.94] (2)'s generated text; [V2.100] (3)'s option
-line."""
+line. 4c.4b (packet F2, [V2.103] Q8 and Q14: still controller-s4-1, nothing ran on it): the
+loop guard's `claims_ended` and the strict tier's results, once the runner imports `claims`."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
 
 
