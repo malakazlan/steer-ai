@@ -34,9 +34,15 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any, Final, Literal, Protocol, cast
+from typing import Any, Final, Literal, Protocol, TypeVar, cast
 
-from steerai.action.execution import UiaBindings, WindowState, code_for
+from steerai.action.execution import (
+    UIA_VALUE_PATTERN,
+    RefusalError,
+    UiaBindings,
+    WindowState,
+    code_for,
+)
 from steerai.action.executor import Executor
 from steerai.action.live_reads import UiaLiveReads
 from steerai.action.options import UiaOptions
@@ -359,6 +365,9 @@ def enter_mta(co_initialize_ex: Callable[[int], int]) -> None:
         raise SteerError(ErrorCode.PERCEPTION_DEGRADED, "com_apartment")
 
 
+T = TypeVar("T")
+
+
 class UiaElements:
     """`world_ports.LiveElements` over UIA: v1's live reads plus the identity read (role, name,
     IsPassword) the world ports re-check before any read (packet §2.7)."""
@@ -366,6 +375,7 @@ class UiaElements:
     def __init__(self, client: Any, bindings: UiaBindings) -> None:  # Any: the UiaClient
         self._reads = UiaLiveReads(client, bindings)
         self._bindings = bindings
+        self._client = client
 
     def identity(self, handle: Any) -> tuple[str, str, bool | None]:  # Any: a COM element
         try:
@@ -393,14 +403,38 @@ class UiaElements:
 
     def acting_patterns(self, handle: Any) -> frozenset[str]:  # Any: a COM element
         """[V2.122] SL-02: the acting patterns the element exposes now (`GetCurrentPattern`
-        non-null, as `UiaBindings.pattern` reads availability); a COM failure raises its
-        taxonomy code (`patterns_unread`), never an empty set."""
-        try:
-            return frozenset(
+        non-null, as `UiaBindings.pattern` reads availability)."""
+        return self._focus_read(
+            lambda: frozenset(
                 token
                 for token, pattern_id in ACTING_PATTERN_IDS
                 if handle.GetCurrentPattern(pattern_id)
             )
+        )
+
+    def value_editable(self, handle: Any) -> bool:  # Any: a COM element
+        """[V2.125]: Value present and IsReadOnly false, now; no Value pattern is False."""
+
+        def read() -> bool:
+            try:
+                pattern = self._bindings.pattern(handle, UIA_VALUE_PATTERN, "ValuePattern")
+            except RefusalError:
+                return False  # no Value pattern: not editable
+            return not bool(pattern.CurrentIsReadOnly)
+
+        return self._focus_read(read)
+
+    def raw_parent(self, handle: Any) -> tuple[int, ...]:  # Any: a COM element
+        """[V2.125] FH-06/FH-08: the raw-view parent's RuntimeId, now."""
+        return self._focus_read(lambda: self._client.raw_parent_runtime_id(handle))
+
+    def _focus_read(self, read: Callable[[], T]) -> T:
+        """A focus rule read: a COM failure raises its taxonomy code (`patterns_unread`), never
+        a value."""
+        try:
+            return read()
+        except SteerError:
+            raise
         except Exception as exc:  # a COMError has no stubs: mapped by its code, or re-raised
             code, _extra = code_for(exc)
             if code is None:

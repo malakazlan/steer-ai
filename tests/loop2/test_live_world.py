@@ -801,6 +801,25 @@ def test_the_acting_patterns_are_the_patterns_the_element_exposes_now() -> None:
     assert elements.acting_patterns(_Handle(patterns=set())) == frozenset()
 
 
+def test_editable_is_value_present_and_not_read_only() -> None:
+    """[V2.125]: Microsoft, Value pattern: IsReadOnly says whether the value is read-only."""
+    platform = Platform()
+    elements = UiaElements(platform.client, platform.bindings)
+    assert elements.value_editable(_Handle(patterns={UIA_VALUE})) is True
+    assert elements.value_editable(_Handle(patterns={UIA_VALUE}, read_only=True)) is False
+    assert elements.value_editable(_Handle(patterns=set())) is False
+
+
+def test_the_raw_parent_is_the_clients_raw_view_read() -> None:
+    class Client:
+        def raw_parent_runtime_id(self, handle: object) -> tuple[int, ...]:
+            return (42, 7) if handle == "h" else ()
+
+    elements = UiaElements(Client(), Platform().bindings)
+    assert elements.raw_parent("h") == (42, 7)
+    assert elements.raw_parent("orphan") == ()
+
+
 def test_a_failed_pattern_read_is_a_taxonomy_failure_never_an_empty_set() -> None:
     class _Dead(_Handle):
         def GetCurrentPattern(self, _pattern_id: int) -> Any:  # noqa: N802 - COM naming

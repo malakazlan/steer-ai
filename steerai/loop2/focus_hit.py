@@ -1,33 +1,38 @@
-"""[V2.122] SL-02: the v2 focus's hit rule.
+"""[V2.122] SL-02, [V2.124], [V2.125]: the v2 focus's rules.
 
 A v2 `focus` is v1's physical click at the centre of the target's visible area, and v1's hit test
 accepts any element inside the target. A focus on a Document (a FIELD_ROLE: a page, an iframe, a
 rich composer) could then click a link or a button lying at that point, while the gate rated the
-Document's own name. In the v2 loop a focus is sent only when the element under the point, read
-at admission and again at the last look before the button goes down, is:
+Document's own name. A focus has one purpose in the v2 loop: placing the caret in an editable
+field so a type can follow ([V2.125]).
 
-1. where keys for the target go (`actuate.key_targets`: the target itself, or a ComboBox's own
-   Edit), exactly as today; or
-2. a non-interactive text descendant: its role is Text or Document, and it and every element
-   between it and the target (a) has no role in `INTERACTIVE_ROLES` and (b) exposes, read live,
-   none of the acting patterns: Invoke, Toggle, SelectionItem, ExpandCollapse, RangeValue, and
-   Value on anything but a Document.
-
-Anything else, including an element not in the snapshot exactly once, a chain that does not reach
-the target and a pattern read that failed, refuses with `FOCUS_WOULD_ACTIVATE`: nothing is sent
-and nothing is clicked elsewhere.
+1. The target must be editable by a LIVE read (`editable_target`), else the act port refuses it
+   before any cursor move with `focus_needs_field`: an Edit or a Document whose Value pattern is
+   present and not read-only, or a ComboBox with an own Edit (`actuate.key_targets`) that is.
+2. Inside an editable target, the element under the click point (at admission, at the cursor's
+   actual position at the last look, and once more after a passing check) must be:
+   a. where keys for the target go (the target itself, or a ComboBox's own Edit); or
+   b. a non-interactive text descendant: role Text or Document, and it and every element between
+      it and the target has no role in `INTERACTIVE_ROLES` and exposes, read live, none of
+      Invoke, Toggle, SelectionItem, ExpandCollapse, RangeValue or Value; a Document there must
+      itself be editable by the same live read (FH-03), and then its Value is the caret.
+   In both cases no snapshot descendant of the hit may contain the click point (FH-02: an
+   unexposed overlay or backdrop would take the click), and every element from the hit up to the
+   target must have, on the LIVE raw-view tree, the parent the snapshot gives it (FH-06/FH-08: a
+   live wrapper the snapshot does not hold, or a moved node, refuses).
+   Anything else, and any unread fact, refuses with `FOCUS_WOULD_ACTIVATE`.
 
 Why these facts (Microsoft Learn, UI Automation):
 - Invoke is the pattern of controls that "initiate or perform a single, unambiguous action",
   "generally performed by clicking" (Invoke control pattern); controls that keep state implement
-  Toggle or SelectionItem instead, and ExpandCollapse opens or closes on activation: a click on an
-  element exposing any of them acts.
+  Toggle or SelectionItem instead, and ExpandCollapse opens or closes on activation.
 - A Text "never supports the Value control pattern. If the text is editable, it is the Edit
-  control type", and a Text may hold children "such as a hyperlink" (Text control type): so the
-  innermost hit can be a link's own text, and the chain up to the target is read, not only the
-  hit.
-- A Document with Value is a rich composer's body: a click there places the caret, the caret case
-  the ruling keeps.
+  control type", and a Text may hold children "such as a hyperlink" (Text control type).
+- Value's IsReadOnly says "whether the value of the element is read-only"; a control allows
+  SetValue only with IsReadOnly FALSE (Value control pattern): present and not read-only is
+  "editable".
+- The raw view is "the full tree of automation elements"; the control view a subset of it
+  (UI Automation Tree Overview), so the raw-view parent sees wrappers the snapshot may not hold.
 - The snapshot carries no Invoke fact (`world.capabilities`: Invoke has no token), so the patterns
   are read live on each element of the chain; unread is never plain.
 """
@@ -35,7 +40,7 @@ Why these facts (Microsoft Learn, UI Automation):
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Final
+from typing import Final, Protocol
 
 from steerai.action.execution import (
     UIA_EXPAND_COLLAPSE_PATTERN,
@@ -70,35 +75,75 @@ TEXT_HITS: Final = frozenset({"Text", "Document"})
 CARET_ROLES: Final = frozenset({"Document"})
 """The roles whose Value pattern is a caret target, not an activation."""
 
-PatternRead = Callable[[Element], frozenset[str] | None]
-"""The live patterns of one element (`act_port.Reads.read_patterns`); None when unread."""
+Point = tuple[int, int]
+HitCheck = Callable[[tuple[int, ...], Point], str | None]
+"""`PhysicalAction.hit_check`: the RuntimeId under a screen point and that point."""
 
 
-def focus_hit(
-    target: Element, snapshot: Snapshot, patterns: PatternRead
-) -> Callable[[tuple[int, ...]], str | None]:
+class HitReads(Protocol):
+    """The live reads the rules use (`act_port.Reads`); None is unread."""
+
+    def read_patterns(self, element: Element) -> frozenset[str] | None: ...
+    def read_editable(self, element: Element) -> bool | None: ...
+    def read_live_parent(self, element: Element) -> tuple[int, ...] | None: ...
+
+
+def editable_target(target: Element, snapshot: Snapshot, reads: HitReads) -> bool:
+    """[V2.125]: the focus target is editable by a live read: an Edit or a Document with Value
+    present and not read-only, or a ComboBox with such an own Edit. Unread is not editable."""
+    if target.role in {"Edit", "Document"}:
+        return reads.read_editable(target) is True
+    if target.role == "ComboBox":
+        own = key_targets(target, snapshot) - {target.runtime_id}
+        edits = [e for e in snapshot.elements if e.runtime_id in own]
+        return any(reads.read_editable(e) is True for e in edits)
+    return False
+
+
+def focus_hit(target: Element, snapshot: Snapshot, reads: HitReads) -> HitCheck:
     """The hit check a v2 focus click carries (`PhysicalAction.hit_check`)."""
     own = key_targets(target, snapshot)
     by_id = {e.id: e for e in snapshot.elements}
+    children: dict[int, list[Element]] = {}
+    for e in snapshot.elements:
+        if e.parent_id is not None:
+            children.setdefault(e.parent_id, []).append(e)
 
-    def check(hit: tuple[int, ...]) -> str | None:
-        if hit in own:
-            return None
+    def covered(element: Element, point: Point) -> bool:
+        """FH-02: a snapshot descendant of `element` holds the point."""
+        stack = list(children.get(element.id, []))
+        while stack:
+            node = stack.pop()
+            left, top, right, bottom = node.box
+            if left <= point[0] < right and top <= point[1] < bottom:
+                return True
+            stack.extend(children.get(node.id, []))
+        return False
+
+    def plain(node: Element) -> bool:
+        if node.runtime_id in own:
+            return True  # the target's own Edit: editable, where keys go
+        read = reads.read_patterns(node)
+        if read is None or node.role in INTERACTIVE_ROLES:
+            return False
+        if node.role in CARET_ROLES:
+            return reads.read_editable(node) is True and not read - {"value"}  # FH-03
+        return not read
+
+    def check(hit: tuple[int, ...], point: Point) -> str | None:
         found = [e for e in snapshot.elements if hit and e.runtime_id == hit]
-        if len(found) != 1 or found[0].role not in TEXT_HITS:
+        if len(found) != 1 or covered(found[0], point):
             return FOCUS_WOULD_ACTIVATE
-        node: Element | None = found[0]
-        while node is not None and node.id != target.id:
-            if node.runtime_id not in own and not _plain(node, patterns(node)):
+        node = found[0]
+        if hit not in own and node.role not in TEXT_HITS:
+            return FOCUS_WOULD_ACTIVATE
+        while node.id != target.id:
+            parent = None if node.parent_id is None else by_id.get(node.parent_id)
+            if parent is None or not parent.runtime_id or not plain(node):
                 return FOCUS_WOULD_ACTIVATE
-            node = None if node.parent_id is None else by_id.get(node.parent_id)
-        return None if node is not None else FOCUS_WOULD_ACTIVATE
+            if reads.read_live_parent(node) != parent.runtime_id:  # FH-06/FH-08
+                return FOCUS_WOULD_ACTIVATE
+            node = parent
+        return None
 
     return check
-
-
-def _plain(element: Element, read: frozenset[str] | None) -> bool:
-    if read is None or element.role in INTERACTIVE_ROLES:
-        return False
-    acting = read - {"value"} if element.role in CARET_ROLES else read
-    return not acting
