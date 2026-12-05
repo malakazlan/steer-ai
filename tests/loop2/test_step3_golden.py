@@ -233,6 +233,7 @@ def test_step_3_runner_scenarios_are_byte_identical(name: str) -> None:
 STEP_4_ENTRIES = (
     (consent, "gate_pass"),
     (consent, "commit_refusal"),
+    (consent, "effective_commit"),
     (claims, "check_content"),
     (wal, "start"),
 )

@@ -28,6 +28,7 @@ from tests.loop2.world_fakes import (
     GO,
     QUERY_PAGE,
     RESULT,
+    TYPED_VALUE,
     URL,
     World,
     act,
@@ -489,3 +490,193 @@ def test_the_step_4_counts_are_on_step_4s_final_line_only() -> None:
         "submitted_unread": 1,
         "claims_ended": 3,
     }
+
+
+# ---- #525 review ------------------------------------------------------------------------------
+
+
+def _fields(count: int) -> list[Any]:
+    return [element(40 + i, "Edit", f"Box {i}", (9, 40 + i), 1) for i in range(count)]
+
+
+def test_a_four_param_value_subgoal_claimed_in_one_decision_closes() -> None:
+    """Principal (1): the loop guard keys on the claim's kind and param too; three `accepted`
+    for three different params are not one result repeated."""
+    boxes = _fields(4)
+    words = ["search", "the shop", "red", "shoes"]
+    subs = [SubgoalDoc(id="s1", desc="filled", closes="value", field="unnamed",
+                       params={f"p{i}": w for i, w in enumerate(words)})]  # fmt: skip
+    claims = [
+        Claim(subgoal="s1", kind="value", evidence=[box.id], param=f"p{i}")
+        for i, box in enumerate(boxes)
+    ]
+    world = World(
+        [Decision(subgoals=subs, actions=[act("wait")]), Decision(claims=claims)],
+        screen=shown(boxes),
+    )
+    world.values.update({box.runtime_id: TYPED_VALUE for box in boxes})
+    outcome = run4(world)
+    assert outcome.status == "done"
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.claims_ended == 0
+
+
+def test_different_params_with_the_same_tokens_are_not_one_result(
+    spy: Spy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(runner, "STRIKE_LIMIT", 10)
+    subs = [SubgoalDoc(id="s1", desc="shown", closes="page",
+                       params={"a": "search", "b": "the shop", "c": "red shoes"})]  # fmt: skip
+    claims = [content("s1", GO.id, param=p) for p in ("a", "b", "c")]
+    world = World([Decision(subgoals=subs, actions=[act("wait")]), Decision(claims=claims)],
+                  screen=start())  # fmt: skip
+    outcome = run4(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.claims_ended == 0
+
+
+LINK = element(25, "Hyperlink", "Red shoes sale", (9, 25), 1)
+
+
+def test_an_element_acted_on_under_one_subgoal_is_an_input_word_for_another() -> None:
+    """Principal (2): acted words are task-wide, whatever label the click carried."""
+    subs = [
+        SubgoalDoc(id="s1", desc="opened", params={"where": "the shop"}, closes="page"),
+        SubgoalDoc(id="s2", desc="shown", params={"text": "red shoes"}, closes="page"),
+    ]
+    world = World(
+        [
+            Decision(subgoals=subs, actions=[act("click", target=LINK.id)]),
+            Decision(claims=[content("s2", NEWS.id)]),
+        ],
+        screen=shown([LINK]),
+        later=shown([LINK, NEWS]),
+    )
+    outcome = run4(world)
+    assert ClaimResult("s2", "input_echo") in logged(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.withheld == (("acted_words", 1),)
+
+
+HOTELS = "find hotels in Rome"
+CITY = element(26, "ComboBox", "City", (9, 26), 1)
+NO_HOTELS = element(27, "Text", "No hotels found in Rome", (9, 27), 1)
+
+
+def test_a_chosen_option_is_an_input_word() -> None:
+    """Hunter CR-01: `choose` writes the option's text into the control ([V2.100] (1))."""
+    subs = [SubgoalDoc(id="s1", desc="listed", params={"text": "hotels in Rome"}, closes="page")]
+    world = World(
+        [
+            Decision(subgoals=subs, actions=[act("choose", target=CITY.id, option="Rome")]),
+            Decision(claims=[content("s1", NO_HOTELS.id)]),
+        ],
+        screen=shown([CITY]),
+        later=shown([CITY, NO_HOTELS]),
+    )
+    outcome = run4(world, goal_task=dataclasses.replace(task(), goal=HOTELS))
+    assert [d.action.verb for d in world.dispatched] == ["choose"]
+    assert ClaimResult("s1", "input_echo") in logged(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.withheld == (("acted_words", 1),)
+
+
+TRAIL = "search trail running gear"
+GEAR = element(28, "Text", "Running gear deals", (9, 28), 1)
+
+
+def test_an_arrow_key_on_a_field_makes_the_acted_words_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hunter CR-02: type 'trail', Down highlights 'trail running gear' (the field's value
+    unchanged), Enter accepts it. The option's name was never read: fail closed."""
+    monkeypatch.setattr(runner, "STRIKE_LIMIT", 10)  # the effectless presses are strikes
+    subs = [
+        SubgoalDoc(id="s1", desc="searched", params={"q": "trail"}, closes="page"),
+        SubgoalDoc(id="s2", desc="shown", params={"what": "running gear"}, closes="page"),
+    ]
+    world = World(
+        [
+            Decision(
+                subgoals=subs,
+                actions=[act("type", target=FIELD.id, param="q"), act("press", key="Down")],
+            ),
+            Decision(actions=[act("press", key="Enter")]),
+            Decision(claims=[content("s2", GEAR.id, param="what")]),
+        ],
+        screen=dataclasses.replace(observed_query(), focus=FIELD.runtime_id),
+        effects=[report("own_value"), report("none"), report("none")],
+        later=dataclasses.replace(observed_query([GEAR]), focus=FIELD.runtime_id),
+        later_after_acts=3,
+    )
+    outcome = run4(world, goal_task=dataclasses.replace(task(), goal=TRAIL))
+    assert [d.action.key for d in world.dispatched] == [None, "Down", "Enter"]
+    assert ClaimResult("s2", "input_echo") in logged(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.withheld == (("acted_words_unread", 1),)
+
+
+PREFILLED = ValueFact(filled=True, digest="prefilled")
+NO_RESULTS = element(29, "Text", "No results for red shoes", (9, 29), 1)
+
+
+def test_a_prefilled_field_submitted_by_a_click_makes_the_submitted_words_unread() -> None:
+    """Hunter CR-03 (#520's prefilled query): nothing pending, the field held text Steer did not
+    type, a click on the button beside it submits it."""
+    world = World(
+        [
+            Decision(subgoals=PAGE_SUB, actions=[act("click", target=GO.id)]),
+            Decision(claims=[content("s1", NO_RESULTS.id)]),
+        ],
+        screen=observed_query(),
+        later=observed_query([NO_RESULTS]),
+    )
+    world.values[FIELD.runtime_id] = PREFILLED
+    outcome = run4(world)
+    assert ClaimResult("s1", "input_echo") in logged(world)
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.withheld == (("submitted_words_unread", 1),)
+    assert outcome.submitted_unread == 1
+
+
+def test_the_audit_is_told_a_content_present_close_as_content_present() -> None:
+    """Hunter CR-08: the proof line names the claim kind that closed the page subgoal."""
+    world = World(
+        [Decision(subgoals=PAGE_SUB, actions=[act("wait")]), Decision(claims=[content("s1", 20)])],
+        screen=start(),
+        later=shown([NEWS]),
+    )
+    assert run4(world).status == "done"
+    line = world.audits[0].proofs[0]
+    assert (line[2], line[3], line[4]) == ("claim", "content_present", ("content_present", "claim"))
+
+
+def test_a_content_check_outside_step_4_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CR-18, defence in depth: were validate ever to pass one at step 3, the content check is
+    never reached there."""
+    monkeypatch.setattr(runner, "validate", lambda *_a, **_k: [])
+    monkeypatch.setattr(runner, "check_content", _never_judged)
+    world = World(
+        [Decision(subgoals=PAGE_SUB, actions=[act("wait")]), Decision(claims=[content("s1", 20)])],
+        screen=start(),
+        later=shown([NEWS]),
+    )
+    run_task(task(), world.ports())
+    assert ClaimResult("s1", "kind_mismatch") in logged(world)
+
+
+def _never_judged(*_args: object, **_kwargs: object) -> Checked:
+    raise AssertionError("judged outside step 4")
+
+
+def test_a_claim_before_any_full_read_ends_with_a_token(spy: Spy) -> None:
+    """CR-20: no full observation yet (every read a poll): the claim is refused with a token,
+    never an AssertionError."""
+    poll = dataclasses.replace(shown([NEWS]), tier="poll")
+    world = World(
+        [Decision(subgoals=PAGE_SUB, claims=[content("s1", NEWS.id)])],
+        screen=poll,
+    )
+    run4(world)
+    assert ClaimResult("s1", "tier_mismatch") in logged(world)
+    assert spy.calls == []
