@@ -27,7 +27,7 @@ from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict
 from steerai.loop2.claims import Phase, Withheld
-from steerai.loop2.consent import GoalRow
+from steerai.loop2.consent import NO_CALLS_LEFT, GoalFailure, GoalRow
 from steerai.loop2.decision import ActionDoc, Decision
 from steerai.loop2.form import (
     ACTING_ROLES,
@@ -417,10 +417,6 @@ class AskPort(Protocol):
     def __call__(self, ask: Ask, /) -> str: ...
 
 
-NO_CALLS_LEFT: Final = "no_calls_left"
-"""[V2.110] (4): the goal check did not run because the task had no model call left."""
-
-
 @dataclass(frozen=True)
 class GoalChecked:
     """[V2.110] (1): one goal check's result, so the runner's budget can see it: the verdict,
@@ -431,9 +427,11 @@ class GoalChecked:
     usage: TokenUsage | None
     calls: int
     latency_ms: float
-    failure: str | None = None
+    failure: GoalFailure | None = None
 
     def __post_init__(self) -> None:
+        if self.failure is not None and self.failure not in get_args(GoalFailure):
+            raise ValueError("a goal check failure is a closed token")
         if self.failure is not None and self.verdict != "unknown":
             raise ValueError("a failed goal check is unknown, never a match")
         if self.calls < 0:

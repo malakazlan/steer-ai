@@ -11,6 +11,7 @@ into `unknown`.
 
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import secrets
@@ -23,11 +24,10 @@ import httpx2 as httpx
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
-from steerai.goal_match import _WORSE, VerdictsDoc
-from steerai.loop2.consent import GoalRow, goal_prompt
+from steerai.goal_match import _WORSE, ClaudeGoalMatcher, VerdictsDoc
+from steerai.loop2.consent import NO_CALLS_LEFT, GoalRow, goal_prompt
 from steerai.loop2.decide_port import Call, DecideCalls, Reply, TaskGenerations
 from steerai.loop2.loop import (
-    NO_CALLS_LEFT,
     GoalChecked,
     PortInterrupted,
     TokenUsage,
@@ -36,8 +36,10 @@ from steerai.loop2.loop import (
 from steerai.loop2.prompt_inputs import (
     GOAL_EFFORT,
     GOAL_FAILURES,
+    GOAL_MAX_RETRIES,
     GOAL_MAX_TOKENS,
     GOAL_MODEL,
+    GOAL_TIMEOUT_S,
     GOAL_WORSE,
     goal_check_call,
     goal_check_record,
@@ -198,6 +200,22 @@ def test_parse_reads_row_one_only_and_keeps_the_worst(
     text: str, verdict: str, failure: str | None
 ) -> None:
     assert parse_goal(text) == (verdict, failure)
+
+
+@pytest.mark.parametrize(
+    "n", ['"1"', "1.0", "true", '"one"', "null"], ids=["str", "float", "bool", "word", "null"]
+)
+def test_n_must_be_the_integer_one(n: str) -> None:
+    """[V2.114] GC-05: strict parse; v1's model is unchanged, only the validation is strict."""
+    text = '{"verdicts": [{"n": %s, "verdict": "serves"}]}' % n  # noqa: UP031 - JSON braces
+    assert parse_goal(text) == ("unknown", "malformed_output")
+
+
+def test_the_goal_client_knobs_are_v1s() -> None:
+    """[V2.113] (d): v1's goal matcher client timeout and retries."""
+    defaults = inspect.signature(ClaudeGoalMatcher.__init__).parameters
+    assert GOAL_TIMEOUT_S == defaults["timeout_s"].default == 30.0
+    assert GOAL_MAX_RETRIES == defaults["max_retries"].default == 1
 
 
 def test_the_worst_order_is_v1s() -> None:
@@ -380,10 +398,10 @@ def test_the_trace_record_holds_tokens_only() -> None:
         assert canary not in dumped
 
 
-def test_the_trace_record_closes_an_unknown_failure_token() -> None:
-    """A token outside the closed set is never written as given."""
-    checked = GoalChecked("unknown", None, calls=1, latency_ms=1.0, failure="Mara said so")
-    assert goal_check_record(checked, model=GOAL_MODEL)["failure"] == "other"
+def test_a_failure_outside_the_closed_set_is_refused() -> None:
+    """[V2.114] (non-blocking 8): the failure is a closed Literal, checked at construction."""
+    with pytest.raises(ValueError, match="failure"):
+        GoalChecked("unknown", None, calls=1, latency_ms=1.0, failure="Mara said so")  # type: ignore[arg-type]  # the refusal under test
 
 
 def test_the_trace_record_closes_a_model_that_is_not_an_id() -> None:

@@ -21,7 +21,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from pydantic import ValidationError
 
@@ -29,7 +29,7 @@ from steerai import goal_match
 from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict
 from steerai.loop2 import controller
-from steerai.loop2.consent import GoalRow, goal_prompt
+from steerai.loop2.consent import GoalFailure, GoalRow, goal_prompt
 from steerai.loop2.controller import (
     AUDIT_PROMPT_VERSION_BY_STEP,
     TOKENS_PER_BYTE,
@@ -50,10 +50,8 @@ from steerai.loop2.decide_port import MODEL_REFUSAL, Call, DecideCalls, anthropi
 from steerai.loop2.history import HistoryRecord
 from steerai.loop2.listing import LISTING_CAP, Listing, select_listing, words_of
 from steerai.loop2.loop import (
-    NO_CALLS_LEFT,
     Audited,
     AuditView,
-    CountFailed,
     Decided,
     GoalChecked,
     GoalCheckPort,
@@ -371,9 +369,11 @@ GOAL_MODEL: Final = goal_match.DEFAULT_MODEL
 GOAL_EFFORT: Final = "low"
 GOAL_MAX_TOKENS: Final = 2048
 """[V2.110] (2): v1's goal matcher's effort and output cap (`goal_match._MAX_TOKENS`)."""
-GOAL_FAILURES: Final = frozenset(
-    {"timeout", "model_error", "refusal", "malformed_output", "no_verdict", NO_CALLS_LEFT}
-)
+GOAL_TIMEOUT_S: Final = 30.0
+GOAL_MAX_RETRIES: Final = 1
+"""[V2.113] (d): v1's goal matcher client timeout and retries (`ClaudeGoalMatcher`'s defaults;
+pinned equal by a test): a slow check becomes `goal_unknown` and the ask still happens."""
+GOAL_FAILURES: Final[frozenset[GoalFailure]] = frozenset(get_args(GoalFailure))
 """The closed failure tokens of a goal check; each comes with the verdict `unknown`."""
 GOAL_WORSE: Final[dict[Verdict, int]] = {"serves": 0, "unknown": 1, "unrelated": 2, "contrary": 3}
 """v1's order of verdicts, worst last (`goal_match._WORSE`; pinned equal by a test)."""
@@ -398,12 +398,13 @@ def goal_check_call(client: Any, *, model: str = GOAL_MODEL) -> Call:  # Any: th
     )
 
 
-def parse_goal(text: str) -> tuple[Verdict, str | None]:
+def parse_goal(text: str) -> tuple[Verdict, GoalFailure | None]:
     """The verdict for row n=1 and a failure token: other rows are not read; n=1 answered twice
-    keeps its worst verdict (v1's GM-06); a reply that is not v1's `VerdictsDoc` is `unknown`
+    keeps its worst verdict (v1's GM-06). Strict ([V2.114] GC-05): n must be the integer 1,
+    never `"1"`, `1.0` or `true`. A reply that is not v1's `VerdictsDoc` is `unknown`
     `malformed_output`, and one with no n=1 is `unknown` `no_verdict`. Never a match by default."""
     try:
-        doc = goal_match.VerdictsDoc.model_validate_json(text)
+        doc = goal_match.VerdictsDoc.model_validate_json(text, strict=True)
     except ValidationError:
         return "unknown", "malformed_output"
     found = [item.verdict for item in doc.verdicts if item.n == _GOAL_ROW]
@@ -443,10 +444,9 @@ def make_goal_check(
     return check
 
 
-def _goal_failure(failed: SteerError) -> str | None:
-    """A model failure's closed token; None for any other error (not the provider's answer)."""
-    if isinstance(failed, CountFailed):
-        return None
+def _goal_failure(failed: SteerError) -> GoalFailure | None:
+    """A model failure's closed token; None for any other error (not the provider's answer).
+    No count runs on this path, so a `CountFailed` cannot reach here."""
     if failed.code is ErrorCode.MODEL_TIMEOUT:
         return "timeout"
     if failed.code is ErrorCode.MODEL_ERROR:
@@ -461,11 +461,10 @@ def _ms(clock: Callable[[], float], started: float) -> float:
 def goal_check_record(checked: GoalChecked, *, model: str) -> dict[str, str | float | None]:
     """v2-step4-claims §3.5: the goal check's trace record, tokens only: the verdict, the
     model, the latency and the failure. Never the request, a name or a text; a failure or a
-    model that is not a closed token is written as `other`."""
-    failure = checked.failure
+    model that is not an id is written as `other` (the failure is closed by `GoalChecked`)."""
     return {
         "verdict": checked.verdict,
         "model": model if _MODEL_ID.fullmatch(model) else "other",
         "latency_ms": round(checked.latency_ms, 1),
-        "failure": failure if failure is None or failure in GOAL_FAILURES else "other",
+        "failure": checked.failure,
     }
