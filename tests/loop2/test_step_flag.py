@@ -211,7 +211,7 @@ def _applied(rules: str, substitutions: tuple[tuple[str, str], ...]) -> str:
 def test_the_step_4_rules_differ_from_step_3_by_exactly_the_listed_substitutions() -> None:
     """The diff pin: step 4's wording is step 3's with the 4b substitutions and nothing else
     (their text is pinned in `test_step4_pins.py`); the repair legend is unchanged."""
-    assert len(controller.S4_SUBSTITUTIONS) == 4
+    assert len(controller.S4_SUBSTITUTIONS) == 5
     assert len(controller.AUDIT_S4_SUBSTITUTIONS) == 1
     s4 = _applied(controller.SYSTEM_RULES, controller.S4_SUBSTITUTIONS)
     assert controller.SYSTEM_RULES_S4 == s4 != controller.SYSTEM_RULES
@@ -222,14 +222,15 @@ def test_the_step_4_rules_differ_from_step_3_by_exactly_the_listed_substitutions
 
 def test_each_step_4_substitution_keeps_the_step_3_text_it_replaces_or_extends() -> None:
     """[V2.88] L6: step 4 adds to step 3's rules; only the step 3 limits it lifts are dropped:
-    the old 'more than one' evidence bound, the 'only when the address or title' page sentence
-    and the claim kinds without content_present."""
+    the old 'more than one' evidence bound, the 'only when the address or title' page sentence,
+    the claim kinds without content_present and the typed-text option rule ([V2.100] (3))."""
     lifted = {
         "In this step it can be proven only when the address or title shows it; otherwise stop "
         "with blocked.",
         "- Claim a subgoal only with a kind code can check: state, value, navigated. If a "
         "subgoal can only be shown by another kind, stop with blocked.",
         "evidence_missing, too_much_evidence (none, or more than one), id_not_listed.",
+        "option_evidence (an option of text you typed)",
     }
     for old, new in controller.S4_SUBSTITUTIONS:
         assert old in new or old in lifted, old

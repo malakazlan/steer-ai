@@ -50,9 +50,12 @@ SUBGOAL = SubgoalFacts(
     baseline=BEFORE,
     typed_fields=(COMPOSER.runtime_id,),
     typed_words=frozenset({"ok", "thanks"}),
+    acted_words=frozenset({"message", "send"}),
+    submitted_words=frozenset({"ok", "thanks"}),
+    generated_typed=False,
 )
-"""Steer typed the content itself, so every word of it is typed: [V2.91]'s typed-words-only
-rule is the standard tier's; the strict tier proves Steer's own text by equality instead."""
+"""Steer typed the content itself, so every word of it is input: [V2.100]'s input-words rule
+is the standard tier's; the strict tier proves Steer's own text by equality instead."""
 
 
 def claim(*ids: int, param: str = "text") -> Claim:

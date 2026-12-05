@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import Final, Literal
 
 from steerai.loop2._stub import stub
@@ -84,9 +84,10 @@ ClaimToken = Literal[
     "extra_effect",
 ]
 """Step 4's own tokens ([V2.39]: `param_unproven`, a param no cited element holds on this
-observation; [V2.40]: `evidence_reused`, one element cited for two params; [V2.91]:
-`typed_words_only`, a param every word of which Steer typed in this task, which
-`content_present` never proves: a claim result, no refusal and no strike), then the strict
+observation; [V2.40]: `evidence_reused`, one element cited for two params; [V2.91] as
+replaced by [V2.100]: `typed_words_only`, a param one of whose words is an input word (text
+Steer typed, a name it acted on, a value it submitted), which `content_present` never proves:
+a claim result, no refusal and no strike), then the strict
 tier's: `inside_composer` and `composer_not_cleared` are new in v2 (T1 has no equivalent);
 `no_scope` to `failed_status` are T1's `Appeared` reasons, passed through unchanged ([V2.17]
 item 7); `extra_effect` is [V2.94] (1)'s own result (#514): something else is new in the proof
@@ -110,10 +111,13 @@ DISPATCHED: Final[frozenset[Phase]] = frozenset({"acting", "verified"})
 Signal = Literal["in_delta", "new_top_document", "under_revealed"]
 MAX_EVIDENCE: Final = 4
 """The most ids one `content_present` claim may cite (§3.1 rule 2)."""
-Withheld = Literal["typed_words", "generated_text"]
-"""Which rule held back a proof the other standard rules would have given: [V2.91] (every word
-of a param is text Steer typed) or, only when that one did not, [V2.94] (2) (generated text was
-typed in the task)."""
+Withheld = Literal[
+    "typed_words", "acted_words", "submitted_words", "typed_words_unread", "generated_text"
+]
+"""Which rule held back a proof the other standard rules would have given, the first that holds
+in this order: [V2.100] (1), (2) by the source of the matching input word (typed text, an acted
+element's name, a submitted field's value); a field typed with its words unknown (CP-14, fail
+closed); [V2.94] (2), generated text typed in the task."""
 OWNED_ORDER: Final[tuple[OwnedToken, ...]] = (
     "owned_by_combobox",
     "owned_by_controller_for",
@@ -149,25 +153,27 @@ class SubgoalFacts:
     later, except that a close of another subgoal of the same closing kind sharing a param span
     rebases it to the observation that close was made on. `content_present` closes a page
     subgoal, so it shares `navigated`'s baseline and rebase."""
-    typed_fields: tuple[RuntimeId, ...] = ()
+    _: KW_ONLY
+    typed_fields: tuple[RuntimeId, ...]
     """[V2.38]: every field Steer typed into in the task, whatever subgoal the `type` was
-    labelled with (the echo guards are task-wide)."""
+    labelled with (the echo guards are task-wide). Required, no default (CP-14): the echo-guard
+    facts never default to 'nothing typed'."""
+    typed_words: frozenset[str]
+    """[V2.100] (1): the words of every text Steer typed in this task, from the pending-text
+    records, never the subgoal label. Empty while `typed_fields` is not: unknown, fails closed."""
+    acted_words: frozenset[str]
+    """[V2.100] (1): the words of the name of every element Steer acted on in this task (an
+    option, a facet, a link, a button, an accepted completion), as resolved at the action."""
+    submitted_words: frozenset[str]
+    """[V2.100] (1): the words of each field's value at the moment Steer submitted it (a
+    prefilled query), read in memory only, never persisted."""
+    generated_typed: bool
+    """[V2.94] (2): generated text was typed in this task (one boolean in the task record, never
+    the words). Then every param is unprovable."""
     revealed_roots: tuple[RuntimeId, ...] = ()
     """Revealed roots of the task's effect reports since the baseline (§3.2)."""
     controlled: tuple[RuntimeId, ...] = ()
     """Elements named by a typed field's ControllerFor, as read (§3.2; probe P1)."""
-    typed_params: frozenset[str] = frozenset()
-    """[V2.38], [V2.17] item 2: this subgoal's params whose words are text Steer typed anywhere
-    in the task; every param once the task typed generated text (its words are not kept). The
-    selectable-option rule applies only when the claim's param is one of them (the echo
-    risk)."""
-    typed_words: frozenset[str] = frozenset()
-    """[V2.91]: the words (casefolded whole tokens, as the word rule reads them) of every text
-    Steer typed in this task, from the pending-text records, never the subgoal label. At the
-    standard tier a param all of whose words are here is `typed_words_only`."""
-    generated_typed: bool = False
-    """[V2.94] (2): generated text was typed in this task (one boolean in the task record, never
-    the words). Then every param is treated as typed words only."""
 
 
 @dataclass(frozen=True)
@@ -202,7 +208,7 @@ class Checked:
     proof: Proof | None
     tokens: tuple[ClaimToken, ...]
     withheld: Withheld | None = None
-    """Record-only ([V2.91], [V2.94] (2)): with `typed_words_only`, the rule that held back a
+    """Record-only ([V2.100], [V2.94] (2)): with `typed_words_only`, the rule that held back a
     proof the other standard rules gave; None when they gave none. It never closes anything."""
 
 
@@ -228,13 +234,15 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
     nothing was acted on, and then the top Document of `after` (none or several: `no_scope`).
     [V2.39], [V2.40]: every param of the subgoal is held by a cited element on `after`, one
     element per param. [V2.88] L10: a param's words count only in the element's own name, never
-    its group name, and text Steer typed (a typed field) never counts. [V2.91]: at the standard
-    tier a param every word of which is in `typed_words` is never proven (`typed_words_only`;
-    a page can echo them, "No results for ..."); one with a word Steer did not type stays
-    provable. At the strict tier the new element's name must equal the typed text after
-    folding (T1's full-string `name_matches`), never merely hold its words.
+    its group name, and text Steer typed (a typed field) never counts. [V2.100] (2), replacing
+    [V2.91] points 1 and 2: at the standard tier a param any word of which matches an input
+    word (equal after folding, or either a prefix of the other) is never proven
+    (`typed_words_only`; a page can echo Steer's input: "No results for ...", a related search,
+    a facet echo). [V2.100] (3): a selectable option never proves it. At the strict tier the new
+    element's name must equal the typed text after folding (T1's full-string `name_matches`),
+    never merely hold its words.
 
-    [V2.21] #9 field-owned: after the option rule ([V2.17] item 2, on top), a cited element is
+    [V2.21] #9 field-owned: after the option rule ([V2.100] (3), on top), a cited element is
     field-owned (`under_suggestions`) when any holds, each adding the token of the rule that
     fired: under a typed field's ComboBox ancestor (`owned_by_combobox`); named by its
     ControllerFor when read (`owned_by_controller_for`); sharing its nearest Search landmark
@@ -250,9 +258,15 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
 
     [V2.90] (2): `inside_field` is the field and its container as the step 3 function reads
     them, for every field typed in the task: the field itself, anything under it, or what its
-    parent-container rule (`owned_by_parent`) owns. [V2.91] is decided right after
+    parent-container rule (`owned_by_parent`) owns. [V2.100] is decided right after
     `param_missing` and is the claim's one result; [V2.94] (2): once generated text was typed
-    every param is typed words only."""
+    every param is unprovable.
+
+    Review of #519: a cited Document (its name is the page or tab title, a window fact, §7.1) is
+    `outside_scope`; a cited Menu or ToolTip itself is `under_suggestions`; a landmark map that
+    lacks the cited element or a typed field on `after` is `landmarks_unread` ([V2.13])."""
+    if claim.kind != "content_present":
+        raise ValueError("not a content_present claim")
     if subgoal.commit != "none":
         return check_strict(
             claim,
@@ -440,14 +454,27 @@ def _extra_effect(
 
 
 def _held_back(subgoal: SubgoalFacts) -> Withheld | None:
-    """[V2.91]: a param every word of which Steer typed in the task; [V2.94] (2): otherwise any
-    param once generated text was typed."""
-    typed = {word for text in subgoal.typed_words for word in _tokens(text)}
-    for span in subgoal.params.values():
-        words = set(_tokens(span.text))
-        if words and words <= typed:
-            return "typed_words"
+    """[V2.100] (2): a param one of whose words matches an input word, named by the input's
+    source; CP-14: a field typed with no words known; [V2.94] (2): generated text typed."""
+    words = {word for span in subgoal.params.values() for word in _tokens(span.text)}
+    sources: tuple[tuple[Withheld, frozenset[str]], ...] = (
+        ("typed_words", subgoal.typed_words),
+        ("acted_words", subgoal.acted_words),
+        ("submitted_words", subgoal.submitted_words),
+    )
+    for source, given in sources:
+        inputs = {word for text in given for word in _tokens(text)}
+        if any(_echoes(word, seen) for word in words for seen in inputs):
+            return source
+    if subgoal.typed_fields and not subgoal.typed_words:
+        return "typed_words_unread"
     return "generated_text" if subgoal.generated_typed else None
+
+
+def _echoes(word: str, seen: str) -> bool:
+    """[V2.100] (2): equal after folding, or one word a prefix of the other ('run' typed,
+    'running' shown). Both are folded by `_tokens`."""
+    return word.startswith(seen) or seen.startswith(word)
 
 
 def _standard(
@@ -458,8 +485,9 @@ def _standard(
     scope_document: RuntimeId | None,
     landmarks: Mapping[RuntimeId, Landmark | None] | None,
 ) -> Checked:
-    """§3.1, §3.2 without [V2.91]: the evidence count, the scope, each cited element's rules,
-    then every param held by its own element in its own name, then the params' length."""
+    """§3.1, §3.2 without [V2.100]'s input words: the evidence count, the scope, each cited
+    element's rules, then every param held by its own element in its own name, then the params'
+    length."""
     if not claim.evidence:
         return Checked(None, ("evidence_missing",))
     if len(claim.evidence) > MAX_EVIDENCE:
@@ -479,8 +507,8 @@ def _standard(
         if element is None:
             tokens.append("id_not_listed")
             continue
-        if not _inside(element, by_id, scope_document):
-            tokens.append("outside_scope")
+        if element.role == "Document" or not _inside(element, by_id, scope_document):
+            tokens.append("outside_scope")  # a Document's name is the title, a window fact
             continue
         found = _element_tokens(element, now, subgoal, by_id, controlled)
         tokens.extend(found)
@@ -511,8 +539,8 @@ def _element_tokens(
     tokens: list[ClaimToken] = []
     if _present_before(element, Observed(snapshot=subgoal.baseline)):
         tokens.append("not_in_delta")
-    if subgoal.typed_params and element.role == "ListItem" and OPTION_CAPS & set(element.caps):
-        tokens.append("option_evidence")
+    if element.role == "ListItem" and OPTION_CAPS & set(element.caps):
+        tokens.append("option_evidence")  # [V2.100] (3): a choice offered, not content shown
     owned: set[OwnedToken] = set()
     inside = False
     for field in subgoal.typed_fields:
@@ -522,12 +550,24 @@ def _element_tokens(
     if inside:
         tokens.append("inside_field")
     rules = [rule for rule in OWNED_ORDER if rule in owned]
-    if rules or _under_role(element, by_id, OWNING_ROLES):
+    if rules or element.role in OWNING_ROLES or _under_role(element, by_id, OWNING_ROLES):
         tokens.append("under_suggestions")
     tokens.extend(rules)
-    if "landmarks_unread" in owned:
+    if "landmarks_unread" in owned or _unmapped(element, now, subgoal.typed_fields):
         tokens.append("landmarks_unread")
     return tokens
+
+
+def _unmapped(element: Element, now: Observed, typed_fields: Sequence[RuntimeId]) -> bool:
+    """CP-02, [V2.13], [V2.23]: a landmark map that lacks the cited element or a typed field
+    shown on `now` was not read for them. Only with a typed field on `now` (none: nothing to
+    own); a typed field gone from the page owns nothing and needs no landmark."""
+    marks = now.landmarks
+    shown = {e.runtime_id for e in now.snapshot.elements}
+    fields = [f for f in typed_fields if f in shown]
+    if marks is None or not fields:
+        return False
+    return element.runtime_id not in marks or any(f not in marks for f in fields)
 
 
 def _word_tokens(admitted: Sequence[Element], params: Mapping[str, GoalSpan]) -> list[ClaimToken]:
