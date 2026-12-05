@@ -2,13 +2,17 @@
 tier, and the strict tier for commit subgoals, bound to the write-ahead record (§8.8).
 
 The standard tier is built (step 4b) from the step 3 verifier's own helpers and the step 3
-field-owned function ([V2.90] (2)); the strict tier stays a stub until 4c.3. The tests are
+field-owned function ([V2.90] (2)); the strict tier (4c.3) is v1's `Appeared` template evaluated
+by `verify.t1`, unchanged, through an adapter. Its two interfaces keep their `@stub(4)` marks
+although built: lifting them makes `ready(4)` True, which the step 4 plan holds back until the
+step 3 paths it lists are keyed by step (4c.4). The tests are
 `tests/loop2/test_invariants_claims.py` and `tests/loop2/test_invariants_strict.py` (packet
 v2-step4-claims §3.1 to §3.3).
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
@@ -24,6 +28,9 @@ from steerai.loop2.verify import (  # the step 3 verifier's rules, one definitio
     _present_before,
     _under_role,
 )
+from steerai.verify import t1
+from steerai.verify.predicates import Appeared, Within, name_matches
+from steerai.verify.scope import resolve_scope
 from steerai.world.effects import (
     MIN_TOKEN_CHARS,
     Observed,
@@ -74,6 +81,7 @@ ClaimToken = Literal[
     "count_unchanged",
     "pending_status",
     "failed_status",
+    "extra_effect",
 ]
 """Step 4's own tokens ([V2.39]: `param_unproven`, a param no cited element holds on this
 observation; [V2.40]: `evidence_reused`, one element cited for two params; [V2.91]:
@@ -81,8 +89,9 @@ observation; [V2.40]: `evidence_reused`, one element cited for two params; [V2.9
 `content_present` never proves: a claim result, no refusal and no strike), then the strict
 tier's: `inside_composer` and `composer_not_cleared` are new in v2 (T1 has no equivalent);
 `no_scope` to `failed_status` are T1's `Appeared` reasons, passed through unchanged ([V2.17]
-item 7)."""
-T1_REASONS: Final = (
+item 7); `extra_effect` is [V2.94] (1)'s own result (#514): something else is new in the proof
+scope besides the cited element's own subtree, so a dispatched commit is not confirmed."""
+T1_REASONS: Final[tuple[ClaimToken, ...]] = (
     "no_scope",
     "anchor_vanished",
     "scope_churn",
@@ -96,6 +105,8 @@ T1_REASONS: Final = (
     "failed_status",
 )
 """The failure reasons `verify.t1` gives an `Appeared` (`_appeared_exact`, `_miss`)."""
+DISPATCHED: Final[frozenset[Phase]] = frozenset({"acting", "verified"})
+"""§3.3 rule 2: the record phases of a commit that was dispatched."""
 Signal = Literal["in_delta", "new_top_document", "under_revealed"]
 MAX_EVIDENCE: Final = 4
 """The most ids one `content_present` claim may cite (§3.1 rule 2)."""
@@ -272,11 +283,160 @@ def check_strict(  # noqa: PLR0913 - as `check_content`
     records: Sequence[CommitRecord],
     sent: Sent | None,
     field_filled: bool | None,
-    landmarks: Mapping[RuntimeId, Landmark | None] | None,
+    landmarks: Mapping[RuntimeId, Landmark | None] | None,  # noqa: ARG001 - as `check_content`
 ) -> Checked:
-    """`content_present` on a commit subgoal (§3.3, §8.8; [V2.91] and [V2.94] (1): the new
-    element's name equals the typed text after folding, over the whole proof scope). Step 4c.3."""
-    raise NotImplementedError("step 4: strict content_present")
+    """`content_present` on a commit subgoal (packet §3.3 "the strict check", §8.8).
+
+    §3.1 rules 1 to 4 and 7 (`param_missing`, the evidence count, `id_not_listed`,
+    `outside_scope`, `under_suggestions` by a Menu or ToolTip ancestor); `inside_composer` for a
+    cited element in the sent field; `no_record` without this subgoal's earliest write-ahead
+    record in phase `acting` or `verified`; `param_not_sent` unless the field's pending-text
+    record holds the claim's param span with its digest read back equal ([V2.88] L3; missing or
+    unread fails closed). Then v1's template per cited element (`_template`), from the record's
+    before: [V2.90] (2) the evidence is new after the dispatch, and [V2.91] its name equals the
+    typed text after folding. [V2.94] (1): anything else new or changed in the scope Document
+    outside the cited elements' own subtrees is `extra_effect`. Last, the field reads empty or is
+    gone (`composer_not_cleared`, `composer_unreadable`)."""
+    early = _strict_shape(claim, after, subgoal, scope_document)
+    if isinstance(early, Checked):
+        return early
+    scope_document, span = early
+    field = None if sent is None else sent.field
+    tokens, cited = _cited(claim, after, scope_document, field)
+    record = _earliest_record(records, claim.subgoal)
+    if record is None:
+        tokens.append("no_record")
+    if sent is None or sent.span != span or sent.read_back is not True:
+        tokens.append("param_not_sent")
+    if record is not None and cited:
+        before = _cut(record.before, scope_document, field)
+        now = _cut(after, scope_document, field)
+        for element in cited:
+            tokens.extend(_template(element, span, before, now, scope_document))
+        tokens.extend(_extra_effect(after, record.before, scope_document, cited))
+    tokens.extend(_composer(after, field, field_filled))
+    if tokens or record is None:
+        return Checked(None, tuple(dict.fromkeys(tokens)))
+    proof = Proof(claim, "strict", frozenset(), preexisting=False, action_id=record.action_key)
+    return Checked(proof, ())
+
+
+def _strict_shape(
+    claim: Claim, after: Snapshot, subgoal: SubgoalFacts, scope_document: RuntimeId | None
+) -> Checked | tuple[RuntimeId, GoalSpan]:
+    """§3.1 rules 1 and 2 and the scope Document, as at the standard tier: the reject, or the
+    scope Document and the claim's param span."""
+    if claim.param is None or claim.param not in subgoal.params:
+        return Checked(None, ("param_missing",))
+    if not claim.evidence:
+        return Checked(None, ("evidence_missing",))
+    if len(claim.evidence) > MAX_EVIDENCE:
+        return Checked(None, ("too_much_evidence",))
+    if scope_document is None:
+        top = top_document(after)
+        if top is None:
+            return Checked(None, ("no_scope",))
+        scope_document = top.runtime_id
+    return scope_document, subgoal.params[claim.param]
+
+
+def _cited(
+    claim: Claim, after: Snapshot, scope_document: RuntimeId, field: RuntimeId | None
+) -> tuple[list[ClaimToken], list[Element]]:
+    """§3.1 rules 3, 4 and 7 and §3.3 rule 5 per cited id: the tokens, and the in-scope cited
+    elements the template is run for."""
+    by_id = {e.id: e for e in after.elements}
+    tokens: list[ClaimToken] = []
+    cited: list[Element] = []
+    for eid in dict.fromkeys(claim.evidence):
+        element = by_id.get(eid)
+        if element is None:
+            tokens.append("id_not_listed")
+            continue
+        if not _inside(element, by_id, scope_document):
+            tokens.append("outside_scope")
+            continue
+        if _under_role(element, by_id, OWNING_ROLES):
+            tokens.append("under_suggestions")
+        if field is not None and _inside(element, by_id, field):
+            tokens.append("inside_composer")
+        cited.append(element)
+    return tokens, cited
+
+
+def _composer(after: Snapshot, field: RuntimeId | None, filled: bool | None) -> list[ClaimToken]:
+    """§3.3 rule 6: the sent field reads empty or is gone."""
+    if field is None or all(e.runtime_id != field for e in after.elements):
+        return []
+    if filled is None:
+        return ["composer_unreadable"]
+    return ["composer_not_cleared"] if filled else []
+
+
+def _earliest_record(records: Sequence[CommitRecord], subgoal: str) -> CommitRecord | None:
+    """§3.3: the subgoal's first record that was dispatched (`acting` or `verified`), in the
+    order written; several (an unknown outcome, then a second yes) never hide a duplicate."""
+    dispatched = [r for r in records if r.subgoal == subgoal and r.phase in DISPATCHED]
+    return dispatched[0] if dispatched else None
+
+
+def _cut(snapshot: Snapshot, scope_document: RuntimeId, field: RuntimeId | None) -> Snapshot:
+    """The snapshot cut to the scope Document, less the typed field's own subtree (the
+    template's composer exclusion; T1's `excluding_anchor` widens it to the field's nearest
+    container, which is the whole Document when the field sits directly in it)."""
+    by_id = {e.id: e for e in snapshot.elements}
+    kept = [
+        e
+        for e in snapshot.elements
+        if _inside(e, by_id, scope_document) and not (field and _inside(e, by_id, field))
+    ]
+    return dataclasses.replace(snapshot, elements=kept, node_count=len(kept), handles=[])
+
+
+def _template(
+    element: Element, span: GoalSpan, before: Snapshot, now: Snapshot, scope_document: RuntimeId
+) -> list[ClaimToken]:
+    """§3.3 rules 4 and 5 for one cited element: v1's `Appeared(role = its role, name_pattern =
+    the whole span, expected = 1)` within the scope Document (T1's folded full-string match,
+    `name_matches`), evaluated by `t1.evaluate` unchanged from the record's before; its failure
+    reason passes through. On a pass the cited element must be the one it matched: in T1's
+    scope, new after the dispatch (`not_new`) and named the content (`no_match`)."""
+    document = next((e for e in before.elements if e.runtime_id == scope_document), None)
+    if document is None:  # the scope Document is not the one the dispatch was made on
+        return [strict_reason("anchor_vanished")]
+    within = Within(anchor_id=document.id)
+    predicate = Appeared(role=element.role, name_pattern=span.text, within=within)
+    verdict = t1.evaluate(predicate, before, now)
+    if not verdict.holds:
+        reason = str(verdict.evidence.get("reason"))
+        return [strict_reason(reason)]
+    was = {e.runtime_id for e in before.elements if e.runtime_id}
+    if not element.runtime_id or element.runtime_id in was:
+        return ["not_new"]
+    after_document = next(e for e in now.elements if e.runtime_id == scope_document)
+    scope = resolve_scope(now, Within(anchor_id=after_document.id))
+    if element.id not in scope.ids or not name_matches(element.name, span.text, scoped=True):
+        return ["no_match"]
+    return []
+
+
+def _extra_effect(
+    after: Snapshot, before: Snapshot, scope_document: RuntimeId, cited: Sequence[Element]
+) -> list[ClaimToken]:
+    """[V2.94] (1), #514: any element of the scope Document new or changed since the record's
+    before (§3.1 rule 5's delta, `_present_before`) outside the cited elements' own subtrees;
+    the whole proof scope, never the row, and no word list."""
+    by_id = {e.id: e for e in after.elements}
+    own = {r for r in (e.runtime_id for e in cited) if r}
+    was = Observed(snapshot=before)
+    for element in after.elements:
+        if not _inside(element, by_id, scope_document):
+            continue
+        if any(_inside(element, by_id, root) for root in own):
+            continue
+        if not _present_before(element, was):
+            return ["extra_effect"]
+    return []
 
 
 def _held_back(subgoal: SubgoalFacts) -> Withheld | None:
@@ -426,7 +586,10 @@ def _subtrees(
 def strict_reason(t1_reason: str) -> ClaimToken:
     """A T1 `Appeared` failure reason as the strict tier's reject token: passed through
     unchanged ([V2.17] item 7). A reason outside `T1_REASONS` raises ValueError."""
-    raise NotImplementedError("step 4: T1 reasons")
+    for token in T1_REASONS:
+        if token == t1_reason:
+            return token
+    raise ValueError("not a T1 Appeared failure reason")
 
 
 def closes(commit: Commit, proof: Proof) -> ClaimToken | None:

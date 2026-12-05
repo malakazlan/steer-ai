@@ -1,7 +1,7 @@
 """The strict tier for commit subgoals, bound to the write-ahead record (V2 §8.8; packet
 v2-step4-claims §3.3; [V2.15] Q1), refreshed to [V2.88]: one content param (L2), and the binding
 to the content field's pending-text record by provenance and digest, never by the subgoal label
-on the `type` (L3). Red on the step 4 stub."""
+on the `type` (L3); [V2.91] equality and [V2.94] (1) the whole proof scope (#514)."""
 
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ from steerai.loop2.decision import Claim
 from steerai.loop2.runner import REFUSAL_KIND
 from steerai.loop2.task import Commit, GoalSpan
 from steerai.world.elements import Element
-from tests.loop2.world_fakes import element, pending, snapshot
+from tests.loop2.world_fakes import element, snapshot
 
 REQUEST = "reply ok thanks to the team"
 CONTENT = GoalSpan.of(REQUEST, 6, 15)
@@ -79,7 +79,6 @@ def check(
     )
 
 
-@pending("§8.8 strict content_present bound to the write-ahead record", step=4)
 def test_one_new_element_holding_the_whole_content_is_a_strict_proof() -> None:
     result = check([*PAGE, BUBBLE])
     assert result.tokens == ()
@@ -87,31 +86,26 @@ def test_one_new_element_holding_the_whole_content_is_a_strict_proof() -> None:
     assert (result.proof.tier, result.proof.preexisting) == ("strict", False)
 
 
-@pending("§8.8 the proof's action_id is the record's action key", step=4)
 def test_the_strict_proof_is_bound_to_the_records_action_key() -> None:
     result = check([*PAGE, BUBBLE])
     assert result.proof is not None
     assert result.proof.action_id == RECORD.action_key
 
 
-@pending("§8.8 no_record", step=4)
 def test_without_a_record_there_is_no_strict_proof() -> None:
     assert "no_record" in check([*PAGE, BUBBLE], records=()).tokens
 
 
-@pending("§8.8 no_record: a record only written, never dispatched", step=4)
 def test_a_record_still_in_phase_written_is_no_record() -> None:
     written = dataclasses.replace(RECORD, phase="written")
     assert "no_record" in check([*PAGE, BUBBLE], records=(written,)).tokens
 
 
-@pending("[V2.15] Q1: the record binds the proof by the subgoal id it holds", step=4)
 def test_a_record_of_another_subgoal_is_no_record() -> None:
     other = dataclasses.replace(RECORD, subgoal="s2")
     assert "no_record" in check([*PAGE, BUBBLE], records=(other,)).tokens
 
 
-@pending("[V2.88] L3: param_not_sent binds to the record's provenance and digest", step=4)
 @pytest.mark.parametrize(
     "record",
     [
@@ -127,7 +121,6 @@ def test_a_record_not_holding_this_subgoals_param_is_param_not_sent(record: Sent
     assert "param_not_sent" in result.tokens
 
 
-@pending("[V2.88] L3: a missing or unread pending-text record fails closed", step=4)
 @pytest.mark.parametrize(
     "record", [None, dataclasses.replace(SENT, read_back=None)], ids=["missing", "unread"]
 )
@@ -205,13 +198,11 @@ def test_a_failed_read_back_of_the_record_is_a_world_refusal(
     assert REFUSAL_KIND[token] == "world"
 
 
-@pending("§3.3 strict rule 4, T1 not_new ([V2.17].7)", step=4)
 def test_content_already_in_the_records_before_is_not_new() -> None:
     old = dataclasses.replace(RECORD, before=snapshot([*PAGE, BUBBLE]))
     assert "not_new" in check([*PAGE, BUBBLE], records=(old,)).tokens
 
 
-@pending("[V2.90] (2): a strict send's evidence must be new after the dispatch", step=4)
 def test_a_live_preview_shown_before_the_dispatch_never_proves_the_send() -> None:
     """A preview of the draft, outside the composer, already held the words on the observation
     before the dispatch (the record's before). It appeared after the task's first observation,
@@ -223,7 +214,6 @@ def test_a_live_preview_shown_before_the_dispatch_never_proves_the_send() -> Non
     assert "not_new" in result.tokens
 
 
-@pending("[V2.91]: a strict send's new element's name equals the typed text, folded", step=4)
 @pytest.mark.parametrize("name", ["ok thanks", "Ok thanks", "ok  thanks"])
 def test_an_honest_send_whose_name_equals_the_typed_text_is_a_strict_proof(name: str) -> None:
     bubble = element(16, "ListItem", name, (5, 16), 4)
@@ -232,7 +222,6 @@ def test_an_honest_send_whose_name_equals_the_typed_text_is_a_strict_proof(name:
     assert "typed_words_only" not in result.tokens
 
 
-@pending("[V2.91], #511 must-not-prove: a name holding the typed text is not equal", step=4)
 @pytest.mark.parametrize(
     "name", ["Failed to send: ok thanks", "No results for ok thanks"], ids=["failed", "no_results"]
 )
@@ -244,13 +233,11 @@ def test_a_name_that_only_holds_the_typed_text_never_proves_the_send(name: str) 
     assert "no_match" in result.tokens
 
 
-@pending("§3.3 strict rule 4 duplicate_effect", step=4)
 def test_two_new_matching_elements_are_a_duplicate_effect() -> None:
     twin = element(11, "ListItem", "ok thanks", (5, 11), 4)
     assert "duplicate_effect" in check([*PAGE, BUBBLE, twin]).tokens
 
 
-@pending("§3.3 strict tier: the earliest record's before is used", step=4)
 def test_a_second_record_never_hides_a_duplicate() -> None:
     later = CommitRecord(
         action_key="k-send", subgoal="s1", phase="acting", before=snapshot([*PAGE, BUBBLE])
@@ -259,35 +246,96 @@ def test_a_second_record_never_hides_a_duplicate() -> None:
     assert "duplicate_effect" in check([*PAGE, BUBBLE, twin], records=(RECORD, later)).tokens
 
 
-@pending("§3.3 strict rule 4, T1 no_match ([V2.17].7)", step=4)
 def test_part_of_the_content_is_no_match() -> None:
     part = element(12, "ListItem", "ok", (5, 12), 4)
     assert "no_match" in check([*PAGE, part], cited=claim(part.id)).tokens
 
 
-@pending("§3.3 inside_composer, a v2 token with no T1 equivalent", step=4)
 def test_the_content_inside_the_composer_is_inside_composer() -> None:
     echo = element(13, "Text", "ok thanks", (5, 13), 2)
     assert "inside_composer" in check([*PAGE, echo], cited=claim(echo.id)).tokens
 
 
-@pending("§3.3 composer_not_cleared, a v2 token with no T1 equivalent", step=4)
 def test_a_field_still_filled_is_composer_not_cleared() -> None:
     assert "composer_not_cleared" in check([*PAGE, BUBBLE], filled=True).tokens
 
 
-@pending("§3.3 strict rule 6 composer_unreadable", step=4)
 def test_an_unread_field_is_composer_unreadable() -> None:
     assert "composer_unreadable" in check([*PAGE, BUBBLE], filled=None).tokens
 
 
-@pending("§3.3 strict rule 6: a field that is gone needs no read", step=4)
 def test_a_composer_that_is_gone_passes_without_a_read() -> None:
     gone = [DOC, SEND, CONVERSATION, BUBBLE]
     assert check(gone, filled=None).proof is not None
 
 
-@pending("§3.3 strict rule 1: the scope rule holds at the strict tier", step=4)
+def test_a_draft_the_composer_showed_as_text_before_the_dispatch_never_hides_the_send() -> None:
+    """A composer that shows its draft as a Text child (a rich-text field): the template leaves
+    the typed field's subtree out on both sides, so the draft is neither the content already
+    there nor an element that vanished."""
+    draft = element(24, "Text", "ok thanks", (5, 24), 2)
+    said = element(25, "Text", "ok thanks", (5, 25), 4)
+    record = dataclasses.replace(RECORD, before=snapshot([*PAGE, draft]))
+    result = check([*PAGE, said], cited=claim(said.id), records=(record,))
+    assert result.tokens == ()
+    assert result.proof is not None
+
+
+# ---- [V2.94] (1), #514: the whole proof scope, not the bubble's row --------------------------
+
+
+def test_a_failure_line_beside_a_matching_bubble_is_an_extra_effect() -> None:
+    """#514: a sibling 'Failed to send' in the bubble's row; no word list decides it, only that
+    something new appeared outside the bubble's own subtree."""
+    failed = element(18, "Text", "Failed to send", (5, 18), 4)
+    result = check([*PAGE, BUBBLE, failed])
+    assert result.proof is None
+    assert "extra_effect" in result.tokens
+
+
+@pytest.mark.parametrize(
+    "name", ["Message not delivered", "Something went wrong", "Échec de l'envoi"]
+)
+def test_a_toast_or_banner_anywhere_in_the_scope_is_an_extra_effect(name: str) -> None:
+    """[V2.94] (1): a failure can show as a toast or banner away from the row, in any wording or
+    language, so every new element in the proof scope counts, whatever its name."""
+    banner = element(19, "Text", name, (5, 19), 1)
+    result = check([*PAGE, BUBBLE, banner])
+    assert result.proof is None
+    assert "extra_effect" in result.tokens
+
+
+def test_an_element_renamed_in_place_elsewhere_is_an_extra_effect() -> None:
+    """The delta holds what changed as well as what is new (§3.1 rule 5): a status line already
+    on the page that now reads otherwise is in it."""
+    status = element(20, "Text", "Online", (5, 20), 1)
+    renamed = dataclasses.replace(status, name="Message failed")
+    record = dataclasses.replace(RECORD, before=snapshot([*PAGE, status]))
+    result = check([*PAGE, renamed, BUBBLE], records=(record,))
+    assert result.proof is None
+    assert "extra_effect" in result.tokens
+
+
+def test_new_elements_inside_the_bubbles_own_subtree_never_block_the_proof() -> None:
+    """The bubble's own timestamp and status texts are the effect itself, not something else."""
+    stamp = element(21, "Text", "12:01", (5, 21), 10)
+    result = check([*PAGE, BUBBLE, stamp])
+    assert result.tokens == ()
+    assert result.proof is not None
+
+
+def test_a_new_element_outside_the_scope_document_is_not_in_the_proof_scope() -> None:
+    elsewhere = element(22, "Text", "Download complete", (5, 22), None)
+    assert check([*PAGE, BUBBLE, elsewhere]).proof is not None
+
+
+def test_the_extra_effect_is_its_own_result_even_when_the_template_holds() -> None:
+    """The ending gets its own claim result: with everything else proven, the claim gives
+    `extra_effect` alone."""
+    banner = element(23, "Text", "Retry", (5, 23), 1)
+    assert check([*PAGE, BUBBLE, banner]).tokens == ("extra_effect",)
+
+
 def test_content_outside_the_scope_document_is_outside_scope() -> None:
     toast = element(14, "Text", "ok thanks", (5, 14), None)
     assert "outside_scope" in check([*PAGE, toast], cited=claim(toast.id)).tokens
@@ -327,13 +375,11 @@ def test_only_a_strict_proof_closes_a_commit_subgoal(commit: Commit) -> None:
     ]
 
 
-@pending("[V2.17].7: the strict tier passes T1's Appeared reasons through unchanged", step=4)
 @pytest.mark.parametrize("reason", T1_REASONS)
 def test_every_t1_reason_passes_through_the_strict_tier(reason: str) -> None:
     assert strict_reason(reason) == reason
 
 
-@pending("[V2.17].7: a reason T1 never gives is refused, never mapped", step=4)
 def test_a_reason_outside_t1_is_refused() -> None:
     with pytest.raises(ValueError, match="reason"):
         strict_reason("preexisting")
