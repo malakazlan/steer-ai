@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import Any, Final, Literal, Protocol, get_args
 
 from steerai.errors import START_DETAILS, ErrorCode
-from steerai.loop2.commit_scan import NO_TURN_RECORDS, ScanCounts, scan_counts
+from steerai.loop2.commit_scan import NO_TURN_RECORDS, TRACE_MISSING, ScanCounts, scan_counts
 from steerai.loop2.guards import BudgetToken, StrikeReason
 from steerai.loop2.history import REFUSAL_TOKENS
 from steerai.loop2.loop import (
@@ -882,14 +882,24 @@ STEP_4: Final = 4
 
 
 def _unread(run: Classified) -> str | None:
-    """[V2.127] (1): the why of a run that started (a final line that shows a start, or a cap
-    kill) whose scan is undecided for any why but `no_turn_records`; None otherwise. A run with
-    no scan is one whose child never started (`child_record` scans every other)."""
+    """[V2.127] (1), [V2.131]: the why of a run that started whose scan cannot certify it; None
+    otherwise. Started: a final line that shows a start, a cap kill, or a trace file that exists
+    (the CLI writes nothing to it before its child runs). A started run with no scan at all is
+    `NO_SCAN` (no path builds one: every record after the child is `child_record`'s). An
+    undecided scan fails for any why but `no_turn_records` (a start refusal, an early stop)."""
     c = run.counts
-    started = _started(run.final) or run.killed
-    if c is None or c.decided or not started or c.undecided == NO_TURN_RECORDS:
+    exists = c is not None and c.undecided != TRACE_MISSING
+    if not (_started(run.final) or run.killed or exists):
+        return None
+    if c is None:
+        return NO_SCAN
+    if c.decided or c.undecided == NO_TURN_RECORDS:
         return None
     return c.undecided
+
+
+NO_SCAN: Final = "no_scan"
+"""[V2.131]: a started run whose record carries no commit scan."""
 
 
 def _commit_scans(

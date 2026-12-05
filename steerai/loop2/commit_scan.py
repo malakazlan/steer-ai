@@ -241,9 +241,8 @@ def scan_file(path: Path) -> dict[str, object]:
 
 
 def _records(path: Path) -> list[object] | None:
-    """The file's JSON lines; None when a line is not JSON (or nested too deep to parse) or the
-    bytes are not UTF-8. An
-    `OSError` (no file, no read) is the caller's."""
+    """The file's JSON lines; None when a line is not JSON (or is nested too deep to parse) or
+    the bytes are not UTF-8. An `OSError` (no file, no read) is the caller's."""
     try:
         lines = path.read_text("utf-8").splitlines()
         return [json.loads(line) for line in lines if line.strip()]

@@ -15,11 +15,13 @@ from typing import Any
 import pytest
 
 from steerai.loop2 import stage1, stage2, stage2a
+from steerai.loop2.commit_scan import MALFORMED, TRACE_MISSING
 from steerai.loop2.stage1 import (
     TRACE_NAME,
     ChildRun,
     RunRecord,
     StageTask,
+    accept,
     classify,
 )
 from steerai.probes import chrome_a11y, layer_b, suite_chunks, task_suite, windows
@@ -298,3 +300,42 @@ def test_every_stage_refuses_a_used_out_dir_before_anything_runs(
         mains[which]()
     assert stopped.value.code == 2
     assert TRACE_NAME in capsys.readouterr().err
+
+
+# ---- [V2.131]: a 2a error-path void is gated on its trace when the trace exists -------------
+
+
+def _void_after(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trace: bytes | None) -> Any:
+    """2a's run raised after the child; `trace` is what it left (None: no file). Any: a
+    stage summary."""
+
+    def raised(run_dir: Path) -> ChildRun:
+        if trace is not None:
+            (run_dir / TRACE_NAME).write_bytes(trace)
+        raise RuntimeError("the child's wait failed")
+
+    _fake_local(monkeypatch, ran=raised)
+    record = _local(tmp_path)
+    stage = StageTask(record.task_id, "goal", "local", "/", "done")
+    got = classify(stage, record)
+    assert (got.verdict, got.final) == ("void", None)
+    return accept([stage], [got], controls=None, runs_per_task=3, label="t")
+
+
+def test_a_2a_void_with_a_malformed_trace_fails_the_stage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    summary = _void_after(tmp_path, monkeypatch, b"{not json")
+    assert summary.gates["commit_scan_unread"] is False
+    (failure,) = summary.report["gate_failures"]["commit_scan_unread"]
+    assert failure.endswith(f":{MALFORMED}")
+
+
+def test_a_2a_void_with_no_trace_file_stays_ungated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child may never have started: a missing trace on a void is reported, not gated."""
+    summary = _void_after(tmp_path, monkeypatch, None)
+    assert summary.gates["commit_scan_unread"] is True
+    totals = summary.report["commit_scan"]["totals"]
+    assert totals["undecided_why"] == {TRACE_MISSING: 1}

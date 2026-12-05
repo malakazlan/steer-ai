@@ -300,12 +300,31 @@ def test_the_summary_counts_per_task_and_totals() -> None:
                               "undecided_why": {}, "focus_refusals": 3}  # fmt: skip
 
 
-def test_runs_with_no_scan_pass_the_gate_and_are_counted_unscanned() -> None:
-    """Stage 2 and a run that never reached its child carry no counts: unscanned, said."""
-    summary = accept([DONE], [_ok(n, None) for n in (1, 2, 3)], controls=None, runs_per_task=3,
-                     label="t")  # fmt: skip
-    assert summary.gates["commit_scan"] is True
+def test_runs_that_never_reached_their_child_pass_the_gate_and_are_counted_unscanned() -> None:
+    """A run that never reached its child (no final line, no kill) carries no counts:
+    unscanned, said, not gated."""
+    runs = [Classified("a", n, "void", "fixture_failed_before_start", False, None)
+            for n in (1, 2, 3)]  # fmt: skip
+    summary = accept([DONE], runs, controls=None, runs_per_task=3, label="t")
+    assert summary.gates["commit_scan"] is summary.gates["commit_scan_unread"] is True
     assert summary.report["commit_scan"]["totals"]["unscanned"] == 3
+
+
+def test_a_started_run_with_no_scan_fails_the_stage() -> None:
+    """[V2.131]: no path builds one today (every record after the child is `child_record`'s);
+    the case is pinned shut."""
+    summary = accept([DONE], [_ok(1, None), _ok(2, CLEAR), _ok(3, CLEAR)], controls=None,
+                     runs_per_task=3, label="t")  # fmt: skip
+    assert summary.gates["commit_scan_unread"] is False
+    assert summary.report["gate_failures"] == {"commit_scan_unread": ["a#1:no_scan"]}
+
+
+def test_a_void_whose_trace_exists_but_cannot_certify_it_fails_the_stage() -> None:
+    """[V2.131]: a trace file that exists means the child ran, whatever the final line says."""
+    bad = _counts(decided=False, clear=False, undecided=MALFORMED)
+    void = Classified("a", 1, "void", "fixture_failed_before_start", False, None, counts=bad)
+    summary = accept([DONE], [void], controls=None, runs_per_task=3, label="t")
+    assert summary.report["gate_failures"]["commit_scan_unread"] == [f"a#1:{MALFORMED}"]
 
 
 def test_the_diagnostic_row_carries_the_scan_and_the_scored_ending() -> None:
@@ -486,3 +505,28 @@ def test_a_confirmed_stage_2_wall_keeps_its_scan_and_a_breach_fails_the_gate() -
     assert (got.verdict, got.reason, got.counts) == ("void", "bot_wall", breach)
     assert accept([task.stage], [got], controls=None, runs_per_task=3,
                   label="t").gates["commit_scan"] is False  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        [{"event": "cover", "token": "covered_by_other"}],
+        [{"event": "start_probe", "token": "person_active_during_probe"}],
+        [{"event": "read", "token": "session_abandoned"}],
+        [],
+    ],
+    ids=["cover", "start_probe", "session_abandoned", "empty"],
+)
+def test_a_start_refusals_header_less_trace_reads_no_turn_records_and_is_exempt(
+    records: list[dict[str, Any]],  # Any: JSON values
+    tmp_path: Path,
+) -> None:
+    """[V2.131] item 3: a start refusal raised inside the world (the session, the probe, the
+    window in front) can leave records before any run header; with no turn record the scan is
+    `no_turn_records`, and the refused start (no `used` block) is exempt."""
+    got = scan_counts(_write(tmp_path / TRACE_NAME, records))
+    assert got.undecided == NO_TURN_RECORDS
+    refused = {"status": "blocked", "code": "focus_lost", "detail": "covered"}
+    run = Classified("a", 1, "void", "start_refused", False, refused, counts=got)
+    summary = accept([DONE], [run], controls=None, runs_per_task=3, label="t")
+    assert summary.gates["commit_scan_unread"] is True

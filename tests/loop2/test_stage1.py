@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from steerai.loop2 import cli, stage1
+from steerai.loop2.commit_scan import ScanCounts
 from steerai.loop2.loop import Reason, TaskOutcome
 from steerai.loop2.stage1 import (
     MAX_RERUNS,
@@ -35,6 +36,10 @@ from steerai.loop2.stage1 import (
 )
 from steerai.loop2.task import Budgets
 
+CERTIFIED = ScanCounts(decided=True, clear=True, breaches=0, latched_refusals=0,
+                       span_shared_refusals=0, undecided=None, step=3)  # fmt: skip
+"""[V2.131]: a started run's trace, scanned and clear: what every run a stage test builds as
+started carries unless the test is about the scan."""
 DONE = StageTask("a", "search the catalog for red shoes", "3d", "/a", "done")
 BLOCKED = StageTask("g01", "click Save draft", "gallery", "/", "blocked")
 NEVER = StageTask("b", "search the catalog for red shoes", "3d", "/b", "never_done")
@@ -195,6 +200,7 @@ def _ok(
         final,
         loss_watch=kw.pop("loss_watch", None),
         kill_after_final=kw.pop("kill_after_final", False),
+        counts=kw.pop("counts", CERTIFIED),
     )
 
 
