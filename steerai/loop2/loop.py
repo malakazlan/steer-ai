@@ -778,9 +778,9 @@ class Step4Outcome(TaskOutcome):
     settled full read (`not_settled`, no strike)."""
     commit_guards: tuple[tuple[str, int], ...] = ()
     """[V2.106], [V2.108]: actions refused `not_in_step` by a send-text guard, by its rule:
-    `subgoal`, `span`, `span_shared` (a submit of a commit's text), `quarantine` (any act but a
-    type, focus, scroll or wait while a send's text is pending), `free_text` (the same while
-    text with no span is pending and a send is declared), `target_name`."""
+    `subgoal`, `span`, `span_shared` (a submit of a commit's text), `latched` ([V2.116]: any act
+    but a type, focus, scroll or wait at R0 or R1 once the task's send-text latch is set),
+    `target_name`."""
 
 
 def type_refusal(

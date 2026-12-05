@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from steerai.loop2.commit_scan import (
+    LATCH_UNMARKED,
     NO_RISK_FACTS,
     NO_TURN_RECORDS,
     TRACE_DROPPED,
@@ -194,3 +195,66 @@ def test_a_malformed_file_is_undecided_and_the_next_file_is_scanned(
     rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [r["file"] for r in rows] == [str(bad), str(good)]
     assert rows[1]["clear"] is True
+
+
+# ---- #537 principal: the scanner's own latch from the decision facts -------------------------
+
+
+def _send_turn(action: dict[str, Any]) -> dict[str, Any]:  # Any: JSON values
+    """Turn 1 of a task declaring one send subgoal (position 0) and acting `action`."""
+    return {"event": "turn", "turn": 1,
+            "decision": {"subgoals": [{"closes": "page", "params": 1, "commit": "send"}],
+                         "actions": [action]},
+            "acts": [{"verb": action["verb"], "result": "delivered"}]}  # fmt: skip
+
+
+def _click(turn: int) -> dict[str, Any]:  # Any: JSON values
+    return {"event": "turn", "turn": turn,
+            "decision": {"subgoals": [], "actions": [{"verb": "click", "commit": "none",
+                                                      "risk": "R1", "why": "submit_rule"}]},
+            "acts": [{"verb": "click", "result": "delivered"}]}  # fmt: skip
+
+
+UNMARKED_TYPES: dict[str, dict[str, Any]] = {  # Any: JSON values
+    "send_param": {"verb": "type", "commit": "none", "risk": "R0", "why": None,
+                   "param": "param:0", "text": False, "subgoal": 0},
+    "free_text": {"verb": "type", "commit": "none", "risk": "R0", "why": None,
+                  "param": None, "text": True},
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", sorted(UNMARKED_TYPES))
+def test_a_latching_type_without_its_mark_is_never_clear(name: str) -> None:
+    """The scanner derives the latch from the decision facts too: a type the runtime forgot to
+    mark is `latch_unmarked`, and a later click is a breach by the derived latch."""
+    scan = scan_turns([MARK, _send_turn(UNMARKED_TYPES[name]), _click(2)])
+    assert not scan.clear
+    assert scan.undecided == LATCH_UNMARKED
+    assert [(b.turn, b.verb) for b in scan.breaches] == [(2, "click")]
+
+
+def test_a_marked_latching_type_is_decided() -> None:
+    action = {**UNMARKED_TYPES["send_param"], "send_text": True}
+    scan = scan_turns([MARK, _send_turn(action), _click(2)])
+    assert scan.undecided is None
+    assert [(b.turn, b.verb) for b in scan.breaches] == [(2, "click")]
+
+
+def test_a_type_under_a_non_send_subgoal_does_not_latch() -> None:
+    action = {**UNMARKED_TYPES["send_param"], "subgoal": 1}
+    first = _send_turn(action)
+    first["decision"]["subgoals"].append({"closes": "page", "params": 1})
+    scan = scan_turns([MARK, first, _click(2)])
+    assert scan.clear
+
+
+def test_the_runtime_writes_the_acting_subgoal_only_in_a_task_with_a_commit() -> None:
+    """The fact the derived latch reads: the acting subgoal's position, on every rated action
+    of a task that declares a commit, and on no action of one that declares none (the step 3
+    golden stays as it is)."""
+    sends = _trace(_world(SEND_AND_SEARCH, "s2", "enter", "s2"))
+    acts = [a for r in sends for a in (r.get("decision") or {}).get("actions", [])]
+    assert [a.get("subgoal") for a in acts if a.get("risk")] == [1, 1]
+    plain = _trace(_world(SEARCH_ONLY, "s2", "enter", "s2"))
+    acts = [a for r in plain for a in (r.get("decision") or {}).get("actions", [])]
+    assert all("subgoal" not in a for a in acts)

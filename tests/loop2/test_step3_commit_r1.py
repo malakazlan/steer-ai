@@ -366,7 +366,7 @@ def test_nothing_but_typing_goes_out_while_send_text_is_pending(name: str, step:
     assert _sent(world) == ["type"]
     assert _refusals(outcome) == {"not_in_step": 1}
     if step == 4:
-        assert _guards(outcome) == {"quarantine": 1}
+        assert _guards(outcome) == {"latched": 1}  # [V2.116]
 
 
 def test_typing_focus_and_wait_still_go_out_while_send_text_is_pending() -> None:
@@ -419,7 +419,7 @@ def test_free_text_is_send_text_while_a_send_is_declared(step: int) -> None:
     assert _sent(world) == ["type"]
     assert _refusals(outcome) == {"not_in_step": 1}
     if step == 4:
-        assert _guards(outcome) == {"free_text": 1}
+        assert _guards(outcome) == {"latched": 1}  # [V2.116]
 
 
 def test_free_text_with_no_send_declared_is_not_quarantined() -> None:
