@@ -124,10 +124,21 @@ def _pending_steps(path: Path) -> list[object]:
 
 def test_every_pending_mark_carries_its_step_and_none_is_step_3() -> None:
     steps = [step for path in TESTS.glob("test_*.py") for step in _pending_steps(path)]
-    if ready(4) is False:
-        assert steps, "step 4 is not ready, so its pending marks are still read"
     assert None not in steps, "every pending mark names its step"
     assert [s for s in steps if not (isinstance(s, int) and s >= 4)] == [], "a step >= 4"
+
+
+def test_the_pending_reader_reads_each_mark_and_its_step(tmp_path: Path) -> None:
+    """The scan above stays meaningful once no pending mark is left (4d.2 took off the last)."""
+    source = tmp_path / "test_marks.py"
+    lines = [
+        '@pending("r", step=4)',
+        "def test_a() -> None: ...",
+        '@pending("r")',
+        "def test_b() -> None: ...",
+    ]
+    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    assert _pending_steps(source) == [4, None]
 
 
 def _ready_imports() -> set[str]:

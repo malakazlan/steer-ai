@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -29,6 +30,7 @@ from steerai.orchestrator.ledger import Admission
 from steerai.world.elements import Element
 
 if TYPE_CHECKING:  # the runner imports `history`, which imports this module's token types
+    from steerai.loop2.loop import GoalChecked
     from steerai.loop2.runner import RefusalKind
 
 CommitToken = Literal[
@@ -249,6 +251,14 @@ class Consents:
         self._granted.pop(decision_id, None)
 
 
+GoalFailure = Literal[
+    "timeout", "model_error", "refusal", "malformed_output", "no_verdict", "no_calls_left"
+]
+"""[V2.110] (1), (4): why a goal check gave no verdict (then its verdict is `unknown`)."""
+NO_CALLS_LEFT: Final = "no_calls_left"
+"""[V2.110] (4): the goal check did not run because the task had no model call left."""
+
+
 @dataclass(frozen=True)
 class GoalRow:
     """[V2.15] §3.5: the one row the goal check sees, beside the request. Never the listing,
@@ -278,8 +288,11 @@ def goal_row(
 
 
 def _cap(text: str, limit: int) -> str:
-    """v1's goal-match cap: whitespace folded, then cut with an ellipsis."""
-    one = " ".join(text.split())
+    """[V2.114] GC-02: folded as the proof rules fold (NFKC, format characters such as
+    zero-width and bidi marks dropped, whitespace collapsed), then v1's cut with an ellipsis, so
+    invisible characters can neither split nor push out the deciding word."""
+    nfkc = unicodedata.normalize("NFKC", text)
+    one = " ".join("".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf").split())
     return one if len(one) <= limit else one[:limit] + "..."
 
 
@@ -315,11 +328,22 @@ GOAL_REASONS: Final[dict[Verdict, tuple[str, ...]]] = {
     "unknown": ("goal_unknown",),
 }
 """Packet §3.5: `serves` adds no reason; the others add their closed token."""
+GOAL_NOT_RUN: Final = "goal_not_run"
+"""[V2.114] GC-03: the goal check did not run for the call count ([V2.110] (4)); its own reason,
+never `goal_unknown`, so the ask says plainly that it did not run and why."""
 
 
 def goal_reasons(verdict: Verdict) -> tuple[str, ...]:
     """[V2.15] Q5: reason tokens for the ask. A verdict never approves and never blocks."""
     return GOAL_REASONS[verdict]
+
+
+def goal_check_reasons(checked: GoalChecked) -> tuple[str, ...]:
+    """The ask's goal reason for one check: `goal_not_run` when it did not run for want of
+    calls ([V2.114] GC-03), else its verdict's reason."""
+    if checked.failure == NO_CALLS_LEFT:
+        return (GOAL_NOT_RUN,)
+    return goal_reasons(checked.verdict)
 
 
 @dataclass(frozen=True)
@@ -381,8 +405,9 @@ class GateSteps:
     """Steps 3 and 4: the commit checks and the field's value digest."""
     admit: Callable[[str], Admission]
     """Step 5: the ledger's admission for the action key."""
-    goal_check: Callable[[GoalRow], Verdict]
-    """Step 6."""
+    goal_check: Callable[[GoalRow], GoalChecked]
+    """Step 6 ([V2.110] (1)): its verdict, or that it did not run, reaches the ask as one reason
+    token ([V2.114] GC-03); the adapter counts its calls, usage and latency."""
     ask: Callable[[Ask], str]
     """Steps 7 and 8: the person's answer token."""
     foreground_at_ask: bool
@@ -470,7 +495,7 @@ def input_after_answer(events: Sequence[InputEvent]) -> bool:
 
 def _ask(  # noqa: PLR0913 - the ask's facts, keyword-only
     request: GateRequest,
-    verdict: Verdict,
+    goal_tokens: tuple[str, ...],
     *,
     decision_id: str,
     task_id: str,
@@ -481,7 +506,7 @@ def _ask(  # noqa: PLR0913 - the ask's facts, keyword-only
     reasons = list(request.reasons)
     if request.text_from == "agent":
         reasons.append("generated_text")
-    reasons += goal_reasons(verdict)
+    reasons += goal_tokens
     params: dict[str, str] = {}
     if request.text is not None:
         params["text"] = request.text
@@ -609,13 +634,13 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
         text=request.text,
         text_from=request.text_from,
     )
-    verdict = steps.goal_check(row)
+    goal_tokens = goal_check_reasons(steps.goal_check(row))
     decision_id = uuid.uuid4().hex[:12]
     if steps.ledger.known(decision_id):
         raise SteerError(ErrorCode.GATE_BLOCKED, "decision_id_reused")
     ask = _ask(
         request,
-        verdict,
+        goal_tokens,
         decision_id=decision_id,
         task_id=task_id,
         goal=goal,
