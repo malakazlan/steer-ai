@@ -55,6 +55,7 @@ RefusalToken = Literal[
     "done_already",
     "screen_changed_during_ask",
     "not_foreground",
+    "keys_held",
 ]
 EndReason = Literal[
     "user_declined",
@@ -65,8 +66,9 @@ EndReason = Literal[
     "other_steer_input",
     "keys_held",
 ]
-"""`keys_held` ([V2.97] (2)): a key was still down when the wait after the yes ran out, so the
-window was not raised and nothing was dispatched."""
+"""`keys_held` ([V2.97] (2), [V2.99] (1)): a key was still down when the wait after the yes ran
+out, so the window was not raised and nothing was dispatched; a refusal (world) the first time,
+the task's end the second time in a row."""
 InputClass = Literal["takeover", "other_steer_input"]
 """[V2.58] (2): who made an input, as the monitor classes it (`hook_classifier.TAKEOVER_TOKENS`)."""
 PostCheck = Literal["none", "query_outcome", "strict_claim"]
@@ -218,6 +220,9 @@ class Consents:
     """Every decision answered, yes or not: one ask, one answer."""
     _granted: dict[str, str] = field(default_factory=dict)
     """Each yes not yet used, by decision id, to its action key."""
+    keys_held_last: bool = False
+    """[V2.99] (1): the task's previous gate pass ended `keys_held`; a second in a row ends
+    the task (no loop). Any other end of a pass clears it."""
 
     def grant(self, *, decision_id: str, action_key: str, answer: str) -> bool:
         """Record `answer` to the open ask `decision_id`; True only for a yes."""
@@ -509,7 +514,7 @@ def _unanswered(answer: str, decision_id: str) -> GateEnd:
     return GateEnd("ended", "unanswered", "paused")
 
 
-def _after_yes(request: GateRequest, steps: GateSteps) -> RefusalToken | EndReason | None:
+def _after_yes(request: GateRequest, steps: GateSteps) -> RefusalToken | None:
     """[V2.97] (2): every key up first (`keys_held` otherwise); [V2.88] L4: the raise (only
     when the window was in front before the ask, once), then the fresh observe; any difference
     from what the ask showed is `screen_changed_during_ask`."""
@@ -523,13 +528,14 @@ def _after_yes(request: GateRequest, steps: GateSteps) -> RefusalToken | EndReas
     return fresh
 
 
-def _failed_after_yes(failed: RefusalToken | EndReason, steps: GateSteps) -> GateEnd:
+def _failed_after_yes(failed: RefusalToken, steps: GateSteps, *, again: bool) -> GateEnd:
     """[V2.90] (3): input since the answer ends the task with its class, never relabelled;
-    else `keys_held` stops the task and an after-yes check or raise is refused."""
+    else the check is refused (world), except a second `keys_held` in a row (`again`), which
+    ends the task ([V2.99] (1))."""
     who = steps.input_since_answer()
     if who is not None:
         return GateEnd("ended", who, "stopped")
-    if failed == "keys_held":
+    if failed == "keys_held" and again:
         return GateEnd("ended", failed, "stopped")
     return GateEnd("refused", failed, None)
 
@@ -557,7 +563,16 @@ def _retried(result: ActionResult) -> bool:
     )
 
 
-def gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
+def gate_pass(
+    request: GateRequest, steps: GateSteps, consents: Consents, *, task_id: str, goal: str
+) -> GateEnd:
+    """One pass (`_gate_pass`); records whether it ended `keys_held` ([V2.99] (1))."""
+    end = _gate_pass(request, steps, consents, task_id=task_id, goal=goal)
+    consents.keys_held_last = end.token == "keys_held"  # noqa: S105 - a refusal token
+    return end
+
+
+def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     request: GateRequest, steps: GateSteps, consents: Consents, *, task_id: str, goal: str
 ) -> GateEnd:
     """§3.4 in order: checks, admission (`done` refuses `done_already`; `confirm` asks with
@@ -609,7 +624,7 @@ def gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     failed = _after_yes(request, steps)
     if failed is not None:
         consents.withdraw(decision_id)
-        return _failed_after_yes(failed, steps)
+        return _failed_after_yes(failed, steps, again=consents.keys_held_last)
     if not consents.spend(decision_id=decision_id, action_key=request.action_key):
         raise SteerError(ErrorCode.GATE_BLOCKED, "yes_not_spendable")
     decision = GateDecision(

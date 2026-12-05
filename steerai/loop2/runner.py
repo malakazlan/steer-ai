@@ -199,6 +199,7 @@ REFUSAL_KIND: Final[Mapping[str, RefusalKind]] = {
     "screen_changed_during_ask": "world",
     "composer_unreadable": "world",
     "composer_differs": "world",
+    "keys_held": "world",
     "ask_empty": "model",
     "ask_with_actions": "model",
     "ask_with_stop": "model",
