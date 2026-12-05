@@ -39,13 +39,14 @@ from steerai.loop2 import ready as ready_step
 from steerai.loop2.controller import AUDIT_PROMPT_VERSION_BY_STEP, PROMPT_VERSION_BY_STEP
 from steerai.loop2.decide_port import TaskGenerations
 from steerai.loop2.live_world import (
+    LIVE_STEPS,
     LiveConfig,
     LiveWorld,
     LossReport,
     Platform,
     run_on_loop_thread,
 )
-from steerai.loop2.loop import AUDIT_COUNTS, INTAKE_COUNTS, TaskOutcome
+from steerai.loop2.loop import AUDIT_COUNTS, INTAKE_COUNTS, STEP_PORTS_MISMATCH, TaskOutcome
 from steerai.loop2.price import STALE_DAYS, PriceFile, load_price
 from steerai.loop2.runner import run_task
 from steerai.loop2.task import Budgets, Envelope, Step, Task
@@ -123,6 +124,8 @@ class V2Deps:
     ime_record: Callable[[], Mapping[str, Any] | None]
     """[V2.63] Q3: the open-IME probe's recorded pass on this machine (`ime_gate`)."""
     ready: Callable[[int], bool] = ready_step
+    live_steps: frozenset[Step] = LIVE_STEPS
+    """Packet 4c.4 A7: the steps the live world builds ports for."""
     clock: Callable[[], float] = field(default=time.monotonic)
     pause: Callable[[float], None] = field(default=time.sleep)
 
@@ -281,6 +284,9 @@ def main(  # noqa: PLR0911 - one return per start refusal, in order
     if not deps.ready(options.step):  # [V2.86] (4): step 4 refuses until it is built
         out.note(f"error: loop v2 is not built yet: step {options.step}")
         return out.error(None, DETAIL_LOOP_V2_NOT_READY, task_id=options.task_id)
+    if options.step not in deps.live_steps:  # packet 4c.4 A7: before any world is built
+        out.note(f"error: the live world builds no ports for step {options.step}")
+        return out.error(None, STEP_PORTS_MISMATCH, task_id=options.task_id)
     try:
         price = load_price(options.price_file, model=DEFAULT_MODEL, today=deps.today())
     except SteerError as exc:

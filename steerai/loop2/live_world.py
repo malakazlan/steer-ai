@@ -45,12 +45,16 @@ from steerai.debug_trace import BufferedDebugSink, DebugSink, NullDebugSink
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.act_guards import GuardDesk, InputGuard, ToggleGuard
 from steerai.loop2.act_port import ActPort
-from steerai.loop2.controller import AUDIT_PROMPT_VERSION, INTAKE_PROMPT_VERSION, PROMPT_VERSION
+from steerai.loop2.controller import (
+    AUDIT_PROMPT_VERSION_BY_STEP,
+    INTAKE_PROMPT_VERSION,
+    PROMPT_VERSION_BY_STEP,
+)
 from steerai.loop2.decide_port import Call, Counter, DecideCalls, TaskGenerations
 from steerai.loop2.listing import LISTING_CAP
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
-from steerai.loop2.task import Task
+from steerai.loop2.task import Step, Task
 from steerai.loop2.world_ports import KILL_POLL_S, WorldPorts, WorldTimes, kill_sleep
 from steerai.orchestrator.loop import IDLE_S, WAIT_POLL_S
 from steerai.orchestrator.trace import Trace
@@ -69,6 +73,10 @@ from steerai.world.observe2 import (
 )
 from steerai.world.secure import SecureMemory
 
+LIVE_STEPS: Final[frozenset[Step]] = frozenset({3})
+"""Packet 4c.4 A7: the steps whose ports `LiveWorld.ports` builds. It never sets `Ports.step4`,
+so step 4 is not here until its live ports are built (4c.5); the command line refuses any other
+step before a world is built."""
 TraceLevel = Literal["redacted", "debug"]
 """`redacted`: a clear trace of closed tokens and counts only. `debug`: also the DPAPI debug
 sink, which may hold names and titles; it never starts without DPAPI (packet §1 traces)."""
@@ -1022,8 +1030,8 @@ class LiveWorld:
             "loop": "v2",
             "model": DEFAULT_MODEL,
             "effort": EFFORT,
-            "prompt_version": PROMPT_VERSION,
-            "audit_prompt_version": AUDIT_PROMPT_VERSION,  # [V2.69] (packet rev 5 P7)
+            "prompt_version": PROMPT_VERSION_BY_STEP[task.step],  # packet 4c.4 A4
+            "audit_prompt_version": AUDIT_PROMPT_VERSION_BY_STEP[task.step],  # [V2.69]
             "intake_prompt_version": INTAKE_PROMPT_VERSION,  # [V2.68] One
             "trace_level": self._config.trace_level,
             "price": "not configured" if price is None else "configured",
@@ -1086,13 +1094,14 @@ class LiveWorld:
             return world.read_state(element, wanted)
 
         return Ports(
-            audit=make_audit(calls, goal=task.goal, task_fence=self.task_fence),
+            audit=make_audit(calls, goal=task.goal, task_fence=self.task_fence, step=task.step),
             intake=make_intake(calls, goal=task.goal, task_fence=self.task_fence),
             decide=make_decide(
                 calls,
                 goal=task.goal,
                 task_fence=self.task_fence,
                 on_rejected=lambda shape: self._write({"event": "decision_rejected", **shape}),
+                step=task.step,
             ),
             observe=world.observe,
             act=act_here,

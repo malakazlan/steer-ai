@@ -22,12 +22,11 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from steerai.loop2.claims import MAX_EVIDENCE
 from steerai.loop2.decision import (
-    CHECKED_KINDS,
     MAX_ACTIONS,
     MAX_DESC_CHARS,
     MAX_SUBGOALS,
     NO_COMMIT_VERBS,
-    NOT_IN_STEP_VERBS,
+    NOT_IN_STEP_VERBS_BY_STEP,
     PARAM_NAME,
     PARAM_NAME_CHARS,
     STEP_KINDS,
@@ -975,18 +974,20 @@ def parse(raw: str) -> Decision:
         raise ControllerError("schema") from exc
 
 
-def decision_shape(
+def decision_shape(  # noqa: PLR0913 - the decision and its keyword-only context
     decision: Decision,
     *,
     known_subgoals: Mapping[str, frozenset[str]] | None,
     tokens: Sequence[str],
     turn: int,
     attempt: int,
+    step: Step = 3,
 ) -> dict[str, Any]:  # Any: JSON values
     """#386: a rejected Decision as closed tokens and counts, for the redacted trace. Verbs, keys,
     claim kinds and closing kinds are the schema's own closed tokens; a param is written as its
     position among its subgoal's declared params, sorted (`param:0`), else `param_unknown`.
-    Never a value, a desc, a param's name, typed text, an ask's words or an element id."""
+    Never a value, a desc, a param's name, typed text, an ask's words or an element id.
+    `in_step` reads `step`'s tables (packet 4c.4 A2); step 3 unless told."""
     known = {sid: set(names) for sid, names in (known_subgoals or {}).items()}
     for sub in decision.subgoals or []:
         known.setdefault(sub.id, set()).update(sub.params)
@@ -1009,7 +1010,7 @@ def decision_shape(
         "actions": [
             {
                 "verb": a.verb,
-                "in_step": a.verb not in NOT_IN_STEP_VERBS,
+                "in_step": a.verb not in NOT_IN_STEP_VERBS_BY_STEP[step],
                 "param": named(a.subgoal, a.param),
                 "text": bool(a.text),
                 "key": a.key,
@@ -1020,7 +1021,7 @@ def decision_shape(
         "claims": [
             {
                 "kind": c.kind,
-                "in_step": c.kind in CHECKED_KINDS,
+                "in_step": c.kind in STEP_KINDS[step],
                 "param": named(c.subgoal, c.param),
                 "evidence": len(c.evidence),
             }
@@ -1062,6 +1063,7 @@ def decide(  # noqa: PLR0913 - keyword-only inputs of one turn
     on_rejected: Callable[[dict[str, Any]], None] | None = None,
     turn: int = 0,
     max_calls: int | None = None,
+    step: Step = 3,
 ) -> tuple[Decision, DecideRecord]:
     """Ask, parse, validate; on failure repair with code tokens only, up to `max_repairs` times.
 
@@ -1076,7 +1078,10 @@ def decide(  # noqa: PLR0913 - keyword-only inputs of one turn
     Invariant 9, [V2.69]: with `max_calls`, the repair is made only while a call is left, so a
     turn never makes more calls than the budget allows; without one, the rejection stands.
     A failure raises ControllerError carrying the DecideRecord of the calls spent.
+    Packet 4c.4 A1, A4: `step` picks the prompt, the validation and the record's version
+    (`PROMPT_VERSION_BY_STEP`); step 3 unless told.
     """
+    version = PROMPT_VERSION_BY_STEP[step]
     if first_turn == bool(subgoal_lines):
         # [V2.65]: the schema shown is chosen by the subgoal lines (`build_prompt`) and the
         # reply is validated by `first_turn`; a caller where they disagree is a bug, never sent
@@ -1104,6 +1109,7 @@ def decide(  # noqa: PLR0913 - keyword-only inputs of one turn
                 else listing_note_after(len(listing_rows) - len(rows))
             ),
             changes_note=changes_note,
+            step=step,
         )
 
     rows, cut = _fit(
@@ -1141,24 +1147,23 @@ def decide(  # noqa: PLR0913 - keyword-only inputs of one turn
             first_turn=first_turn,
             known_subgoals=known_subgoals,
             fences=frozenset({task_fence, screen}),
+            step=step,
         )
         if not tokens:
             if decision.ask is not None:
                 decision = decision.model_copy(update={"ask": ask_text(decision.ask)})
-            record = DecideRecord(
-                PROMPT_VERSION, attempt + 1, attempt > 0, rejections=tuple(rejected)
-            )
+            record = DecideRecord(version, attempt + 1, attempt > 0, rejections=tuple(rejected))
             return decision, record
         error = ControllerError("rejected", tokens)
         error.shape = tuple(s.closes for s in decision.subgoals or [])  # [V2.69] Three
         rejected.extend(tokens)
         if on_rejected is not None:  # #386: the rejected Decision's shape, closed tokens only
             shape = decision_shape(decision, known_subgoals=known_subgoals, tokens=tokens,
-                                   turn=turn, attempt=attempt)  # fmt: skip
+                                   turn=turn, attempt=attempt, step=step)  # fmt: skip
             on_rejected({**shape, "parsed": True})
     calls = attempts
     final = error if error is not None else ControllerError("schema")
-    final.record = DecideRecord(PROMPT_VERSION, calls, calls > 1, True, rejections=tuple(rejected))
+    final.record = DecideRecord(version, calls, calls > 1, True, rejections=tuple(rejected))
     raise final
 
 

@@ -321,7 +321,7 @@ RunnerAuditReason = Literal["audit_failed", "audit_no_call"]
 any call (closed; the outcome's `audit` reason is one of these or a `SufficiencyReason`)."""
 AUDIT_FAILED: Final[RunnerAuditReason] = "audit_failed"
 AUDIT_NO_CALL: Final[RunnerAuditReason] = "audit_no_call"
-ReadKind = Literal["value_read", "state_read", "navigated"]
+ReadKind = Literal["value_read", "state_read", "navigated", "content_present"]
 """[V2.68] One: what kind of fact code verified for a proven subgoal (the audit's read token)."""
 AUDIT_COUNTS: Final = (
     "audit_calls",
@@ -356,7 +356,8 @@ params (sorted by name, as `decision_shape`) and its span of the request (the pe
 ProofLine = tuple[int, str, str, str, tuple[ReadKind, str], tuple[ProofParam, ...], str | None]
 """[V2.68], [V2.69] One: one proven subgoal for the audit, by position, never its id: (position,
 closes, how, kind, read, params). `read` is what code verified, a closed (kind, detail) pair the
-prompt renders as `value_read:equals_param`, `state_read:<wanted>` or `navigated:<how>`."""
+prompt renders as `value_read:equals_param`, `state_read:<wanted>`, `navigated:<how>` or (step 4)
+`content_present:claim`."""
 
 
 @dataclass(frozen=True)
