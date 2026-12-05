@@ -8,13 +8,15 @@ so the query conditions fail closed and the action is a commit.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final, Literal
 
 from steerai.loop2.form import form_facts
-from steerai.loop2.task import Commit
+from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.orchestrator.contracts import Risk
 from steerai.world.effects import EffectReport, Observed, ValueFact, top_document
+from steerai.world.model import normalise_name
 
 QueryOutcome = Literal["expected", "back_to_controller", "unexpected_effect"]
 EnterToken = Literal["unexpected_effect", "unknown", "none", "no_carrier", "weak"]
@@ -101,6 +103,54 @@ def search_facts(observed: Observed, field: tuple[int, ...]) -> SearchFacts:
         secure_in_form=secure,
         risky_in_form=risky,
     )
+
+
+CommitText = Literal["subgoal", "span", "span_shared"]
+"""[V2.106] (#528), [V2.103] Q2: why a submit of a field's pending text is a commit's text: the
+submit's own subgoal declares a commit (`subgoal`), or the text's span is a param of a
+commit-declared subgoal (`span`), and a subgoal with no commit has a param sharing it too
+(`span_shared`, counted on its own)."""
+
+
+def folded(text: str) -> str:
+    """Words as the echo guard compares them: NFKC, collapsed whitespace, case-folded."""
+    return normalise_name(text).casefold()
+
+
+def spans_shared(a: GoalSpan, b: GoalSpan) -> bool:
+    """[V2.72] Two, #473 review: two params share a span when their ranges of the request
+    overlap (one contains the other included) or their words are the same, folded (the same
+    words at another place in the request)."""
+    overlap = a.start < b.end and b.start < a.end
+    return overlap or folded(a.text) == folded(b.text)
+
+
+def commit_text(
+    *, span: GoalSpan | None, subgoal: str, subgoals: Sequence[Subgoal]
+) -> tuple[Commit, CommitText] | None:
+    """[V2.106], [V2.103] Q2, one rule for steps 3 and 4: a submit of a field whose pending text
+    has `span` (None: generated text, never a query anyway), by an action under `subgoal`, is a
+    commit's text when the span shares a span (`spans_shared`) with a param of any
+    commit-declared subgoal, whichever subgoal's label the type or the submit used (by span,
+    never by label alone), or when `subgoal` itself declares a commit. The commit kind is
+    returned with the reason; None: neither holds. Never a query, so never R1."""
+    if span is not None:
+        hit = next(
+            (
+                s.commit
+                for s in subgoals
+                if s.commit != "none" and any(spans_shared(span, p) for p in s.params.values())
+            ),
+            None,
+        )
+        if hit is not None:
+            shared = any(
+                s.commit == "none" and any(spans_shared(span, p) for p in s.params.values())
+                for s in subgoals
+            )
+            return hit, "span_shared" if shared else "span"
+    own: Commit = next((s.commit for s in subgoals if s.id == subgoal), "none")
+    return None if own == "none" else (own, "subgoal")
 
 
 def classify(*, field: SearchFacts, goal_span: bool, commit: Commit, deny_word: bool) -> Risk:

@@ -125,7 +125,13 @@ def is_cause(detail: object) -> TypeGuard[Cause]:
     return isinstance(detail, str) and detail in ACT_CAUSES
 
 
-RefusalWord = ValidateToken | RunnerRefusal | PolicyRefusal | StrictRefusal | CommitToken
+CommitTextRefusal = Literal["commit_span_shared"]
+"""[V2.106], [V2.103] Q2: beside `not_in_step`, a submit of text whose span a commit-declared
+subgoal and a subgoal with no commit share; counted on its own. Apart from `RunnerRefusal`, so
+step 3's legend and vocabulary pins stay as they are."""
+RefusalWord = (
+    ValidateToken | RunnerRefusal | PolicyRefusal | StrictRefusal | CommitToken | CommitTextRefusal
+)
 """#349: a refusal token, by the producers' own Literals ([V2.49]: an enum)."""
 ClaimWord = ClaimCheck | ClaimToken | RunnerClaim | Step4Claim
 """#349: a claim result: the step 3 checks', step 4's tiers', and the runner's (both steps)."""

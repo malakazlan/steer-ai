@@ -128,9 +128,11 @@ from steerai.loop2.query import (
     FieldState,
     SearchFacts,
     field_state,
+    folded,
     query_outcome,
     search_facts,
     search_landmark_of,
+    spans_shared,
     top_document_replaced,
 )
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
@@ -228,6 +230,7 @@ REFUSAL_KIND: Final[Mapping[str, RefusalKind]] = {
     "composer_unreadable": "world",
     "composer_differs": "world",
     "keys_held": "world",
+    "commit_span_shared": "step",
     "ask_empty": "model",
     "ask_with_actions": "model",
     "ask_with_stop": "model",
@@ -309,6 +312,9 @@ class _Typed:
     words: frozenset[str] = frozenset()
     """[V2.103] Q4: the typed text's words, in memory only: what a submit of this field sent
     when its value digest still equals `typed`."""
+    span: GoalSpan | None = None
+    """[V2.106]: the request span typed (its param's), from the type's own param; None for
+    generated text. A submit of it is decided by span, never by the subgoal label."""
 
 
 @dataclass(frozen=True)
@@ -1941,13 +1947,27 @@ class _Run:
             self.turn.ratings[self.turn.at] = (risk, None if risk == "R0" else "commit_declared")
             return risk, False, False
         verdict = action_risk(
-            action, element, goal=self.task.goal, observed=observed, pending=self._pending(observed)
+            action,
+            element,
+            goal=self.task.goal,
+            observed=observed,
+            pending=self._pending(observed),
+            subgoals=self.subgoals,
         )
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
         if verdict.submit_parent is not None:  # [V2.25]: counted where it fires, once an action
             self.submit_parents[verdict.submit_parent] += 1
         if verdict.refusal is not None:
             self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
+            return None
+        if verdict.commit_text is not None:
+            # [V2.106], [V2.103] Q2: a commit's text submitted by an action declaring no commit
+            # is never sent unasked, in either step: a step limit, the shared span counted
+            shared = verdict.commit_text == "span_shared"
+            tokens: tuple[RefusalWord, ...] = (
+                ("not_in_step", "commit_span_shared") if shared else ("not_in_step",)
+            )
+            self._refuse(*tokens, subgoal=action.subgoal, handle=self._handle_of(element))
             return None
         return verdict.risk, verdict.submit, verdict.trigger  # #350: one classification
 
@@ -1977,7 +1997,9 @@ class _Run:
             kept.append(typed)
             found.append(_Pending(typed, field if len(matches) == 1 else None, now))
             out.append(
-                PendingText(field.runtime_id, typed.typed, now, typed.search, typed.goal_span)
+                PendingText(
+                    field.runtime_id, typed.typed, now, typed.search, typed.goal_span, typed.span
+                )
             )
         self.typed = kept
         self.pending = found
@@ -2107,8 +2129,8 @@ class _Run:
     def _echo(self, subgoal: Subgoal) -> bool:
         """[V2.38] RT-39: the subgoal's words are text Steer typed anywhere in the task; any
         generated text counts, since its words are not kept."""
-        words = {_folded(span.text) for span in subgoal.params.values()}
-        return any(e.words is None or _folded(e.words) in words for e in self.ever)
+        words = {folded(span.text) for span in subgoal.params.values()}
+        return any(e.words is None or folded(e.words) in words for e in self.ever)
 
     def _read_value(self, element: Element, observed: Observed) -> ValueFact | None:
         """[V2.29] Q2: never read a field whose secure flag is set or unread; one read per
@@ -2308,6 +2330,9 @@ class _Run:
             self.inputs.typed |= text_words
             self.inputs.typed_unread = self.inputs.typed_unread or not verified
             self.inputs.generated = self.inputs.generated or sent.provenance == "generated"
+        param = sent.action.param
+        subgoal = self._subgoal(sent.action.subgoal)
+        span = subgoal.params.get(param) if param is not None else None
         typed = _Typed(
             field=element.runtime_id,
             identity=_identity(element),
@@ -2316,14 +2341,11 @@ class _Run:
             search=search_facts(observed, element.runtime_id),
             goal_span=sent.provenance == "goal_span",
             words=text_words,
+            span=span,
         )
         self.typed = [t for t in self.typed if t.field != typed.field]
         self.typed.append(typed)
-        param = sent.action.param
-        subgoal = self._subgoal(sent.action.subgoal)
-        words = (
-            subgoal.params[param].text if param is not None and param in subgoal.params else None
-        )
+        words = None if span is None else span.text
         self.ever.append(_Ever(element.runtime_id, words))
         if param is None and sent.text:  # packet rev 5 item 5: masked out of the audit's view
             self.free_texts.append(sent.text)
@@ -2663,19 +2685,6 @@ def _shared_rids(observed: Observed) -> frozenset[tuple[int, ...]]:
         if rid:
             (shared if rid in seen else seen).add(rid)
     return frozenset(shared)
-
-
-def _folded(text: str) -> str:
-    """Words as the echo guard compares them: NFKC, collapsed whitespace, case-folded."""
-    return normalise_name(text).casefold()
-
-
-def spans_shared(a: GoalSpan, b: GoalSpan) -> bool:
-    """[V2.72] Two, #473 review: two params share a span when their ranges of the request
-    overlap (one contains the other included) or their words are the same, folded (the same
-    words at another place in the request)."""
-    overlap = a.start < b.end and b.start < a.end
-    return overlap or _folded(a.text) == _folded(b.text)
 
 
 def _shares_span(one: Subgoal, other: Subgoal) -> bool:
