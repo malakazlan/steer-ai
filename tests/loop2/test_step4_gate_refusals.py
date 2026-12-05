@@ -981,3 +981,26 @@ def test_gs03_a_scope_shared_only_in_a_main_landmark_never_binds() -> None:
     )
     outcome = _run4(world)
     assert dict(_step4(outcome).unbound_sends) == {"wide_scope": 1}
+
+
+BLANKS = {
+    "Mn": chr(0x0301),
+    "Me": chr(0x20DD),
+    "Cn": chr(0x0378),
+    "U+3164": chr(0x3164),
+    "U+115F": chr(0x115F),
+    "U+1160": chr(0x1160),
+    "U+FFA0": chr(0xFFA0),
+    "U+2800": chr(0x2800),
+}
+"""[V2.129] (9): the categories and the closed blank list the unnamed predicate also empties."""
+
+
+@pytest.mark.parametrize("kind", sorted(BLANKS))
+def test_gs13_a_name_of_only_this_character_is_unnamed(kind: str) -> None:
+    from steerai.loop2.record import unnamed  # noqa: PLC0415
+
+    blank = BLANKS[kind]
+    assert unnamed(blank)
+    assert unnamed(f" {blank}{blank} ")
+    assert not unnamed(f"Send{blank}")

@@ -108,13 +108,19 @@ KEY_PARAMS: Final = ("text", "key", "option")
 
 
 def unnamed(name: str) -> bool:
-    """[V2.116] GR-11, the one unnamed predicate (the runner's limit and `key_for`): a name made
-    only of whitespace, format characters (Cf, the soft hyphen among them) or private-use
-    characters (Co) names nothing a person can see."""
-    return all(ch.isspace() or unicodedata.category(ch) in _INVISIBLE for ch in name)
+    """[V2.116] GR-11, [V2.129] (9), the one unnamed predicate (the runner's limit and
+    `key_for`): a name made only of whitespace, format characters (Cf, the soft hyphen among
+    them), private-use (Co), combining marks (Mn, Me), unassigned code points (Cn) or the closed
+    blank list (`BLANKS`) names nothing a person can see."""
+    return all(
+        ch.isspace() or ch in BLANKS or unicodedata.category(ch) in _INVISIBLE for ch in name
+    )
 
 
-_INVISIBLE: Final = frozenset({"Cf", "Co"})
+_INVISIBLE: Final = frozenset({"Cf", "Co", "Mn", "Me", "Cn"})
+BLANKS: Final = frozenset(chr(c) for c in (0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800))
+"""[V2.129] (9): letters and symbols that render blank: the Hangul fillers and the braille
+blank."""
 
 
 class UnnamedTargetError(ValueError):
