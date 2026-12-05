@@ -1431,7 +1431,7 @@ def test_a_scripted_intake_reject_is_recorded_in_a_chain() -> None:
 # ---- the cheap ones: held-out per shapes pin, the reach set validated, the outage's own end ------
 
 
-def test_held_out_runs_once_per_shapes_pin(tmp_path: Path) -> None:
+def test_held_out_runs_once_whatever_the_shapes_pin(tmp_path: Path) -> None:
     ledger = Ledger(tmp_path / "ledger.jsonl")
     ledger.start("pilot", _wired())
     _counted_pass(ledger, _wired(), tmp_path / "counted")
@@ -1439,9 +1439,8 @@ def test_held_out_runs_once_per_shapes_pin(tmp_path: Path) -> None:
     new_shapes = _wired(shapes_sha256="d" * 64)
     ledger.start("pilot", new_shapes)
     _counted_pass(ledger, new_shapes, tmp_path / "counted-new")
-    ledger.start("held_out", new_shapes)  # new held-out shapes: a new pin
-    with pytest.raises(ValueError, match="held_out_run_exists"):
-        ledger.start("held_out", new_shapes)
+    with pytest.raises(ValueError, match="held_out_spent"):  # [V2.123] (5): a new pin is not
+        ledger.start("held_out", new_shapes)  # new shapes: the ones that ran are spent by id
 
 
 def test_a_reach_set_the_validator_refuses_is_refused() -> None:
@@ -1713,13 +1712,16 @@ def test_the_recorder_folds_the_declared_set_before_the_lookup() -> None:
     assert seen.judges[0].truth is True
 
 
-def test_the_header_records_the_world_refusal_tokens_the_runner_declares() -> None:
+def test_the_header_records_the_step_3_world_refusal_tokens() -> None:
+    """[V2.123] (2): the step 3 set, a subset of the runner's own `world` table (the pin against
+    the 6135c82 header is in test_chain_eval_rerun)."""
     from steerai.loop2.runner import REFUSAL_KIND  # noqa: PLC0415 - the runner's own table
 
     head = _head()
-    assert head["reach_miss_world_tokens"] == sorted(
+    assert head["reach_miss_world_tokens"] == list(chain_eval.WORLD_TOKENS_BY_STEP[3])
+    assert set(chain_eval.WORLD_TOKENS_BY_STEP[3]) <= {
         t for t, k in REFUSAL_KIND.items() if k == "world"
-    )
+    }
     assert "reach_miss_world_tokens" in chain_eval.FROZEN_KEYS
 
 

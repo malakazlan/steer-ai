@@ -36,6 +36,7 @@ from steerai.loop2.chain_eval import (
     summary,
 )
 from steerai.loop2.chain_rerun import PriorRun
+from steerai.loop2.runner import REFUSAL_KIND
 from tests.loop2.test_chain_eval import (
     VETO,
     Scripted,
@@ -387,6 +388,106 @@ def test_the_per_shape_keys_are_compared_on_the_standing_shapes_only() -> None:
     unmoved = _prior(head, head={**_prior(head).head, "sources": sources})
     plan = chain_rerun.rerun_plan(head, unmoved, GATE)
     assert (plan["stand_allowed"], plan["differs"]) == (False, ["sources"])
+
+
+@pytest.mark.parametrize(
+    ("key", "entry"),
+    [("sources", {"intake": "reach", "audit": "reach"}), ("audit_intake", "real")],
+)
+def test_a_differing_entry_of_a_standing_shape_refuses_the_stand(key: str, entry: object) -> None:
+    """[V2.123] (3): a map-valued frozen key is compared per standing shape."""
+    head = _head()
+    changed = {**_prior(head).head[key], "g23": entry}  # type: ignore[dict-item]  # JSON
+    plan = chain_rerun.rerun_plan(
+        head, _prior(head, head={**_prior(head).head, key: changed}), GATE
+    )
+    assert (plan["stand_allowed"], plan["differs"], plan["stand"]) == (False, [key], [])
+
+
+STORED_HEAD = json.loads((FIXTURE / "header.jsonl").read_text(encoding="utf-8"))
+
+
+def test_the_step_3_world_tokens_are_the_6135c82_set() -> None:
+    """[V2.123] (2): the chain eval is a step 3 eval; step-4-only world tokens are not in it."""
+    assert chain_eval.WORLD_TOKENS_BY_STEP[3] == tuple(STORED_HEAD["reach_miss_world_tokens"])
+    assert _head()["reach_miss_world_tokens"] == STORED_HEAD["reach_miss_world_tokens"]
+    assert "keys_held" not in chain_eval.WORLD_TOKENS_BY_STEP[3]
+    assert "keys_held" in chain_eval.WORLD_TOKENS_BY_STEP[4]
+    world = {t for t, k in REFUSAL_KIND.items() if k == "world"}
+    assert set(chain_eval.WORLD_TOKENS_BY_STEP[3]) <= world
+    assert set(chain_eval.WORLD_TOKENS_BY_STEP[4]) == world
+
+
+def test_a_step_4_world_refusal_is_no_reach_miss_in_the_step_3_eval() -> None:
+    assert chain_eval._world_stop("after_refusal:not_delivered")
+    assert not chain_eval._world_stop("after_refusal:keys_held")
+
+
+def test_against_the_stored_6135c82_run_the_other_seven_shapes_stand() -> None:
+    """The stored header and the freeze's per-shape hashes as the prior: only the two changed
+    shapes rerun; the 14 units of the other seven gate shapes stand."""
+    head = _head()
+    prior = PriorRun(
+        commit=STORED_HEAD["commit"], out="stored", how="recomputed_from_freeze",
+        head={k: STORED_HEAD.get(k) for k in FROZEN_KEYS}, shape_sha256=PRIOR_SHAPE_SHA256,
+        wording_sha256=wording_pins.wording_sha256(),
+    )  # fmt: skip
+    plan = chain_rerun.rerun_plan(head, prior, GATE)
+    assert (plan["stand_allowed"], plan["differs"]) == (True, [])
+    assert plan["changed"] == plan["eligible"] == ["two_outcome", "wrong_field_state"]
+    assert len(plan["stand"]) == 7
+
+
+HELD = {s.id for s in load_shapes() if s.held_out}
+
+
+def test_the_six_held_out_shapes_are_unspent_in_a_ledger_of_the_real_schema(
+    tmp_path: Path,
+) -> None:
+    """The real ledger's rows (pilot, counted, aborted, end; no held-out row ever) as the
+    6135c82 schema wrote them: no held-out start, so every held-out shape is unspent."""
+    old = {k: STORED_HEAD.get(k) for k in FROZEN_KEYS}
+    rows = [
+        {"event": "start", "kind": "pilot", "pid": 1, "out": "p", **old},
+        {"event": "start", "kind": "counted", "pid": 2, "out": "c0", **old},
+        {"event": "aborted", "kind": "counted", "cause": "infra_killed", "out": "c0", **old},
+        {"event": "start", "kind": "counted", "pid": 3, "out": "c1", **old},
+        {"event": "end", "kind": "counted", "passed": False, **old},
+    ]
+    path = tmp_path / "l.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    assert len(HELD) == 6
+    assert chain_eval.spent_held_out(Ledger(path).entries()) == set()
+
+
+def test_a_held_out_shape_that_ran_under_any_shapes_hash_is_spent(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "l.jsonl")
+    head = _wired()
+    ledger.start("pilot", head)
+    ledger.start("counted", head, out=tmp_path / "c")
+    ledger.end("counted", head, passed=True)
+    ledger.start("held_out", head, out=tmp_path / "h")
+    assert chain_eval.spent_held_out(ledger.entries()) == HELD
+    ledger.aborted("held_out", "heldout_toggle", 0, "free", error="RuntimeError", head=head,
+                   out=tmp_path / "h")  # fmt: skip
+    assert chain_eval.spent_held_out(ledger.entries()) == set()  # an abort spends nothing
+    ledger.start("held_out", head, out=tmp_path / "h2")
+    ledger.end("held_out", head, passed=False)
+    assert chain_eval.spent_held_out(ledger.entries()) == HELD
+    renamed = _wired(shapes_sha256="d" * 64, commit="c" * 40)
+    with pytest.raises(ValueError, match="held_out_spent"):
+        chain_eval._check_unspent(ledger.entries(), renamed)
+
+
+def test_a_held_out_row_without_its_shapes_spends_every_held_out_shape(tmp_path: Path) -> None:
+    """A held-out row of the old schema names no shape: unclear reads as spent, never unspent."""
+    old = {k: STORED_HEAD.get(k) for k in FROZEN_KEYS}
+    path = tmp_path / "l.jsonl"
+    path.write_text(json.dumps({"event": "start", "kind": "held_out", "out": "h", **old}) + "\n",
+                    encoding="utf-8")  # fmt: skip
+    assert chain_eval.spent_held_out(Ledger(path).entries()) is None
+    with pytest.raises(ValueError, match="held_out_spent"):
+        chain_eval._check_unspent(Ledger(path).entries(), _wired())
 
 
 def _ledger_run(ledger: Ledger, head: dict[str, object], out: Path, *, passed: bool) -> None:

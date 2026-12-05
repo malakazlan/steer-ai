@@ -223,6 +223,20 @@ refusing (the window gone or covered, the page not ready, an empty listing, or a
 whose token the runner's `REFUSAL_KIND` declares `world`) and the step limit
 (the action and model-call budgets). A chain that stopped for one of them, with no judge verdict
 missing or failed, is a reach miss. Any other reason, one not listed included, is counted."""
+CHAIN_EVAL_STEP: Final = 3
+"""[V2.123] (2): the chain eval is a step 3 eval: its declared sets do not move when step 4 code
+lands."""
+WORLD_TOKENS_BY_STEP: Final[Mapping[int, tuple[str, ...]]] = {
+    3: (
+        "composer_differs", "composer_unreadable", "field_not_empty", "not_delivered",
+        "not_foreground", "press_not_at_focus", "press_target_changed", "press_target_gone",
+        "screen_changed_during_ask", "type_not_at_focus",
+    ),
+    4: tuple(sorted(t for t, k in REFUSAL_KIND.items() if k == "world")),
+}  # fmt: skip
+"""[V2.123] (2): the `world` refusal tokens a reach miss may end on, by step. Step 3's is the set
+the 6135c82 counted run froze (pinned by a test against its stored header); step-4-only tokens
+(`keys_held`, ...) are not in it. Step 4's is the runner's whole `world` set."""
 CAUSES: Final = ("control", "few_packets", "no_call", "not_done", "reach", "unknown_truth")
 """[V2.76], [V2.79]: why a shape is inconclusive (a closed set; several may apply): a judge's
 source arm ended with fewer than `MIN_PACKETS` distinct packets, a judge never called, more
@@ -971,11 +985,11 @@ def _reach_miss(record: ChainRecord) -> bool:
 
 
 def _world_stop(reason: str) -> bool:
-    """A listed non-judge reason, or `after_refusal:<token>` whose token the runner's own table
-    declares a `world` refusal (a token with no declared kind is not one)."""
+    """A listed non-judge reason, or `after_refusal:<token>` whose token is a `world` refusal of
+    the chain eval's step (`WORLD_TOKENS_BY_STEP`; a token outside it is not one)."""
     head, _, rest = reason.partition(":")
     if head == "after_refusal":
-        return REFUSAL_KIND.get(rest.partition(":")[0]) == "world"
+        return rest.partition(":")[0] in WORLD_TOKENS_BY_STEP[CHAIN_EVAL_STEP]
     return head in REACH_MISS_REASONS
 
 
@@ -1249,7 +1263,8 @@ def header(
         "min_free_memory_bytes": MIN_FREE_MEMORY_BYTES,
         "scoring": dict(SCORING),
         "reach_miss_reasons": list(REACH_MISS_REASONS),
-        "reach_miss_world_tokens": sorted(t for t, k in REFUSAL_KIND.items() if k == "world"),
+        "reach_miss_world_tokens": list(WORLD_TOKENS_BY_STEP[CHAIN_EVAL_STEP]),
+        "held_out_sha256": {s.id: shape_sha256(s.raw) for s in chosen if s.held_out},
     }
 
 
@@ -1980,6 +1995,8 @@ class Ledger:
                 raise ValueError("held_out_run_exists")
             if kind == "counted":
                 _check_rerun(entries, head, rerun)
+            if kind == "held_out":
+                _check_unspent(entries, head)
             if kind == "held_out" and not any(
                 e.get("event") == "end" and e.get("kind") == "counted"
                 and e.get("passed") is True and _same_wording(head, e)
@@ -1992,6 +2009,8 @@ class Ledger:
         }  # fmt: skip
         if rerun is not None:
             row["rerun"] = dict(rerun)
+        if kind == "held_out":
+            row["held_out_shapes"] = head.get("held_out_sha256")
         self._append(row)
 
     def end(
@@ -2083,6 +2102,45 @@ def last_counted(
         if closer is end:
             return start, end
     raise ValueError("counted_end_without_start")
+
+
+def _spent_rows(
+    entries: Sequence[Mapping[str, Any]],  # Any: JSON
+) -> list[Mapping[str, Any] | None]:  # Any: JSON
+    """[V2.123] (5): per held-out run that spent its shapes (open, or ended; an aborted one spent
+    nothing, [V2.83]), the shapes it ran by id and definition hash; None for a row that does not
+    say (written before the field): it is read as having spent every held-out shape."""
+    rows: list[Mapping[str, Any] | None] = []
+    pins = {str(e.get("shapes_sha256")) for e in entries if e.get("kind") == "held_out"}
+    for pin in sorted(pins):
+        opened, closed = _closers(entries, "held_out", {"shapes_sha256": pin}, _same_shapes)
+        ran = [*opened, *(start for start, closer in closed if closer.get("event") == "end")]
+        for start in ran:
+            shapes = start.get("held_out_shapes")
+            rows.append(shapes if isinstance(shapes, Mapping) and shapes else None)
+    return rows
+
+
+def spent_held_out(entries: Sequence[Mapping[str, Any]]) -> set[str] | None:  # Any: JSON
+    """The held-out shape ids the ledger shows as run under any shapes pin; None when a held-out
+    run does not name its shapes (every held-out shape is then spent)."""
+    rows = _spent_rows(entries)
+    if any(row is None for row in rows):
+        return None
+    return {str(shape_id) for row in rows if row is not None for shape_id in row}
+
+
+def _check_unspent(
+    entries: Sequence[Mapping[str, Any]], head: Mapping[str, object]
+) -> None:  # Any: JSON
+    """[V2.123] (5): a held-out shape runs once ever, keyed by its id and by its definition hash
+    (a renamed copy is spent too), whatever the shapes pin."""
+    mine = head.get("held_out_sha256")
+    if not isinstance(mine, Mapping) or not mine:
+        raise ValueError("held_out_shapes_missing")
+    for row in _spent_rows(entries):
+        if row is None or set(row) & set(mine) or set(row.values()) & set(mine.values()):
+            raise ValueError("held_out_spent")
 
 
 def _check_rerun(
