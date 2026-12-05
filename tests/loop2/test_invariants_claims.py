@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Mapping, Sequence
+from typing import Literal
 
 import pytest
 
+from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.claims import Checked, RuntimeId, SubgoalFacts, check_content
 from steerai.loop2.decision import CLAIM_CLOSES, Claim
 from steerai.loop2.task import GoalSpan
@@ -40,14 +42,14 @@ def facts(
     typed_fields: tuple[RuntimeId, ...] = (),
     revealed_roots: tuple[RuntimeId, ...] = (),
     controlled: tuple[RuntimeId, ...] = (),
-    typed_words: frozenset[str] | None = None,
+    typed_words: frozenset[str] | Literal["unrelated"] | None = "unrelated",
     acted_words: frozenset[str] = frozenset(),
-    submitted_words: frozenset[str] = frozenset(),
+    submitted_words: frozenset[str] | None = frozenset(),
     generated_typed: bool = False,
 ) -> SubgoalFacts:
     """The echo-guard facts have no default in `SubgoalFacts` (CP-14); this helper supplies
-    them: with a typed field and no words given, `UNRELATED_TYPING`."""
-    if typed_words is None:
+    them: with a typed field and no words given, `UNRELATED_TYPING`. None is unread."""
+    if typed_words == "unrelated":
         typed_words = UNRELATED_TYPING if typed_fields else frozenset()
     return SubgoalFacts(
         params={"text": TEXT} if params is None else params,
@@ -725,13 +727,37 @@ def test_the_echo_guard_facts_have_no_default(missing: str) -> None:
     assert field.default_factory is dataclasses.MISSING
 
 
-def test_a_typed_field_with_no_typed_words_known_fails_closed() -> None:
-    """CP-14: a field was typed but its words are not known, so any param could be words Steer
-    typed: every param is treated as typed words only, as [V2.94] (2) does for unknown words."""
-    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset())
+def test_unread_typed_words_fail_closed() -> None:
+    """CP-14, re-review: unread is None, never inferred from an empty set. A field was typed but
+    its words are not known, so any param could be words Steer typed."""
+    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=None)
     result = check(claim(RESULT.id), [RESULT], subgoal)
     assert (result.proof, result.tokens) == (None, ("typed_words_only",))
     assert result.withheld == "typed_words_unread"
+
+
+def test_two_typed_fields_with_one_fields_words_unknown_fail_closed() -> None:
+    """Re-review: the words of one field are known and the other's are not; the caller passes
+    None for the task (the words are task-wide), never the known half alone."""
+    other = element(188, "Edit", "Colour", (9, 188), 1)
+    subgoal = facts(typed_fields=(FIELD.runtime_id, other.runtime_id), typed_words=None)
+    result = check(claim(RESULT.id), [other, RESULT], subgoal)
+    assert (result.proof, result.withheld) == (None, "typed_words_unread")
+
+
+def test_typed_fields_with_an_empty_known_word_set_are_not_inferred_unread() -> None:
+    """Re-review: no inference from emptiness either way; an empty known set is 'typed nothing
+    with words' (a field typed with an empty value) and the proof stands on the other rules."""
+    subgoal = facts(typed_fields=(FIELD.runtime_id,), typed_words=frozenset())
+    assert check(claim(RESULT.id), [RESULT], subgoal).proof is not None
+
+
+def test_an_unread_submitted_value_fails_closed() -> None:
+    """Re-review, CP-06: a value UIA failed to read at the submit is None, never 'nothing
+    submitted'."""
+    result = check(claim(RESULT.id), [RESULT], facts(submitted_words=None))
+    assert (result.proof, result.tokens) == (None, ("typed_words_only",))
+    assert result.withheld == "submitted_words_unread"
 
 
 def test_one_param_of_two_holding_only_typed_words_holds_the_whole_subgoal_back() -> None:
@@ -876,8 +902,9 @@ def test_an_element_under_the_typed_field_is_inside_field() -> None:
 def test_only_a_content_present_claim_is_checked() -> None:
     """CP-30: another kind reaching this check is a caller's bug, never a proof."""
     wrong = Claim(subgoal="s1", kind="navigated", evidence=[RESULT.id], param="text")
-    with pytest.raises(ValueError, match="content_present"):
+    with pytest.raises(SteerError, match="not_content_present") as raised:
         check(wrong, [RESULT])
+    assert raised.value.code is ErrorCode.VERIFY_FAILED
 
 
 def test_exactly_four_ids_are_accepted() -> None:

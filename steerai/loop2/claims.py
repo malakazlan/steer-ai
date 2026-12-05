@@ -13,6 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import Final, Literal
 
+from steerai.errors import ErrorCode, SteerError
 from steerai.loop2._stub import stub
 from steerai.loop2.decision import Claim
 from steerai.loop2.owned import OwnedToken, field_owned
@@ -101,12 +102,17 @@ Signal = Literal["in_delta", "new_top_document", "under_revealed"]
 MAX_EVIDENCE: Final = 4
 """The most ids one `content_present` claim may cite (§3.1 rule 2)."""
 Withheld = Literal[
-    "typed_words", "acted_words", "submitted_words", "typed_words_unread", "generated_text"
+    "typed_words",
+    "acted_words",
+    "submitted_words",
+    "typed_words_unread",
+    "submitted_words_unread",
+    "generated_text",
 ]
 """Which rule held back a proof the other standard rules would have given, the first that holds
 in this order: [V2.100] (1), (2) by the source of the matching input word (typed text, an acted
-element's name, a submitted field's value); a field typed with its words unknown (CP-14, fail
-closed); [V2.94] (2), generated text typed in the task."""
+element's name, a submitted field's value); typed or submitted words unread (None, fail closed,
+CP-14 and its re-review); [V2.94] (2), generated text typed in the task."""
 OWNED_ORDER: Final[tuple[OwnedToken, ...]] = (
     "owned_by_combobox",
     "owned_by_controller_for",
@@ -147,15 +153,17 @@ class SubgoalFacts:
     """[V2.38]: every field Steer typed into in the task, whatever subgoal the `type` was
     labelled with (the echo guards are task-wide). Required, no default (CP-14): the echo-guard
     facts never default to 'nothing typed'."""
-    typed_words: frozenset[str]
+    typed_words: frozenset[str] | None
     """[V2.100] (1): the words of every text Steer typed in this task, from the pending-text
-    records, never the subgoal label. Empty while `typed_fields` is not: unknown, fails closed."""
+    records, never the subgoal label. None when any typed text's words are unread (one field
+    unknown makes the whole set unknown): fails closed, never inferred from an empty set."""
     acted_words: frozenset[str]
     """[V2.100] (1): the words of the name of every element Steer acted on in this task (an
     option, a facet, a link, a button, an accepted completion), as resolved at the action."""
-    submitted_words: frozenset[str]
+    submitted_words: frozenset[str] | None
     """[V2.100] (1): the words of each field's value at the moment Steer submitted it (a
-    prefilled query), read in memory only, never persisted."""
+    prefilled query), read in memory only, never persisted. None when any such value was not
+    read: fails closed (an unread value is never 'nothing submitted', CP-06)."""
     generated_typed: bool
     """[V2.94] (2): generated text was typed in this task (one boolean in the task record, never
     the words). Then every param is unprovable."""
@@ -254,8 +262,8 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
     Review of #519: a cited Document (its name is the page or tab title, a window fact, §7.1) is
     `outside_scope`; a cited Menu or ToolTip itself is `under_suggestions`; a landmark map that
     lacks the cited element or a typed field on `after` is `landmarks_unread` ([V2.13])."""
-    if claim.kind != "content_present":
-        raise ValueError("not a content_present claim")
+    if claim.kind != "content_present":  # a caller's bug: an internal error, never a proof
+        raise SteerError(ErrorCode.VERIFY_FAILED, "not_content_present")
     if subgoal.commit != "none":
         return check_strict(
             claim,
@@ -295,19 +303,21 @@ def check_strict(  # noqa: PLR0913 - as `check_content`
 
 def _held_back(subgoal: SubgoalFacts) -> Withheld | None:
     """[V2.100] (2): a param one of whose words matches an input word, named by the input's
-    source; CP-14: a field typed with no words known; [V2.94] (2): generated text typed."""
+    source; typed or submitted words unread (None); [V2.94] (2): generated text typed."""
     words = {word for span in subgoal.params.values() for word in _tokens(span.text)}
-    sources: tuple[tuple[Withheld, frozenset[str]], ...] = (
+    sources: tuple[tuple[Withheld, frozenset[str] | None], ...] = (
         ("typed_words", subgoal.typed_words),
         ("acted_words", subgoal.acted_words),
         ("submitted_words", subgoal.submitted_words),
     )
     for source, given in sources:
-        inputs = {word for text in given for word in _tokens(text)}
+        inputs = {word for text in given or () for word in _tokens(text)}
         if any(_echoes(word, seen) for word in words for seen in inputs):
             return source
-    if subgoal.typed_fields and not subgoal.typed_words:
+    if subgoal.typed_words is None:
         return "typed_words_unread"
+    if subgoal.submitted_words is None:
+        return "submitted_words_unread"
     return "generated_text" if subgoal.generated_typed else None
 
 
