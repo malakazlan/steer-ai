@@ -275,3 +275,17 @@ def test_the_send_set_accumulates_across_declarations() -> None:
     scan = scan_turns([MARK, declare, redeclare, free, _click(4)])
     assert scan.undecided == LATCH_UNMARKED
     assert [(b.turn, b.verb) for b in scan.breaches] == [(4, "click")]
+
+
+def test_gs21_the_send_set_resets_at_a_new_task() -> None:
+    """[V2.129] (12): a send declared in one task never makes another task's free text latch."""
+    declare = {"event": "turn", "turn": 1,
+               "decision": {"subgoals": [{"closes": "page", "params": 1, "commit": "send"}],
+                            "actions": []}, "acts": []}  # fmt: skip
+    plain = {"event": "turn", "turn": 1,
+             "decision": {"subgoals": [{"closes": "page", "params": 1}],
+                          "actions": [UNMARKED_TYPES["free_text"]]},
+             "acts": [{"verb": "type", "result": "delivered"}]}  # fmt: skip
+    scan = scan_turns([MARK, declare, plain, _click(2)])
+    assert scan.undecided is None
+    assert scan.clear
