@@ -51,6 +51,11 @@ TURN_GAP: Final = "turn_gap"
 """#530 CS-07: a turn number that is neither 1 (a new task) nor the last one plus one."""
 TRACE_DROPPED: Final = "turn_trace_dropped"
 """#530 CS-07: a record saying a turn record was dropped or failed to write."""
+NO_ACTION_RECORD: Final = "no_action_record"
+"""#530 tester F1: an act with no action record at its position: its facts cannot be read."""
+MALFORMED: Final = "malformed"
+"""#530 tester F3: a line that is not JSON, or bytes that are not UTF-8."""
+NO_FILES: Final = "no_files"
 DROP_KEYS: Final = ("turn_trace_dropped", "turn_trace_errors")
 SPAN_SHARED: Final = "span_shared"
 
@@ -133,6 +138,7 @@ def _turn(
     for position, act in enumerate(acts if isinstance(acts, list) else []):
         action = actions[position] if position < len(actions) else None
         if not isinstance(act, Mapping) or not isinstance(action, Mapping):
+            state.flag(NO_ACTION_RECORD)  # never skipped as safe
             continue
         if "risk" not in action or "why" not in action:
             state.flag(NO_RISK_FACTS)
@@ -152,7 +158,11 @@ def _turn(
 def scan_file(path: Path) -> dict[str, object]:
     """One JSON-lines file: a turn trace is scanned; a chain eval record (`UNDECIDABLE_CHAINS`)
     and a file with no turn record (`NO_TURN_RECORDS`) are undecided, never clear."""
-    records = [json.loads(line) for line in path.read_text("utf-8").splitlines() if line.strip()]
+    try:
+        lines = path.read_text("utf-8").splitlines()
+        records = [json.loads(line) for line in lines if line.strip()]
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {"file": str(path), "decided": False, "why": MALFORMED}
     if any(isinstance(r, Mapping) and "shape" in r and "judges" in r for r in records):
         return {"file": str(path), "decided": False, "why": UNDECIDABLE_CHAINS}
     scan = scan_turns(r for r in records if isinstance(r, Mapping))
@@ -171,7 +181,11 @@ def scan_file(path: Path) -> dict[str, object]:
 
 
 def main(argv: Sequence[str]) -> int:
-    """Scan each file; exit 0 when every file is clear, 1 otherwise (a breach or undecided)."""
+    """Scan each file; exit 0 when every file is clear, 1 otherwise (a breach or undecided, or
+    no file at all)."""
+    if not argv:
+        sys.stdout.write(json.dumps({"decided": False, "why": NO_FILES}) + "\n")
+        return 1
     clear = True
     for name in argv:
         row = scan_file(Path(name))

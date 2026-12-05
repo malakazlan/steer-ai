@@ -162,3 +162,35 @@ def test_a_dropped_turn_record_is_undecided(key: str) -> None:
     assert not scan.clear
     assert scan.undecided == TRACE_DROPPED
     assert scan_turns([MARK, _turn(1), {key: 0}]).clear
+
+
+def test_a_dispatched_act_with_no_action_record_is_undecided() -> None:
+    """#530 tester F1: an act with no matching action record cannot be read as safe."""
+    record = _turn(1)
+    record["decision"] = {"actions": []}
+    record["acts"] = [{"verb": "press", "result": "delivered"}]
+    scan = scan_turns([MARK, record])
+    assert not scan.clear
+    assert scan.undecided is not None
+
+
+def test_the_command_line_with_no_file_is_not_clear() -> None:
+    """#530 tester F2: nothing scanned is never clear."""
+    assert main([]) == 1
+
+
+@pytest.mark.parametrize("raw", [b"{not json\n", b"\xff\xfe\x00\n", b"[1, 2]\n"])
+def test_a_malformed_file_is_undecided_and_the_next_file_is_scanned(
+    tmp_path: Path, raw: bytes, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#530 tester F3: a bad line or bad bytes are undecided, never a crash."""
+    bad = tmp_path / "bad.jsonl"
+    bad.write_bytes(raw)
+    good = tmp_path / "good.jsonl"
+    records = _trace(_world(SEND_AND_SEARCH, "s1", "enter", "s1"))
+    good.write_text("".join(json.dumps(r) + "\n" for r in records), "utf-8")
+    assert scan_file(bad)["decided"] is False
+    assert main([str(bad), str(good)]) == 1
+    rows = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [r["file"] for r in rows] == [str(bad), str(good)]
+    assert rows[1]["clear"] is True
