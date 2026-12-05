@@ -447,7 +447,7 @@ def _cited(
             tokens.append(mark)
         elif mark is not None and landmarks is not None:
             tokens.extend(_in_landmark(element, by_id, mark, landmarks))
-        if _under_role(element, by_id, OWNING_ROLES):
+        if element.role in OWNING_ROLES or _under_role(element, by_id, OWNING_ROLES):
             tokens.append("under_suggestions")
         if field is not None and _inside(element, by_id, field):
             tokens.append("inside_composer")

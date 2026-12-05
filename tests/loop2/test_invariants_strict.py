@@ -603,6 +603,15 @@ def test_a_cited_document_is_never_strict_evidence() -> None:
     assert "outside_scope" in result.tokens
 
 
+@pytest.mark.parametrize("role", ["Menu", "ToolTip"])
+def test_a_cited_menu_or_tooltip_itself_is_under_suggestions(role: str) -> None:
+    """As the standard tier (#519 review): the owning role on the element itself counts."""
+    tip = element(47, role, "ok thanks", (5, 47), 1)
+    result = check([*PAGE, tip], cited=claim(tip.id))
+    assert result.proof is None
+    assert "under_suggestions" in result.tokens
+
+
 # ---- [V2.101] general rule: a page or environment condition is a token, never a raise ---------
 
 
