@@ -25,7 +25,7 @@ from tests.loop2.world_fakes import FIELD, GOAL, report
 
 TEXT = GoalSpan.of(GOAL, 20, 29)
 """`red shoes`, the one content param."""
-TYPED = Sent(field=FIELD.runtime_id, span=TEXT, read_back=True)
+TYPED = Sent(field=FIELD.runtime_id, span=TEXT, read_back=True, landmark="no_landmark")
 """The field's pending-text record holding the param, the digest read back equal."""
 
 
@@ -80,12 +80,9 @@ def test_an_undeclared_action_code_classes_as_submitting_the_pending_text_is_ref
     assert refusal(verb=verb, subgoal=subgoal, submits_pending=True) == "commit_undeclared"
 
 
-@pytest.mark.parametrize("commit", ["send", "submit"])
-def test_a_declared_send_submitting_the_pending_text_takes_the_send_checks(
-    commit: Commit,
-) -> None:
-    assert refusal(subgoal=commit, action=commit, submits_pending=True) is None
-    assert refusal(subgoal=commit, action=commit, submits_pending=True, pending=None) == (
+def test_a_declared_send_submitting_the_pending_text_takes_the_send_checks() -> None:
+    assert refusal(subgoal="send", action="send", submits_pending=True) is None
+    assert refusal(subgoal="send", action="send", submits_pending=True, pending=None) == (
         "send_not_typed"
     )
 
@@ -123,14 +120,24 @@ def test_a_kind_other_than_an_earlier_actions_is_commit_conflict() -> None:
     assert refusal(prior=("send",), action="submit") == "commit_conflict"
 
 
-@pytest.mark.parametrize("commit", ["delete", "pay"])
-def test_delete_and_pay_are_not_in_step(commit: Commit) -> None:
+@pytest.mark.parametrize("commit", ["submit", "delete", "pay"])
+def test_submit_delete_and_pay_are_not_in_step(commit: Commit) -> None:
+    """[V2.102] SC-25: step 4 is send only; a declared submit is a step limit too."""
     assert refusal(subgoal=commit, action=commit, raised_by="deny") == "not_in_step"
 
 
-@pytest.mark.parametrize("commit", ["send", "submit"])
-def test_a_send_without_a_pending_text_record_is_send_not_typed(commit: Commit) -> None:
-    assert refusal(subgoal=commit, action=commit, raised_by="deny", pending=None) == (
+@pytest.mark.parametrize("commit", ["delete", "pay"])
+def test_a_declared_delete_or_pay_of_the_pending_text_is_not_in_step(commit: Commit) -> None:
+    """#522 re-review: a correct declaration is a step limit, never `commit_undeclared`."""
+    assert refusal(subgoal=commit, action=commit, submits_pending=True) == "not_in_step"
+
+
+def test_a_declared_submit_of_the_pending_text_is_not_in_step() -> None:
+    assert refusal(subgoal="submit", action="submit", submits_pending=True) == "not_in_step"
+
+
+def test_a_send_without_a_pending_text_record_is_send_not_typed() -> None:
+    assert refusal(subgoal="send", action="send", raised_by="deny", pending=None) == (
         "send_not_typed"
     )
 

@@ -507,12 +507,10 @@ def test_a_scripted_no_timeout_or_state_change_dispatches_nothing(script: Script
     assert "write_ahead" not in script.events
 
 
-@pytest.mark.parametrize("commit", ["send", "submit"])
-def test_a_commit_ask_shows_the_full_request_and_that_the_recipient_was_not_checked(
-    commit: Commit,
-) -> None:
+def test_a_commit_ask_shows_the_full_request_and_that_the_recipient_was_not_checked() -> None:
+    """A send ask ([V2.88] L2); a submit never reaches the ask in step 4 ([V2.102] SC-25)."""
     script = Script()
-    run(script, dataclasses.replace(REQUEST, commit=commit))
+    run(script, dataclasses.replace(REQUEST, commit="send"))
     ask = script.asks[0]
     assert GOAL in ask.params.values()
     assert "recipient_unchecked" in ask.reasons
@@ -689,12 +687,19 @@ def test_an_undeclared_action_that_submits_the_pending_text_is_refused_before_an
     assert script.events == []
 
 
-@pytest.mark.parametrize("commit", ["send", "submit"])
-def test_a_declared_send_that_submits_the_pending_text_runs_the_send_checks(
-    commit: Commit,
-) -> None:
-    script = Script(checks="send_not_typed")
+@pytest.mark.parametrize("commit", ["submit", "delete", "pay"])
+def test_a_declared_commit_not_in_step_is_not_in_step_before_anything(commit: Commit) -> None:
+    """#522 re-review: a correctly declared delete, pay or submit is a step limit at the gate,
+    never `commit_undeclared` (no strike for a correct declaration)."""
+    script = Script()
     end = run(script, dataclasses.replace(REQUEST, commit=commit))
+    assert (end.kind, end.token) == ("refused", "not_in_step")
+    assert script.events == []
+
+
+def test_a_declared_send_that_submits_the_pending_text_runs_the_send_checks() -> None:
+    script = Script(checks="send_not_typed")
+    end = run(script, dataclasses.replace(REQUEST, commit="send"))
     assert (end.kind, end.token) == ("refused", "send_not_typed")
     assert script.events == ["checks"]
 

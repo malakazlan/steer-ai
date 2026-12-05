@@ -274,9 +274,17 @@ STRICT_TIER: Final = frozenset(
         "inside_composer",
         "composer_not_cleared",
         "composer_unreadable",
+        "extra_effect",
+        "window_changed",
+        "clock_stepped_back",
+        "evaluate_failed",
+        "windows_changed",
+        "windows_unread",
+        "dialog_outside",
     }
 ) | (frozenset(T1_REASONS) - {"no_scope"})
-"""The strict tier's own results (4c.3, still a stub); `no_scope` is the standard tier's too."""
+"""The strict tier's own results (4c.3, its marks kept until 4c.4); `no_scope` is the standard
+tier's too."""
 STANDARD_TIER: Final = _words(ClaimToken) - STRICT_TIER
 """What `claims.check_content` at the standard tier and `claims.closes` give (step 4b)."""
 
@@ -296,8 +304,9 @@ def test_every_claim_result_the_model_can_get_is_explained_in_the_prompt() -> No
 
 
 def test_the_step_4_claim_tokens_are_left_out_only_while_step_3_cannot_emit_them() -> None:
-    """Tripwire: fails once the runner uses `loop2.claims` or the strict tier stops being
-    pending (4c.3); the strict tokens must then be explained in the step 4 legend."""
+    """Tripwire: fails once the runner uses `loop2.claims` or the strict tier's stub marks come
+    off (built in 4c.3, kept until 4c.4); the strict tokens must then be explained in the step 4
+    legend."""
     import inspect  # noqa: PLC0415
 
     from steerai.loop2 import runner  # noqa: PLC0415
