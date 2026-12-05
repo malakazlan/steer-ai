@@ -1179,7 +1179,7 @@ def _unnamed_composer(name: str) -> World:
     ask would key on the composer)."""
     composer = element(83, "Edit", name, (9, 83), 40)
     seen = _form(composer)
-    world = World(
+    return World(
         [
             Decision(subgoals=REPLY, actions=[act("type", target=composer.id, param="text")]),
             Decision(actions=[ENTER_SEND]),
@@ -1187,7 +1187,6 @@ def _unnamed_composer(name: str) -> World:
         effects=[report("own_value"), report("content_changed")],
         screen=dataclasses.replace(seen, focus=composer.runtime_id),
     )
-    return world
 
 
 # ---- [V2.130] (7), (8): a click-send names a send; no money on or beside it ------------------
