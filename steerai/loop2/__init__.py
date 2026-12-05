@@ -18,6 +18,7 @@ def ready(step: int) -> bool:
         choose_probe,
         claims,
         cli,
+        commit_scan,
         consent,
         controller,
         decide_port,

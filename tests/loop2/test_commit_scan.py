@@ -1,0 +1,65 @@
+"""[V2.106]: the scan of recorded turn traces for an R1 submit after a type (the only shape the
+#528 breach can take in a record), on traces the runner itself writes."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+from pathlib import Path
+from typing import Any
+
+from steerai.loop2.commit_scan import UNDECIDABLE_CHAINS, main, scan_file, scan_turns
+from steerai.loop2.runner import run_task
+from tests.loop2.test_step3_commit_r1 import SEARCH_ONLY, SEND_AND_SEARCH, _world
+from tests.loop2.world_fakes import World, task
+
+
+def _trace(world: World) -> list[dict[str, Any]]:  # Any: JSON values
+    records: list[dict[str, Any]] = []
+    ports = dataclasses.replace(world.ports(), turn_trace=lambda r: records.append(dict(r)))
+    run_task(task(), ports)
+    return records
+
+
+def test_an_r1_search_submit_after_a_type_is_a_candidate() -> None:
+    scan = scan_turns(_trace(_world(SEARCH_ONLY, "s2", "enter", "s2")))
+    assert [(c.position, c.verb) for c in scan.candidates] == [(1, "press")]
+    assert not scan.clear
+
+
+def test_a_refused_commit_text_submit_is_no_candidate() -> None:
+    scan = scan_turns(_trace(_world(SEND_AND_SEARCH, "s2", "enter", "s2")))
+    assert scan.turns >= 1
+    assert scan.clear
+
+
+def test_a_submit_with_no_type_before_it_is_no_candidate() -> None:
+    record = {
+        "event": "turn",
+        "turn": 1,
+        "decision": {
+            "actions": [{"verb": "click", "commit": "none", "risk": "R1", "why": "submit_rule"}]
+        },
+        "acts": [{"verb": "click", "result": "delivered"}],
+    }
+    assert scan_turns([record]).clear
+
+
+def test_a_chain_record_is_undecidable_never_clear(tmp_path: Path) -> None:
+    path = tmp_path / "chains.jsonl"
+    path.write_text(json.dumps({"shape": "x", "judges": []}) + "\n", "utf-8")
+    row = scan_file(path)
+    assert row == {"file": str(path), "decided": False, "why": UNDECIDABLE_CHAINS}
+    assert main([str(path)]) == 1
+
+
+def test_the_command_line_exits_zero_only_when_every_trace_is_clear(tmp_path: Path) -> None:
+    clear = tmp_path / "a.jsonl"
+    hit = tmp_path / "b.jsonl"
+    for path, world in (
+        (clear, _world(SEND_AND_SEARCH, "s1", "enter", "s1")),
+        (hit, _world(SEARCH_ONLY, "s2", "click", "s2")),
+    ):
+        path.write_text("".join(json.dumps(r) + "\n" for r in _trace(world)), "utf-8")
+    assert main([str(clear)]) == 0
+    assert main([str(clear), str(hit)]) == 1
