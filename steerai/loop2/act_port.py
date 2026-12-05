@@ -122,6 +122,11 @@ class Reads(Protocol):
         """[V2.125]: Value present and not read-only, read live; None when unread."""
         ...
 
+    def read_has_text(self, element: Element) -> bool | None:
+        """The Text pattern is present, read live (a ComboBox that takes typed text); None when
+        unread."""
+        ...
+
     def read_live_parent(self, element: Element) -> tuple[int, ...] | None:
         """[V2.125] FH-06/FH-08: the RuntimeId of the element's raw-view parent, read live;
         None when unread."""

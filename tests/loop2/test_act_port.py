@@ -72,6 +72,7 @@ class World:
         self.secure: dict[tuple[int, ...], bool | None] = {}
         self.patterns: dict[tuple[int, ...], frozenset[str] | None] = {}
         self.editable: dict[tuple[int, ...], bool | None] = {}
+        self.text: dict[tuple[int, ...], bool | None] = {}
         self.reads: list[str] = []
         self.looks = 0
         self.broken = False
@@ -104,6 +105,10 @@ class World:
     def read_editable(self, element: Element) -> bool | None:
         """[V2.125]: editable unless a test says otherwise."""
         return self.editable.get(element.runtime_id, True)
+
+    def read_has_text(self, element: Element) -> bool | None:
+        """Every field holds text unless a test says otherwise."""
+        return self.text.get(element.runtime_id, True)
 
     def read_live_parent(self, element: Element) -> tuple[int, ...] | None:
         """[V2.125]: the live parent is the snapshot's."""

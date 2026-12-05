@@ -133,9 +133,11 @@ class Live:
         patterns: dict[int, frozenset[str] | None] | None = None,
         editable: dict[int, bool | None] | None = None,
         parents: dict[int, tuple[int, ...] | None] | None = None,
+        text: dict[int, bool | None] | None = None,
     ) -> None:
         self.patterns = patterns or {}
         self.editable = editable or {}
+        self.text = text or {}
         self.parents = parents or {}
         self.read: list[int] = []
         self.parent_reads: list[int] = []
@@ -150,6 +152,9 @@ class Live:
         if element.id in self.editable:
             return self.editable[element.id]
         return element.id in EDITABLE
+
+    def read_has_text(self, element: Element) -> bool | None:
+        return self.text.get(element.id, element.role in {"Edit", "Document", "ComboBox"})
 
     def read_live_parent(self, element: Element) -> tuple[int, ...] | None:
         self.parent_reads.append(element.id)
@@ -193,11 +198,39 @@ def test_only_a_target_editable_by_a_live_read_is_focused(
     assert editable_target(target, SNAP, live) is editable
 
 
-def test_a_combobox_without_an_own_edit_is_not_editable() -> None:
-    """Measured: Chromium's `<select>`, datalist input and ARIA combobox are ComboBoxes with no
-    child Edit; [V2.125] focuses a ComboBox only through its own editable Edit."""
-    alone = dataclasses.replace(COMBO, id=40, runtime_id=(7, 40))
-    assert editable_target(alone, _snapshot([PAGE_DOC, alone]), Live()) is False
+ALONE = _el(40, "ComboBox", "Search", 1, (500, 900, 900, 940))
+"""Measured in Chromium: `<input list>`, `<input role=combobox>`, `<select>` and a `div` combobox
+are all ComboBoxes with no child Edit and Value present, not read-only."""
+ALONE_SNAP = _snapshot([PAGE_DOC, ALONE])
+
+
+@pytest.mark.parametrize(
+    ("editable", "text", "expected"),
+    [
+        (True, True, True),  # an editable combobox (datalist, ARIA combobox): Text pattern
+        (True, False, False),  # select-like: no Text pattern
+        (True, None, False),  # the Text pattern unread
+        (False, True, False),  # read-only
+        (None, True, False),  # Value unread
+    ],
+)
+def test_a_combobox_without_an_own_edit_is_editable_only_with_a_text_pattern(
+    editable: bool | None, text: bool | None, expected: bool
+) -> None:
+    """Measured: the Text pattern (and TextEdit) is present on Chromium's editable comboboxes
+    and absent on `<select>` and a `div` combobox; Microsoft: a control "that enables the user
+    to enter text" should support Text."""
+    live = Live(editable={ALONE.id: editable}, text={ALONE.id: text})
+    assert editable_target(ALONE, ALONE_SNAP, live) is expected
+
+
+def test_an_own_edit_still_makes_a_combobox_editable_without_reading_its_text() -> None:
+    live = Live(text={COMBO.id: False})
+    assert editable_target(COMBO, SNAP, live) is True
+
+
+def test_a_focus_on_a_combobox_with_no_child_is_hit_on_itself() -> None:
+    assert focus_hit(ALONE, ALONE_SNAP, Live())(ALONE.runtime_id, _mid(ALONE)) is None
 
 
 # ---- the click-point rule inside an editable target ------------------------------------------
@@ -399,6 +432,9 @@ class LiveWorld(World):
 
     def read_editable(self, element: Element) -> bool | None:
         return self.live.read_editable(element)
+
+    def read_has_text(self, element: Element) -> bool | None:
+        return self.live.read_has_text(element)
 
     def read_live_parent(self, element: Element) -> tuple[int, ...] | None:
         return self.live.read_live_parent(element)

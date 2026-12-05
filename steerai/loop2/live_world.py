@@ -57,7 +57,7 @@ from steerai.loop2.controller import (
     PROMPT_VERSION_BY_STEP,
 )
 from steerai.loop2.decide_port import Call, Counter, DecideCalls, TaskGenerations
-from steerai.loop2.focus_hit import ACTING_PATTERN_IDS
+from steerai.loop2.focus_hit import ACTING_PATTERN_IDS, UIA_TEXT_PATTERN
 from steerai.loop2.listing import LISTING_CAP
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
@@ -423,6 +423,10 @@ class UiaElements:
             return not bool(pattern.CurrentIsReadOnly)
 
         return self._focus_read(read)
+
+    def text_pattern(self, handle: Any) -> bool:  # Any: a COM element
+        """The element supports the Text pattern (`GetCurrentPattern` non-null), now."""
+        return self._focus_read(lambda: bool(handle.GetCurrentPattern(UIA_TEXT_PATTERN)))
 
     def raw_parent(self, handle: Any) -> tuple[int, ...]:  # Any: a COM element
         """[V2.125] FH-06/FH-08: the raw-view parent's RuntimeId, now."""

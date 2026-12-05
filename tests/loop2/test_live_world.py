@@ -810,6 +810,13 @@ def test_editable_is_value_present_and_not_read_only() -> None:
     assert elements.value_editable(_Handle(patterns=set())) is False
 
 
+def test_the_text_pattern_is_read_by_availability() -> None:
+    platform = Platform()
+    elements = UiaElements(platform.client, platform.bindings)
+    assert elements.text_pattern(_Handle(patterns={10014})) is True
+    assert elements.text_pattern(_Handle(patterns={UIA_VALUE})) is False
+
+
 def test_the_raw_parent_is_the_clients_raw_view_read() -> None:
     class Client:
         def raw_parent_runtime_id(self, handle: object) -> tuple[int, ...]:

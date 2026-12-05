@@ -59,6 +59,8 @@ FOCUS_WOULD_ACTIVATE: Final[HiddenDetail] = "focus_would_activate"
 the history shows `not_delivered`)."""
 UIA_RANGE_VALUE_PATTERN: Final = 10003
 """UIA_RangeValuePatternId (Microsoft Learn, Control Pattern Identifiers)."""
+UIA_TEXT_PATTERN: Final = 10014
+"""UIA_TextPatternId (Microsoft Learn, Control Pattern Identifiers)."""
 ACTING_PATTERN_IDS: Final[tuple[tuple[str, int], ...]] = (
     ("invoke", UIA_INVOKE_PATTERN),
     ("toggle", UIA_TOGGLE_PATTERN),
@@ -85,18 +87,27 @@ class HitReads(Protocol):
 
     def read_patterns(self, element: Element) -> frozenset[str] | None: ...
     def read_editable(self, element: Element) -> bool | None: ...
+    def read_has_text(self, element: Element) -> bool | None: ...
     def read_live_parent(self, element: Element) -> tuple[int, ...] | None: ...
 
 
 def editable_target(target: Element, snapshot: Snapshot, reads: HitReads) -> bool:
     """[V2.125]: the focus target is editable by a live read: an Edit or a Document with Value
-    present and not read-only, or a ComboBox with such an own Edit. Unread is not editable."""
+    present and not read-only, or a ComboBox with such an own Edit. Unread is not editable.
+
+    A ComboBox with no own Edit (Chromium's `<input list>` and `<input role=combobox>`, measured)
+    is editable when its own Value is present and not read-only AND it supports the Text pattern:
+    Microsoft, Text pattern: control types "that enable the user to enter text" support it;
+    measured on Chromium, the editable comboboxes carry it and `<select>` and a `div` combobox
+    (both also Value present, not read-only) do not."""
     if target.role in {"Edit", "Document"}:
         return reads.read_editable(target) is True
     if target.role == "ComboBox":
         own = key_targets(target, snapshot) - {target.runtime_id}
         edits = [e for e in snapshot.elements if e.runtime_id in own]
-        return any(reads.read_editable(e) is True for e in edits)
+        if edits:
+            return any(reads.read_editable(e) is True for e in edits)
+        return reads.read_editable(target) is True and reads.read_has_text(target) is True
     return False
 
 
