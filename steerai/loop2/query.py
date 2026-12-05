@@ -115,14 +115,23 @@ CommitText = Literal["subgoal", "span", "span_shared"]
 """[V2.106], [V2.108]: why a submit of a field's pending text is a commit's: the submit's own
 subgoal declares any commit (`subgoal`), or the text's span is a send's (`span`), and a subgoal
 with no commit has a param sharing it too (`span_shared`, counted on its own)."""
-GuardRule = Literal["quarantine", "free_text", "target_name"]
+GuardRule = Literal["latched", "target_name"]
 CommitGuard = CommitText | GuardRule
-"""[V2.106], [V2.108]: why a send-text guard refused an action: a submit of a commit's text
-(`CommitText`), the quarantine of a send's pending text, of free text while a send is declared,
-or the target-name rule."""
+"""[V2.106], [V2.108], [V2.116]: why a send-text guard refused an action: a submit of a
+commit's text (`CommitText`), the task's send-text latch, or the target-name rule."""
+TEXT_VERBS: Final = frozenset({"type"})
+"""[V2.116], [V2.118] (1): the verbs that carry text or a param into the page; each sets the
+send-text latch when dispatched (`runner._Run._latch`; a test pins this set equal to the verbs
+the prompt's schema lets carry text or a param)."""
+OPTION_VERBS: Final = frozenset({"choose"})
+"""[V2.122] SL-01: the verbs that carry a model-written option into the page; the target-name
+rule reads the option as it reads the target's name (a test pins this set equal to the verbs
+whose schema carries an option)."""
 QUARANTINE_VERBS: Final = frozenset({"type", "focus", "scroll", "wait"})
-"""[V2.108] (1): the only acts allowed while a send's text is pending; also the acts the
-target-name rule never reads (they activate nothing)."""
+"""[V2.108] (1), [V2.116]: the only acts allowed, at R0 or R1, while the send-text latch is set;
+also the acts the target-name rule never reads (they activate nothing). `scroll` is not a step 3
+or step 4 verb today (`validate` refuses it as a step limit), so it is listed but unreachable
+until a step offers it."""
 
 
 @dataclass(frozen=True)
