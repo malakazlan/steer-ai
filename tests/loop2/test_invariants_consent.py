@@ -18,8 +18,8 @@ from typing import get_args
 
 import pytest
 
-from steerai.action.dispositions import ActionResult, Delivery
-from steerai.errors import ErrorCode
+from steerai.action.dispositions import ActionResult, Delivery, Step
+from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict, build_prompt
 from steerai.loop2.consent import (
     Consents,
@@ -633,6 +633,21 @@ def test_a_failed_last_check_before_the_retry_sends_nothing_more_and_voids_nothi
     assert end.result == LEFT, "the runner closes the record with the first result"
 
 
+class _VoidFails(Script):
+    def void(self, decision: GateDecision) -> None:  # noqa: ARG002 - the port's shape
+        self.events.append("void")
+        raise SteerError(ErrorCode.GATE_BLOCKED, "wal_unavailable")
+
+
+def test_a_void_that_cannot_be_written_raises_and_dispatches_nothing() -> None:
+    """The port raises when it cannot write the void: the pass does not swallow it, so the
+    caller gets the error (not the takeover end) and the open record refuses the next start."""
+    script = _VoidFails(input="takeover")
+    with pytest.raises(SteerError, match="wal_unavailable"):
+        run(script)
+    assert script.dispatched == []
+
+
 def test_a_dispatched_end_carries_the_last_result() -> None:
     script = Script(results=[LEFT])
     end = run(script)
@@ -739,6 +754,54 @@ def test_nothing_sent_is_retried_once_with_no_second_ask_or_write_ahead(risk: Ri
     assert script.events.count("write_ahead") == 1, "no second write-ahead for the same key"
     assert script.events.count("dispatch") == 2
     assert script.dispatched[0] == script.dispatched[1], "the same decision"
+
+
+TRIED = ActionResult(
+    verb="click",
+    delivery=Delivery.NOT_DELIVERED,
+    steps=[Step(label="Invoke", mechanism="semantic", outcome="failed")],
+    code=ErrorCode.ELEMENT_NOT_FOUND,
+)
+OTHER_CODE = ActionResult(
+    verb="click", delivery=Delivery.NOT_DELIVERED, code=ErrorCode.GATE_BLOCKED
+)
+UNVERIFIED = ActionResult(
+    verb="click", delivery=Delivery.DELIVERED_UNVERIFIED, code=ErrorCode.ELEMENT_NOT_FOUND
+)
+UNCERTAIN_RETRY_CODE = ActionResult(
+    verb="click", delivery=Delivery.DELIVERY_UNCERTAIN, code=ErrorCode.UNSTABLE_UI
+)
+"""Sent, or maybe sent, with one of v1's retry codes: only the delivery stops the retry."""
+
+
+@pytest.mark.parametrize(
+    "result",
+    [TRIED, OTHER_CODE, UNVERIFIED, UNCERTAIN_RETRY_CODE],
+    ids=[
+        "retry_code_with_a_step_tried",
+        "not_delivered_other_code",
+        "delivered_unverified",
+        "delivery_uncertain",
+    ],
+)
+def test_only_a_provable_nothing_sent_is_retried(result: ActionResult) -> None:
+    """[V2.92] W3: a retry only when the first attempt provably sent no input: a step tried
+    may have acted, another code is not v1's retry, a delivery is never re-sent."""
+    script = Script(results=[result])
+    end = run(script)
+    assert script.events.count("dispatch") == 1
+    assert end.result == result
+
+
+def test_the_retry_dispatches_the_same_decision_with_no_new_observe_or_resolve() -> None:
+    """[V2.88] L4: the retry acts on the element the after-yes recheck matched; between the
+    two dispatches there is no fresh observe, admission or check, only the last check."""
+    script = Script(results=[LEFT])
+    run(script)
+    first = script.events.index("dispatch")
+    between = script.events[first + 1 : len(script.events) - 1]
+    assert not {"after_yes", "checks", "admit", "raise_window"} & set(between)
+    assert script.dispatched[0] is script.dispatched[1]
 
 
 def test_the_local_retry_is_once() -> None:
