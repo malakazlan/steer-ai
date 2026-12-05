@@ -16,7 +16,7 @@ import pytest
 from steerai.loop2 import controller, runner
 from steerai.loop2.controller import ControllerError, decide, decision_shape
 from steerai.loop2.decide_port import DecideCalls, Reply, TaskGenerations
-from steerai.loop2.decision import Claim, Decision, ValidateToken, validate
+from steerai.loop2.decision import Claim, Decision, SubgoalDoc, ValidateToken, validate
 from steerai.loop2.loop import (
     AuditView,
     ProofLine,
@@ -29,6 +29,7 @@ from steerai.loop2.loop import (
 from steerai.loop2.prompt_inputs import make_audit, make_decide
 from steerai.loop2.runner import run_task
 from steerai.loop2.task import GoalSpan, Step, Subgoal
+from steerai.loop2.verify import Readers, check_claim
 from steerai.run import EXIT_USAGE
 from tests.loop2.test_cli_v2 import Run
 from tests.loop2.test_live_world import _world
@@ -37,10 +38,12 @@ from tests.loop2.world_fakes import (
     FIELD,
     GO,
     GOAL,
+    TYPED_VALUE,
     World,
     act,
     decision,
     observed,
+    report,
     task,
 )
 
@@ -296,7 +299,7 @@ def test_the_read_kinds_name_content_present() -> None:
 
 def test_a_subgoal_closed_by_content_present_reads_content_present_claim() -> None:
     page = Subgoal(
-        id="s1", desc="results", params={"text": GoalSpan.of(GOAL, 16, 25)}, closes="page"
+        id="s1", desc="results", params={"text": GoalSpan.of(GOAL, 20, 29)}, closes="page"
     )
     assert runner._read_token(page, "claim", "content_present") == ("content_present", "claim")
     assert runner._read_token(page, "claim", "navigated") == ("navigated", "claim")
@@ -345,3 +348,44 @@ def test_run_task_still_refuses_a_mismatch_itself() -> None:
     """The CLI's refusal is in front of the runner's own, which stays."""
     with pytest.raises(StepPortsMismatchError):
         run_task(dataclasses.replace(task(), step=4), World([]).ports())
+
+
+# ---- review #524 (1): a content_present claim is never judged as a value claim at step 4 ------
+
+
+def _typed_then_content_present() -> World:
+    """A page subgoal whose param Steer typed into the search field, then a content_present claim
+    citing that field with the param: judged as a value claim it would read back Steer's own text
+    and close the subgoal ([V2.88] L10)."""
+    subs = [SubgoalDoc(id="s1", desc="results", params={"text": "red shoes"}, closes="page")]
+    claim = Claim(subgoal="s1", kind="content_present", evidence=[FIELD.id], param="text")
+    return World(
+        [
+            Decision(subgoals=subs, actions=[act("type", target=FIELD.id, param="text")]),
+            Decision(claims=[claim]),
+        ],
+        effects=[report("own_value")],
+    )
+
+
+def test_a_step_4_content_present_claim_on_the_typed_field_never_closes_its_subgoal() -> None:
+    world = _typed_then_content_present()
+    with pytest.raises(ValueError, match="content_present_unrouted"):
+        run_task(dataclasses.replace(task(), step=4), _ports_for(4, world))
+    assert world.audits == []  # never about to end done
+
+
+@pytest.mark.parametrize("kind", ["content_present", "content_gone", "window", "file", "answer"])
+def test_check_claim_refuses_a_kind_it_does_not_judge(kind: str) -> None:
+    seen = observed()
+    subgoal = Subgoal(
+        id="s1", desc="results", params={"text": GoalSpan.of(GOAL, 20, 29)}, closes="page"
+    )
+    claim = Claim.model_validate(
+        {"subgoal": "s1", "kind": kind, "evidence": [FIELD.id], "param": "text"}
+    )
+    readers = Readers(
+        read_state=lambda _e, _w: True, read_value=lambda _e: None, fact_of=lambda _t: TYPED_VALUE
+    )
+    with pytest.raises(ValueError, match="content_present_unrouted"):
+        check_claim(claim, subgoal, seen, seen, readers=readers)
