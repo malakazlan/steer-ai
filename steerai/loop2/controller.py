@@ -228,9 +228,10 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "element.",
         "param_missing, param_unproven, words_missing: a param is absent, unproven or not on the "
         "element. too_short: a param of one word under 3 letters is never shown by "
-        "content_present. typed_words_only: content_present never proves a param whose every "
-        "word you typed in this task, nor any param once you typed text not copied from the "
-        "request.",
+        "content_present. typed_words_only: content_present never proves a param any word of "
+        "which you put into the page in this task (text you typed or its start, the name of an "
+        "element you acted on, a value you submitted), nor any param once you typed text not "
+        "copied from the request.",
     ),
     (
         "In this step it can be proven only when the address or title shows it; otherwise stop "
@@ -249,10 +250,16 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "list, a list option, a menu or a tooltip. A search closes by the page or the address "
         "showing it, never by the words you typed appearing on the page.",
     ),
+    (
+        "option_evidence (an option of text you typed)",
+        "option_evidence (a list option: a choice offered, never content shown)",
+    ),
 )
 """The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present
 claim, its cite rule and its results ([V2.88] L10, [V2.90] (2)); [V2.91]'s one search line and
-the typed_words_only legend, which also covers [V2.94] (2)'s generated text."""
+the typed_words_only legend as [V2.100] widens it (every input word: typed text, acted names,
+submitted values), which also covers [V2.94] (2)'s generated text; [V2.100] (3)'s option
+line."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
 
 
@@ -842,7 +849,8 @@ AUDIT_S4_SUBSTITUTIONS: Final[Substitutions] = (
         "results beside the address, or a claim it checked).\n"
         "- content_present:claim: code checked a claim that elements which appeared on the page "
         "hold every param's words, each in its own name, none of them a field the agent typed "
-        "into or owned by one.\n",
+        "into or owned by one, and no param word is one the agent typed, acted on or "
+        "submitted.\n",
     ),
 )
 """The audit rules' step 4 substitutions (audit-s4-1, step 4b): the meaning of the
