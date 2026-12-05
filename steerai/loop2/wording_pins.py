@@ -1,0 +1,197 @@
+"""[V2.119] (3), principal #540 (4): the wording hashes of the controller's, the intake's and the
+audit's prompts, system AND user blocks.
+
+A version label proves nothing: these hashes are of the texts themselves, on fixed input: the
+rules, the schemas the prompts show, the repair legend, the system and user blocks each builder
+renders, and the whole request a packet builder sends (`make_decide` on a first and a later turn,
+`chain_eval.audit_pins` for the audit; the intake's blocks on fixed declared lines). The fixed
+inputs are the step 3 pins' (tests/loop2/test_step3_pins.py, identical at the freeze 6135c82).
+The module imports only what that freeze already had, so the same function is run against a
+freeze's own code: run as a script with the freeze's root on `PYTHONPATH`, it prints the hashes
+of the code it imported and where that code lives (`chain_rerun.freeze_wording` checks both).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from typing import Any, Final
+
+from steerai.loop2 import controller
+
+GOAL: Final = "type Ada Lovelace as the full name and keep Kenya selected"
+TASK_FENCE: Final = "pinfence01"
+SCREEN_FENCE: Final = "pinscreen01"
+PAGE: Final = {
+    "title": "Profile",
+    "controls": [
+        {"kind": "field", "name": "Full name"},
+        {"kind": "select", "name": "Country", "options": ["Kenya", "Ghana", "Peru"]},
+        {"kind": "button", "name": "Save"},
+    ],
+}
+INTAKE_LINES: Final = (
+    (1, "value", ((1, "Ada Lovelace"),), None, "full name"),
+    (2, "value", ((1, "Ada Lovelace"),), None, "unnamed"),
+    (3, "state", ((1, "Kenya"),), "selected", None),
+)
+"""Fixed declared lines: a value with a named field, a value with `unnamed`, a state."""
+PROOFS: Final = (
+    (1, "value", "claim", "value", ("value_read", "equals_param"), ((1, "Ada Lovelace"),),
+     "unnamed"),
+    (2, "state", "claim", "state", ("state_read", "selected"), ((1, "Kenya"),), None),
+)  # fmt: skip
+"""Fixed proof lines for the audit's blocks (`chain_eval.audit_pins`'s own)."""
+
+
+def _sha(doc: object) -> str:
+    return hashlib.sha256(json.dumps(doc, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _log() -> tuple[Any, ...]:  # Any: history.LogEntry, imported late
+    from steerai.loop2.history import LogEntry  # noqa: PLC0415
+
+    return (
+        LogEntry(verb="click", handle=1, role="edit", subgoal="s1", param=None,
+                 delivery="delivered_verified", classes=("focus",), tokens=(), read_back=None),
+        LogEntry(verb="type", handle=1, role="edit", subgoal="s1", param="text",
+                 delivery="delivered_verified", classes=("own_value",), tokens=(),
+                 read_back=None),
+    )  # fmt: skip
+
+
+def _decide_turns() -> dict[str, object]:
+    """`build_prompt`'s blocks on the pins' first and later turns, and `make_decide`'s packets."""
+    from steerai.loop2.controller import ListingRow  # noqa: PLC0415
+    from steerai.loop2.history import Vocab  # noqa: PLC0415
+
+    rows = [
+        ListingRow(0, '- document "Profile"'),
+        ListingRow(1, '1 edit "Full name" value="Ada Lovelace" focused', handle=1),
+        ListingRow(1, '2 combobox "Country" collapsed value="Kenya"', handle=2),
+    ]
+    first = controller.build_prompt(
+        GOAL, [], [], [], "Profile", rows, task_fence=TASK_FENCE, screen_fence=SCREEN_FENCE
+    )
+    later = controller.build_prompt(
+        GOAL,
+        [
+            's1 closes=value commit=none: the name holds it; text="Ada Lovelace"',
+            's2 closes=state commit=none: Kenya stays selected; what="Kenya"',
+        ],
+        list(_log()),
+        [("s1", "done"), ("s2", "open")],
+        "Profile",
+        rows,
+        task_fence=TASK_FENCE,
+        screen_fence=SCREEN_FENCE,
+        unstable=True,
+        growing=True,
+        young=True,
+        vocab=Vocab({"s1": frozenset({"text"}), "s2": frozenset({"what"})}, frozenset({1, 2})),
+        focus="elsewhere",
+        listing_note="listing: 3 of 9 rows",
+        changes_note="changes: states unread",
+    )
+    return {"first": list(first), "later": list(later), "packets": _decide_packets()}
+
+
+def _decide_packets() -> list[str]:
+    """The whole request `make_decide` sends on the pins' page, a first and a later turn, each
+    as `chain_eval.masked_sha256` (fence tokens masked)."""
+    from steerai.loop2.chain_eval import masked_sha256  # noqa: PLC0415 - it imports this module
+    from steerai.loop2.chain_pages import Page, PageWorld  # noqa: PLC0415
+    from steerai.loop2.decide_port import DecideCalls, Reply, TaskGenerations  # noqa: PLC0415
+    from steerai.loop2.loop import TurnView  # noqa: PLC0415
+    from steerai.loop2.prompt_inputs import make_decide  # noqa: PLC0415
+    from steerai.loop2.task import GoalSpan, Subgoal  # noqa: PLC0415
+
+    seen = PageWorld(Page.from_spec(PAGE)).observe()
+    handles = {e.id: e.id for e in seen.snapshot.elements}
+    subgoals = (
+        Subgoal(id="s1", desc="the name holds it", params={"text": GoalSpan.of(GOAL, 5, 17)},
+                closes="value", field="full name"),
+        Subgoal(id="s2", desc="Kenya stays selected", params={"what": GoalSpan.of(GOAL, 44, 49)},
+                closes="state", wanted="selected"),
+    )  # fmt: skip
+    views = (
+        TurnView(observed=seen, log=(), first_turn=True, handles=handles),
+        TurnView(observed=seen, log=_log(), first_turn=False, handles=handles,
+                 subgoals=subgoals, proven=frozenset({"s1"}), issued=frozenset({1}),
+                 changes="states_unread"),
+    )  # fmt: skip
+    sent: list[str] = []
+
+    def provider(system: list[str], blocks: list[str]) -> Reply:
+        sent.append(masked_sha256([*system, *blocks]))
+        return Reply('{"stop": "blocked"}', "end_turn", None)
+
+    for view in views:
+        calls = DecideCalls(
+            provider,
+            interrupted=lambda: None,
+            generations=TaskGenerations(),
+            late_error=lambda _token: None,
+        )
+        make_decide(calls, goal=GOAL, task_fence=TASK_FENCE)(view)
+    return sent
+
+
+def wording_sha256() -> dict[str, str]:
+    """The SHA-256 of each judge's and the controller's wording, by role."""
+    from steerai.loop2.chain_eval import audit_pins  # noqa: PLC0415 - it imports this module
+
+    decide, _ = controller.build_prompt(
+        GOAL, [], [], [], "t", [], task_fence=TASK_FENCE, screen_fence=SCREEN_FENCE
+    )
+    intake, _ = controller.build_intake_prompt(GOAL, [], task_fence=TASK_FENCE)
+    audit, _ = controller.build_audit_prompt(
+        GOAL, [], "t", [], task_fence=TASK_FENCE, screen_fence=SCREEN_FENCE
+    )
+    lines = controller.build_intake_prompt(GOAL, INTAKE_LINES, task_fence=TASK_FENCE)
+    rows = [controller.ListingRow(0, '- document "Profile"')]
+    proofs = controller.build_audit_prompt(
+        GOAL, PROOFS, "Profile", rows, task_fence=TASK_FENCE, screen_fence=SCREEN_FENCE
+    )
+    return {
+        "controller": _sha(
+            {
+                "version": controller.PROMPT_VERSION,
+                "rules": controller.SYSTEM_RULES,
+                "schema_first": controller._prompt_schema(first_turn=True),
+                "schema_later": controller._prompt_schema(first_turn=False),
+                "legend": list(controller.REPAIR_LEGEND.items()),
+                "system": decide,
+                "turns": _decide_turns(),
+            }
+        ),
+        "intake": _sha(
+            {
+                "version": controller.INTAKE_PROMPT_VERSION,
+                "rules": controller.INTAKE_RULES,
+                "system": intake,
+                "lines": [list(lines[0]), list(lines[1])],
+            }
+        ),
+        "audit": _sha(
+            {
+                "version": controller.AUDIT_PROMPT_VERSION,
+                "rules": controller.AUDIT_RULES,
+                "system": audit,
+                "blocks": [list(proofs[0]), list(proofs[1])],
+                "packet": audit_pins(),
+            }
+        ),
+    }
+
+
+def main() -> int:
+    """Print the hashes and the file of the controller module they were computed from."""
+    row = {"wording_sha256": wording_sha256(), "module": controller.__file__}
+    sys.stdout.write(json.dumps(row, sort_keys=True) + "\n")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover - run by chain_rerun against a freeze
+    sys.exit(main())
