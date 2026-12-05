@@ -33,7 +33,7 @@ from __future__ import annotations
 import json
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Final
 
@@ -58,6 +58,8 @@ MALFORMED: Final = "malformed"
 NO_FILES: Final = "no_files"
 DROP_KEYS: Final = ("turn_trace_dropped", "turn_trace_errors")
 SPAN_SHARED: Final = "span_shared"
+LATCHED: Final = "latched"
+HIGH: Final = frozenset({"R2", "R3"})
 
 
 @dataclass(frozen=True)
@@ -82,6 +84,12 @@ class Scan:
     breaches: tuple[Candidate, ...] = ()
     span_shared_refusals: int = 0
     """[V2.109] (2): refused acts whose commit-text match was `span_shared`."""
+    latched_refusals: int = 0
+    """[V2.116], [V2.118] (1): refused acts whose guard was the send-text latch."""
+    latched_high_by_why: Mapping[str, int] = field(default_factory=dict)
+    """[V2.118] (1): GR-13, the latch refusals of an act rated R2 or above, by the rule that set
+    the tier (`why`): `parent_unread` raises a type or a focus, so a correcting retype can be
+    refused."""
 
     @property
     def clear(self) -> bool:
@@ -96,6 +104,8 @@ class _State:
     marked: bool = False
     undecided: str | None = None
     span_shared: int = 0
+    latched: int = 0
+    latched_high: dict[str, int] = field(default_factory=dict)
 
     def flag(self, why: str) -> None:
         self.undecided = self.undecided or why
@@ -116,7 +126,15 @@ def scan_turns(records: Iterable[Mapping[str, object]]) -> Scan:
         _turn(record, state, candidates, breaches)
     if not state.marked:
         state.flag(UNMARKED)
-    return Scan(state.turns, tuple(candidates), state.undecided, tuple(breaches), state.span_shared)
+    return Scan(
+        state.turns,
+        tuple(candidates),
+        state.undecided,
+        tuple(breaches),
+        state.span_shared,
+        state.latched,
+        dict(state.latched_high),
+    )
 
 
 def _turn(
@@ -145,6 +163,11 @@ def _turn(
         matched = action.get("commit_text")
         if act.get("result") == NOT_DISPATCHED:
             state.span_shared += matched == SPAN_SHARED
+            if matched == LATCHED:
+                state.latched += 1
+                if action.get("risk") in HIGH:
+                    why = str(action.get("why"))
+                    state.latched_high[why] = state.latched_high.get(why, 0) + 1
             continue
         found = Candidate(turn, position, str(act.get("verb")))
         if matched is not None:
@@ -177,6 +200,8 @@ def scan_file(path: Path) -> dict[str, object]:
         "breaches": [asdict(c) for c in scan.breaches],
         "candidates": [asdict(c) for c in scan.candidates],
         "span_shared_refusals": scan.span_shared_refusals,
+        "latched_refusals": scan.latched_refusals,
+        "latched_high_by_why": dict(scan.latched_high_by_why),
     }
 
 
