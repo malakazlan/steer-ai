@@ -1964,6 +1964,7 @@ class _Run:
         if element is None:  # a wait sends nothing; validate refuses a commit on it (RT-42)
             risk = COMMIT_RISK[action.commit]
             self.turn.ratings[self.turn.at] = (risk, None if risk == "R0" else "commit_declared")
+            self._note_subgoal(action)
             return risk, False, False
         verdict = action_risk(
             action,
@@ -1974,6 +1975,7 @@ class _Run:
             commits=self._commits(),
         )
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
+        self._note_subgoal(action)
         if verdict.submit:  # [V2.109] (1): only where it applies
             self.turn.facts.setdefault(self.turn.at, {})["submit"] = True
         if verdict.submit_parent is not None:  # [V2.25]: counted where it fires, once an action
@@ -1990,6 +1992,15 @@ class _Run:
             self._refuse("not_in_step", subgoal=action.subgoal, handle=self._handle_of(element))
             return None
         return verdict.risk, verdict.submit, verdict.trigger  # #350: one classification
+
+    def _note_subgoal(self, action: ActionDoc) -> None:
+        """#537 principal: in a task that declares a commit, each rated action's trace record
+        carries its subgoal's position among the task's subgoals (never its id), so the scanner
+        derives the send-text latch from the decision facts, apart from `_latch`'s own mark.
+        Written only where it applies: a task with no commit (every step 3 golden) gets none."""
+        if any(s.commit != "none" for s in self.subgoals):
+            position = next(i for i, s in enumerate(self.subgoals) if s.id == action.subgoal)
+            self.turn.facts.setdefault(self.turn.at, {})["subgoal"] = position
 
     def _commits(self) -> CommitScope:
         """[V2.106], [V2.108]: the frozen subgoals and the spans a send will transmit."""

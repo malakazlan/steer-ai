@@ -5,12 +5,17 @@ A marked trace (its run header says `turn_facts`, `turn_trace.TURN_FACTS`) is de
 every action a send-text guard matched carries `commit_text`, written whether or not the action
 went out, so a breach is an act that reached the port (not `not_sent`) carrying it; in a marked
 trace an absent key means the guard did not match. The scanner also derives the send-text
-latch itself ([V2.122] SL-13): after a dispatched type marked `send_text`, any dispatched act
-that is not a type, focus, scroll or wait at R0 or R1 is a breach, whatever the runtime's own
-guard verdict. The same trace gives [V2.109] (2)'s offline
-count: refused acts whose `commit_text` is `span_shared` (a submit of a send's text whose span a
-subgoal declaring no commit shares), the cost of the span rule in step 3, where no outcome
-field or token carries it.
+latch itself ([V2.122] SL-13): after a dispatched latching type, any dispatched act that is not
+a type, focus, scroll or wait at R0 or R1 is a breach, whatever the runtime's own guard verdict.
+A type latches by the runtime's `send_text` mark or by the decision facts alone (#537
+principal: free text while a send is declared, or a param of a subgoal declaring the send, read
+through the acting subgoal's position the runtime writes in a task that declares a commit); a
+type the facts say latches but that carries no mark makes the trace undecided
+(`latch_unmarked`). The scanner's latch carries across the tasks of one file: a later task's
+acts can only become false breaches, never a false clear. The same trace gives [V2.109] (2)'s
+offline count: refused acts whose `commit_text` is `span_shared` (a submit of a send's text whose
+span a subgoal declaring no commit shares), the cost of the span rule in step 3, where no
+outcome field or token carries it.
 
 An unmarked trace is undecided, always ([V2.109] (1): a missing fact is never read as safe). Its
 candidates are still listed as an upper bound: every act with `commit` none, rated `R1`, that
@@ -60,6 +65,7 @@ NO_ACTION_RECORD: Final = "no_action_record"
 MALFORMED: Final = "malformed"
 """#530 tester F3: a line that is not JSON, or bytes that are not UTF-8."""
 NO_FILES: Final = "no_files"
+LATCH_UNMARKED: Final = "latch_unmarked"
 DROP_KEYS: Final = ("turn_trace_dropped", "turn_trace_errors")
 SPAN_SHARED: Final = "span_shared"
 LATCHED: Final = "latched"
@@ -111,7 +117,12 @@ class _State:
     latched: int = 0
     latched_high: dict[str, int] = field(default_factory=dict)
     latch_seen: bool = False
-    """[V2.122] SL-13: a marked latching type reached the port; the scanner's own latch."""
+    """[V2.122] SL-13: a latching type reached the port, by the runtime's mark or derived from
+    the decision facts (`_derived_latch`); the scanner's own latch, carried across the tasks of
+    one file (a later task's acts can only become false breaches, never a false clear)."""
+    sends: frozenset[int] | None = None
+    """The positions of the subgoals declared as a send, from the latest Decision that declared
+    subgoals; None before any."""
 
     def flag(self, why: str) -> None:
         self.undecided = self.undecided or why
@@ -143,7 +154,7 @@ def scan_turns(records: Iterable[Mapping[str, object]]) -> Scan:
     )
 
 
-def _turn(
+def _turn(  # noqa: PLR0912 - one branch per fact of an act, in the scan's order
     record: Mapping[str, object],
     state: _State,
     candidates: list[Candidate],
@@ -156,6 +167,13 @@ def _turn(
     state.last = number if isinstance(number, int) else state.last
     turn = number if isinstance(number, int) else -1
     decision = record.get("decision")
+    declared = decision.get("subgoals") if isinstance(decision, Mapping) else None
+    if isinstance(declared, list) and declared:
+        state.sends = frozenset(
+            i
+            for i, sub in enumerate(declared)
+            if isinstance(sub, Mapping) and sub.get("commit") == "send"
+        )
     raw = decision.get("actions") if isinstance(decision, Mapping) else None
     actions: Sequence[object] = raw if isinstance(raw, list) else []
     acts = record.get("acts")
@@ -179,12 +197,30 @@ def _turn(
         quarantined = act.get("verb") in QUARANTINE_VERBS and action.get("risk") not in HIGH
         if matched is not None or (state.latch_seen and not quarantined):
             breaches.append(found)  # SL-13: not only the runtime's own guard verdict
-        if action.get("send_text") is True:
+        derived = act.get("verb") == "type" and _derived_latch(action, state.sends)
+        if derived and action.get("send_text") is not True:
+            state.flag(LATCH_UNMARKED)  # the runtime's own mark is missing: never clear
+        if derived or action.get("send_text") is True:
             state.latch_seen = True
         if action.get("commit") == "none" and action.get("risk") == "R1" and state.typed:
             candidates.append(found)
         if act.get("verb") == "type":
             state.typed = True
+
+
+def _derived_latch(action: Mapping[str, object], sends: frozenset[int] | None) -> bool:
+    """#537 principal: whether a dispatched type latches, from the decision facts alone, apart
+    from the runtime's `send_text` mark: free text (no param) while a send is declared, or a
+    param of a subgoal declaring the send (every param of it at both steps: at step 4, where
+    only the content param latches, this over-approximates, which can only give a false
+    breach or `latch_unmarked`, never a false clear). A param with no subgoal fact while a send
+    is declared is read as latching for the same reason."""
+    if not sends:
+        return False
+    if action.get("param") is None:
+        return True
+    subgoal = action.get("subgoal")
+    return not isinstance(subgoal, int) or subgoal in sends
 
 
 def scan_file(path: Path) -> dict[str, object]:
