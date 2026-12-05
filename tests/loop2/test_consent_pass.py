@@ -10,13 +10,19 @@ from dataclasses import dataclass
 import pytest
 
 from steerai.errors import SteerError
+from steerai.goal_match import _NAME_CAP, _TEXT_CAP
 from steerai.loop2.consent import (
+    GOAL_NAME_CAP,
+    GOAL_TEXT_CAP,
     RETRY_CODES,
     Consents,
+    GoalRow,
     InputClass,
     InputEvent,
+    answers,
     commit_refusal,
     effective_commit,
+    goal_prompt,
     input_after_answer,
 )
 from steerai.orchestrator.loop import _ACT_RETRY_CODES
@@ -34,15 +40,13 @@ def test_the_local_retry_codes_are_v1s() -> None:
 
 @dataclass
 class _LateInput(Script):
-    """Input that arrives after the first dispatch: the second read sees it."""
+    """Input that arrives after the first dispatch: the retry's last check sees it."""
 
     late: InputClass | None = None
-    reads: int = 0
 
     def _input(self) -> InputClass | None:
         self.events.append("input_check")
-        self.reads += 1
-        return None if self.reads == 1 else self.late
+        return self.late if "dispatch" in self.events else None
 
 
 @pytest.mark.parametrize("who", ["takeover", "other_steer_input"])
@@ -191,3 +195,61 @@ def test_conflicting_dispatched_kinds_have_no_effective_commit() -> None:
     """`commit_conflict` refuses the later action, so two kinds never both dispatch."""
     with pytest.raises(ValueError, match="commit_conflict"):
         effective_commit("none", ["send", "submit"])
+
+
+def test_the_goal_caps_are_v1s() -> None:
+    assert (GOAL_NAME_CAP, GOAL_TEXT_CAP) == (_NAME_CAP, _TEXT_CAP)
+
+
+def test_the_goal_prompt_caps_the_name_and_the_text_as_v1_does() -> None:
+    row = GoalRow(
+        verb="type",
+        commit="none",
+        role="Edit",
+        name="n" * (GOAL_NAME_CAP + 5),
+        text="t" * (GOAL_TEXT_CAP + 5),
+        text_from="request",
+    )
+    _, user = goal_prompt(GOAL, row, tag="t1")
+    assert "n" * GOAL_NAME_CAP + "..." in user
+    assert "n" * (GOAL_NAME_CAP + 1) not in user
+    assert "t" * GOAL_TEXT_CAP + "..." in user
+
+
+def test_the_goal_prompt_row_carries_the_commit_and_who_wrote_the_text() -> None:
+    row = GoalRow(
+        verb="click", commit="send", role="Button", name="Send", text="hi", text_from="agent"
+    )
+    _, user = goal_prompt(GOAL, row, tag="t1")
+    assert '"commit": "send"' in user
+    assert '"text_from": "agent"' in user
+
+
+def test_a_generated_text_reason_given_by_code_is_shown_once() -> None:
+    script = Script()
+    request = dataclasses.replace(REQUEST, text_from="agent", reasons=("generated_text",))
+    run(script, request)
+    assert script.asks[0].reasons.count("generated_text") == 1
+
+
+def test_the_ask_says_who_wrote_the_text() -> None:
+    script = Script()
+    run(script)
+    assert script.asks[0].params["text_from"] == "request"
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ("yes", True),
+        ("yes:d-1", True),
+        ("yes:", False),
+        ("yes:d-1:x", False),
+        ("yes:d-2", False),
+        ("yesd-1", False),
+        (":d-1", False),
+        ("no:d-1", False),
+    ],
+)
+def test_a_yes_is_exactly_yes_or_yes_for_this_ask(answer: str, expected: bool) -> None:
+    assert answers(answer, "yes", "d-1") is expected

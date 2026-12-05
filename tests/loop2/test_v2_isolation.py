@@ -93,11 +93,15 @@ def test_the_step_4_interfaces_keep_loop2_not_ready() -> None:
     ready(4)
     step4 = {
         "steerai.loop2.claims.check_content",
-        "steerai.loop2.consent.gate_pass",
-        "steerai.loop2.consent.Consents.grant",
         "steerai.loop2.record.key_for",
     }
     assert step4 <= PENDING
+
+
+def test_the_consent_pass_is_built() -> None:
+    """Step 4c.2: no consent interface is left stubbed."""
+    ready(4)
+    assert sorted(n for n in PENDING if n.startswith("steerai.loop2.consent.")) == []
 
 
 PENDING_MARK = re.compile(r'@pending\(\s*"([^"]*)"\s*,\s*step=\d+\s*,?\s*\)')

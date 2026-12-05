@@ -4,7 +4,10 @@ v2-step4-claims §3.4, §3.5; [V2.15] Q5, Q6, Q7), refreshed to the refusal kind
 the recheck matches what the ask showed (L4), no dispatch after other input (L5), and the
 scripted no, timeout and state-change cases (L11); and [V2.90] (3): the void only where the
 dispatch was never called, a takeover never relabelled, the answer key's late key-up belonging
-to the bracket. Red on the step 4 stub."""
+to the bracket; and [V2.92] W4, W5, [V2.93] Q1, Q7: after the write-ahead, the input check, the
+acting mark, the last cheap check (input and the foreground window handle) and the kill flag
+right before the dispatch, with the void written in-process on every branch that never
+dispatched."""
 
 from __future__ import annotations
 
@@ -77,6 +80,14 @@ class Script:
     raised: bool = True
     """[V2.88] L4: the same window handle is in front after the raise."""
     written: bool = True
+    acting: bool = True
+    """[V2.92] W5: the acting mark was written."""
+    inputs: list[InputClass | None] = field(default_factory=list)
+    """Each input read in turn; `input` once these are used up."""
+    foreground_kept: list[bool] = field(default_factory=list)
+    """[V2.93] Q7: each last check's foreground handle read in turn; the same handle after."""
+    kill_flags: list[bool] = field(default_factory=list)
+    """[V2.92] W4: each kill flag read in turn; not set after."""
     request: GateRequest = field(default_factory=lambda: REQUEST)
     events: list[str] = field(default_factory=list)
     asks: list[Ask] = field(default_factory=list)
@@ -113,16 +124,28 @@ class Script:
             return self.after
         return self.request if self.recheck is None else self.recheck
 
-    def _write(self, decision: GateDecision) -> bool:  # noqa: ARG002 - the GateSteps shape
+    def write_ahead(self, decision: GateDecision) -> bool:  # noqa: ARG002 - the port's shape
         self.events.append("write_ahead")
         return self.written
 
+    def mark_acting(self, decision: GateDecision) -> bool:  # noqa: ARG002 - the port's shape
+        self.events.append("mark_acting")
+        return self.acting
+
+    def void(self, decision: GateDecision) -> None:  # noqa: ARG002 - the port's shape
+        self.events.append("void")
+
     def _input(self) -> InputClass | None:
         self.events.append("input_check")
-        return self.input
+        return self.inputs.pop(0) if self.inputs else self.input
 
-    def _void(self, decision: GateDecision) -> None:  # noqa: ARG002 - the GateSteps shape
-        self.events.append("void")
+    def _foreground(self) -> bool:
+        self.events.append("foreground_check")
+        return self.foreground_kept.pop(0) if self.foreground_kept else True
+
+    def _killed(self) -> bool:
+        self.events.append("kill_check")
+        return self.kill_flags.pop(0) if self.kill_flags else False
 
     def _dispatch(self, decision: GateDecision) -> ActionResult:
         self.events.append("dispatch")
@@ -140,9 +163,10 @@ class Script:
             foreground_at_ask=self.foreground_at_ask,
             raise_window=self._raise,
             after_yes=self._after,
-            write_ahead=self._write,
+            ledger=self,
             input_since_answer=self._input,
-            void=self._void,
+            same_foreground=self._foreground,
+            killed=self._killed,
             dispatch=self._dispatch,
         )
 
@@ -170,8 +194,15 @@ ORDER = [
     "after_yes",
     "write_ahead",
     "input_check",
+    "mark_acting",
+    "input_check",
+    "foreground_check",
+    "kill_check",
     "dispatch",
 ]
+"""[V2.92] W5, [V2.93] Q7: after the write-ahead, the input check, the acting mark, the last
+cheap check (the input, then the foreground window handle), the kill flag, the dispatch."""
+LAST_CHECK = ["input_check", "foreground_check", "kill_check"]
 
 
 def test_a_yes_runs_every_step_in_order_and_dispatches_once() -> None:
@@ -485,6 +516,131 @@ def test_generated_text_is_asked_with_the_generated_reason() -> None:
     script = Script()
     run(script, dataclasses.replace(REQUEST, text_from="agent"))
     assert "generated_text" in script.asks[0].reasons
+
+
+# ---- the last check before the dispatch ([V2.92] W4, W5; [V2.93] Q1, Q7) ----------------------
+
+
+def test_the_acting_mark_comes_after_the_input_check_and_before_the_last_check() -> None:
+    script = Script()
+    run(script)
+    after = script.events[script.events.index("write_ahead") + 1 :]
+    assert after == ["input_check", "mark_acting", *LAST_CHECK, "dispatch"]
+
+
+def test_input_before_the_acting_mark_voids_without_marking_acting() -> None:
+    script = Script(input="takeover")
+    run(script)
+    assert "mark_acting" not in script.events
+
+
+@pytest.mark.parametrize("who", ["takeover", "other_steer_input"])
+def test_input_at_the_last_check_voids_the_record_and_dispatches_nothing(who: InputClass) -> None:
+    """[V2.93] Q7: input in the gap the acting write takes still stops the dispatch."""
+    script = Script(inputs=[None, who])
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", who, "stopped")
+    assert script.events[-3:] == ["mark_acting", "input_check", "void"]
+    assert script.dispatched == []
+
+
+def test_another_foreground_handle_at_the_last_check_voids_and_is_not_foreground() -> None:
+    script = Script(foreground_kept=[False])
+    end = run(script)
+    assert (end.kind, end.token) == ("refused", "not_foreground")
+    assert script.events[-2:] == ["foreground_check", "void"]
+    assert script.dispatched == []
+
+
+def test_input_and_another_handle_at_the_last_check_end_as_the_input_never_relabelled() -> None:
+    """[V2.90] (3): a takeover is never relabelled, so the input is read before the handle."""
+    script = Script(inputs=[None, "takeover"], foreground_kept=[False])
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", "takeover", "stopped")
+    assert script.events.count("void") == 1
+    assert script.dispatched == []
+
+
+def test_the_kill_flag_after_the_acting_mark_voids_in_process_and_ends_killed() -> None:
+    """[V2.92] W4, [V2.93] Q1: a kill handled before the dispatch call writes the void itself."""
+    script = Script(kill_flags=[True])
+    end = run(script)
+    assert (end.kind, end.token, end.status) == ("ended", "killed", "stopped")
+    assert script.events[-2:] == ["kill_check", "void"]
+    assert script.dispatched == []
+
+
+def test_the_kill_flag_is_read_after_the_acting_mark_and_right_before_the_dispatch() -> None:
+    script = Script()
+    run(script)
+    kill = script.events.index("kill_check")
+    assert script.events.index("mark_acting") < kill
+    assert script.events[kill + 1] == "dispatch"
+
+
+def test_a_failed_acting_mark_ends_blocked_wal_unavailable_and_dispatches_nothing() -> None:
+    """Fail closed: the record stays open on disk, so the next start refuses ([V2.93] Q1)."""
+    script = Script(acting=False)
+    end = run(script)
+    assert (end.kind, end.status, end.token) == ("ended", "blocked", "wal_unavailable")
+    assert "void" not in script.events
+    assert script.dispatched == []
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        Script(inputs=[None, "takeover"]),
+        Script(foreground_kept=[False]),
+        Script(kill_flags=[True]),
+        Script(input="takeover"),
+    ],
+    ids=["input", "foreground", "killed", "input_before_acting"],
+)
+def test_a_yes_voided_before_the_dispatch_is_never_spent_again(script: Script) -> None:
+    consents = Consents()
+    run(script, consents=consents)
+    asked = script.asks[0].decision_id
+    assert consents.spend(decision_id=asked, action_key=KEY) is False
+
+
+def test_the_local_retry_repeats_the_last_check_and_not_the_acting_mark() -> None:
+    """[V2.92] W3: the retry repeats the last check; the one yes and the one record cover it."""
+    script = Script(results=[LEFT])
+    run(script)
+    first = script.events.index("dispatch")
+    assert script.events[first + 1 :] == [*LAST_CHECK, "dispatch"]
+    assert script.events.count("mark_acting") == 1
+
+
+@pytest.mark.parametrize(
+    ("script", "token", "status"),
+    [
+        (Script(results=[LEFT], foreground_kept=[True, False]), "not_foreground", None),
+        (Script(results=[LEFT], kill_flags=[False, True]), "killed", "stopped"),
+        (Script(results=[LEFT], inputs=[None, None, "takeover"]), "takeover", "stopped"),
+    ],
+    ids=["foreground", "killed", "input"],
+)
+def test_a_failed_last_check_before_the_retry_sends_nothing_more_and_voids_nothing(
+    script: Script, token: str, status: str | None
+) -> None:
+    """The first dispatch was called, so its record is never voided ([V2.90] (3))."""
+    end = run(script)
+    assert (end.token, end.status) == (token, status)
+    assert script.events.count("dispatch") == 1
+    assert "void" not in script.events
+    assert end.result == LEFT, "the runner closes the record with the first result"
+
+
+def test_a_dispatched_end_carries_the_last_result() -> None:
+    script = Script(results=[LEFT])
+    end = run(script)
+    assert end.result == ActionResult(verb="click", delivery=Delivery.DELIVERED_VERIFIED)
+
+
+def test_an_end_before_the_dispatch_carries_no_result() -> None:
+    assert run(Script(foreground_kept=[False])).result is None
 
 
 # ---- refusal kinds ([V2.74]) -----------------------------------------------------------------
