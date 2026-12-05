@@ -105,6 +105,7 @@ from steerai.loop2.loop import (
     RiskWhy,
     RunnerAuditReason,
     Status,
+    StepPortsMismatchError,
     SufficiencyReason,
     TaskOutcome,
     TokenUsage,
@@ -128,7 +129,7 @@ from steerai.loop2.query import (
     search_landmark_of,
     top_document_replaced,
 )
-from steerai.loop2.task import GoalSpan, Subgoal, Task, known_params
+from steerai.loop2.task import UNNAMED, GoalSpan, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
     CarrierFact,
@@ -157,6 +158,7 @@ from steerai.loop2.verify import (
     holds_words,
     judge,
     list_closed,
+    rival_field,
 )
 from steerai.orchestrator.contracts import RISKS, Risk
 from steerai.orchestrator.loop import REUSE_FRESHNESS_S
@@ -210,7 +212,8 @@ REFUSAL_KIND: Final[Mapping[str, RefusalKind]] = {
     "id_not_listed": "model",
     "intake_insufficient": "model",
     "key_missing": "model",
-    "no_strict_shape": "model",
+    "no_strict_shape": "step",
+    "send_not_typed": "model",
     "not_own_text": "model",
     "option_missing": "model",
     "page_without_param": "model",
@@ -304,6 +307,7 @@ class _ActCounts:
     not_own_text: int = 0
     evidence_taken: int = 0
     field_mismatch: int = 0
+    rival_field: int = 0
     turns_to_claim: int = 0
     repeated_words_missing: int = 0
 
@@ -449,7 +453,10 @@ def run_task(task: Task, ports: Ports) -> TaskOutcome:
     """Run `task` to an outcome. Between batch actions the watch's after observation is reused
     only when it is a full-tier read, stable and within v1's R0/R1 freshness limit
     (`REUSE_FRESHNESS_S`, its age `clock() - snapshot.taken_at`); otherwise the loop re-observes
-    ([V2.11] decision 6)."""
+    ([V2.11] decision 6). A task is step 4 exactly when its ports carry the step 4 ports; a
+    mismatch raises `StepPortsMismatchError` before anything runs ([V2.88])."""
+    if (task.step == 4) != (ports.step4 is not None):
+        raise StepPortsMismatchError
     return _Run(task, ports).go()
 
 
@@ -675,6 +682,7 @@ class _Run:
             not_own_text=self.counts.not_own_text,
             evidence_taken=self.counts.evidence_taken,
             field_mismatch=self.counts.field_mismatch,
+            rival_field=self.counts.rival_field,
             turns_to_claim=self.counts.turns_to_claim,
             repeated_words_missing=self.counts.repeated_words_missing,
             rebased_open=len(self.rebased - self.proven),
@@ -1074,12 +1082,34 @@ class _Run:
         if subgoal.closes == "page":
             self._tick(subgoal, how="claim", at=observed)
             return
+        if claim.kind == "value" and param is not None:
+            self._count_rival(subgoal, param, claim, observed)
         proofs = self.proofs.setdefault(subgoal.id, {})
         proofs[param or ""] = _Proof(claim.evidence[0], claim.kind)
         if set(proofs) >= set(subgoal.params) and self._still(subgoal, observed):
             self._tick(subgoal, how="claim", at=observed)
             return
         self._note(ClaimResult(subgoal.id, "accepted"))  # [V2.47]: one param held, not closed
+
+    def _count_rival(self, subgoal: Subgoal, param: str, claim: Claim, observed: Observed) -> None:
+        """[V2.89] (#505): a proven value claim whose cited element has a rival field is counted;
+        nothing else changes in step 3."""
+        element = self.handles.element(claim.evidence[0], observed)
+        if element is None:
+            return
+        others = (
+            s.field
+            for s in self.subgoals
+            if s.id != subgoal.id and s.field is not None and s.field != UNNAMED
+        )
+        if rival_field(
+            observed.snapshot,
+            element,
+            goal=self.task.goal,
+            value=subgoal.params[param].text,
+            other_fields=others,
+        ):
+            self.counts.rival_field += 1
 
     def _refused(  # noqa: PLR0911 - one return per refusal, in the rules' order
         self, claim: Claim, subgoal: Subgoal, param: str | None, observed: Observed
