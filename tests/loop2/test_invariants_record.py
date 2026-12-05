@@ -5,19 +5,27 @@ and never holds the subgoal; the record does. The v1 key values are pinned in
 from __future__ import annotations
 
 import dataclasses
+import itertools
 
 import pytest
 
 from steerai.loop2.claims import Phase
 from steerai.loop2.record import (
+    CLOSINGS,
+    DISPATCH_EVENTS,
+    FINDINGS,
+    OUTCOMES,
     RELEASED,
     UNNAMED_TARGET,
+    Finding,
     Kind,
     UnnamedTargetError,
     V2Record,
     admission,
+    close_dispatch,
     close_token,
     done_kind,
+    finding_outcome,
     key_for,
     key_state,
     on_kill,
@@ -458,3 +466,90 @@ def test_an_open_written_record_after_a_crash_refuses_the_next_start() -> None:
 def test_a_closed_record_is_never_voided() -> None:
     with pytest.raises(ValueError, match="void"):
         void_token(record("k-1", phase="verified"))
+
+
+# ---- the closes a dispatch makes, pure ([V2.92] W3, W4; [V2.98] A, B) -------------------------
+
+
+@pytest.mark.parametrize(
+    ("events", "closed"),
+    [
+        (["raised"], "delivery_uncertain"),
+        (["not_delivered", "raised"], "delivery_uncertain"),
+        (["delivery_uncertain"], "delivery_uncertain"),
+        (["delivered_unverified"], None),
+        (["delivered_verified"], None),
+        (["not_delivered", "delivered_verified"], None),
+        (["delivered_unverified", "killed"], "unknown"),
+        (["delivery_uncertain", "killed"], "unknown"),
+        (["not_delivered", "not_delivered"], "not_delivered"),
+        (["not_delivered", "stopped"], "not_delivered"),
+    ],
+    ids=[
+        "raised",
+        "retry_raised",
+        "uncertain",
+        "delivered_unverified_left_acting",
+        "delivered_verified_left_acting",
+        "retry_delivered_left_acting",
+        "kill_after_the_call",
+        "kill_after_an_uncertain_call",
+        "two_sent_nothing",
+        "retry_stopped",
+    ],
+)
+def test_a_dispatch_closes_by_its_events(events: list[str], closed: str | None) -> None:
+    """A raised call may have acted; a kill seen after the call is unknown; only two sends
+    that provably sent nothing, or one and a stopped retry, release; a delivered dispatch is
+    left acting (None) for the runner's single close."""
+    assert close_dispatch(events) == closed
+
+
+def test_the_dispatch_close_is_total_and_never_releases_by_default() -> None:
+    """[V2.98] A: every sequence maps to an outcome (or acting); a sequence not listed maps to
+    unknown, never a released outcome."""
+    alphabet = sorted(DISPATCH_EVENTS)
+    released = {seq for seq, out in CLOSINGS.items() if out in RELEASED}
+    assert released == {("not_delivered", "not_delivered"), ("not_delivered", "stopped")}
+    for length in range(5):
+        for seq in itertools.product(alphabet, repeat=length):
+            closed = close_dispatch(seq)
+            assert closed is None or closed in OUTCOMES
+            if seq not in CLOSINGS:
+                assert closed == "unknown", seq
+            if closed in RELEASED:
+                assert seq in released
+
+
+def test_no_events_is_unknown_not_a_void() -> None:
+    """A void (no call made) is the gate's own write, never inferred from an empty record."""
+    assert close_dispatch([]) == "unknown"
+
+
+# ---- operator findings ([V2.93] Q1, [V2.98] D) -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("finding", "state"),
+    [
+        ("sent_once", "done"),
+        ("not_sent", "fresh"),
+        ("cannot_tell", "unsettled"),
+        ("sent_more_than_once", "done"),
+        ("accepted_unknown", "done"),
+    ],
+)
+def test_a_finding_sets_the_records_part_of_the_key_state(finding: Finding, state: str) -> None:
+    effective = finding_outcome(finding, "unknown")
+    assert key_state([effective]) == state
+    assert (start_refusal([(record("k-1"), effective)]) is None) is (state != "unsettled")
+
+
+def test_the_findings_are_a_closed_set() -> None:
+    assert {
+        "sent_once",
+        "not_sent",
+        "cannot_tell",
+        "sent_more_than_once",
+        "accepted_unknown",
+    } == FINDINGS

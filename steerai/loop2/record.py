@@ -48,6 +48,52 @@ OUTCOMES: Final = (
 )
 """Every outcome a record may close with: the released and done ones, v1's two uncertain
 deliveries (§3.4 step 11) and `close_token`'s unsettled ones."""
+Finding = Literal["sent_once", "not_sent", "cannot_tell", "sent_more_than_once", "accepted_unknown"]
+"""[V2.98] D: what the operator found about an unsettled record (the clear command)."""
+FINDINGS: Final = frozenset(get_args(Finding))
+_FINDING_OUTCOMES: Final[dict[str, str]] = {
+    "sent_once": "operator_done",
+    "sent_more_than_once": "operator_done",
+    "accepted_unknown": "operator_accepted",
+    "not_sent": "operator_released",
+}
+"""The outcome a record counts as in its key's state once a finding stands on it;
+`cannot_tell` keeps the record's own. Never an outcome a record closes with, and never evidence
+for a subgoal."""
+KEY_DONE: Final = DONE | frozenset({"operator_done", "operator_accepted"})
+KEY_RELEASED: Final = RELEASED | frozenset({"operator_released"})
+DispatchEvent = Literal[
+    "raised",
+    "delivery_uncertain",
+    "not_delivered",
+    "delivered_unverified",
+    "delivered_verified",
+    "killed",
+    "stopped",
+]
+"""[V2.98] A: what the gate saw after `acting`, in order: each call's delivery (or that it
+raised), `killed` (the kill flag seen after a call), `stopped` (the retry's check failed)."""
+DISPATCH_EVENTS: Final = frozenset(get_args(DispatchEvent))
+
+
+def _closings() -> dict[tuple[str, ...], str | None]:
+    table: dict[tuple[str, ...], str | None] = {
+        ("not_delivered", "not_delivered"): "not_delivered",
+        ("not_delivered", "stopped"): "not_delivered",
+    }
+    for first in ((), ("not_delivered",)):
+        table[(*first, "raised")] = "delivery_uncertain"
+        table[(*first, "delivery_uncertain")] = "delivery_uncertain"
+        table[(*first, "delivery_uncertain", "killed")] = "unknown"
+        for delivered in ("delivered_unverified", "delivered_verified"):
+            table[(*first, delivered)] = None
+            table[(*first, delivered, "killed")] = "unknown"
+    return table
+
+
+CLOSINGS: Final = _closings()
+"""[V2.92] W3, W4, [V2.98] A, B: every listed sequence and its close; None leaves the record
+`acting` for the runner's single close with the effect's outcome."""
 CAUTION_ONLY: Final = frozenset({"no_effect"})
 """[V2.93] Q3: after a real dispatch, only a caution key is released by what was observed."""
 WEAK_ONLY: Final = frozenset({"focus", "own_state", "frame_changed"})
@@ -152,9 +198,9 @@ def key_state(outcomes: Iterable[str | None]) -> KeyState:
     is done, else `unsettled` when any is not released (an open record included), else `fresh`
     (every record released, or none). A released outcome never replaces an unsettled one."""
     seen = list(outcomes)
-    if any(outcome in DONE for outcome in seen):
+    if any(outcome in KEY_DONE for outcome in seen):
         return "done"
-    if any(outcome not in RELEASED for outcome in seen):
+    if any(outcome not in KEY_RELEASED for outcome in seen):
         return "unsettled"
     return "fresh"
 
@@ -166,9 +212,24 @@ def start_refusal(records: Sequence[tuple[V2Record, str | None]]) -> StartRefusa
     for record, outcome in records:
         by_key.setdefault(record.action_key, []).append(outcome)
     for record, outcome in records:
-        if outcome not in RELEASED and key_state(by_key[record.action_key]) == "unsettled":
+        if outcome not in KEY_RELEASED and key_state(by_key[record.action_key]) == "unsettled":
             return StartRefusal(token=UNSETTLED, verb=record.verb, role=record.role)
     return None
+
+
+def finding_outcome(finding: str | None, outcome: str | None) -> str | None:
+    """What a record counts as in its key's state ([V2.98] D): its own outcome, or the
+    finding's once one other than `cannot_tell` stands on it."""
+    if finding is None:
+        return outcome
+    return _FINDING_OUTCOMES.get(finding, outcome)
+
+
+def close_dispatch(events: Sequence[str]) -> str | None:
+    """[V2.98] A: the close the gate's adapter writes after `acting`, from what it saw. Total:
+    a sequence not in `CLOSINGS` is `unknown`, never a released outcome. None: delivered, left
+    `acting` for the runner. A void (no call made) is not here: the gate writes it itself."""
+    return CLOSINGS.get(tuple(events), "unknown")
 
 
 def close_token(report: EffectReport, *, kind: Kind, full_hold: bool) -> str:

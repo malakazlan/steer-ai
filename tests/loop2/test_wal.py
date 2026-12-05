@@ -10,18 +10,28 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
 
-from steerai.action.dispositions import Delivery
 from steerai.loop2 import wal
-from steerai.loop2.record import UNSETTLED, Kind, StartRefusal, V2Record, key_for
+from steerai.loop2.record import (
+    UNSETTLED,
+    Finding,
+    Kind,
+    StartRefusal,
+    V2Record,
+    close_dispatch,
+    key_for,
+)
 from steerai.loop2.wal import (
     Codec,
     V2Ledger,
     WalError,
+    clear,
+    findings,
     ledger_path,
     retire,
     start,
@@ -544,8 +554,8 @@ def _decoded(path: Path) -> list[dict[str, object]]:
 def test_nothing_on_disk_is_clear_text(ledger: V2Ledger) -> None:
     _write(ledger, FIELD, text=TYPED)
     raw = ledger.path.read_bytes()
-    for clear in (TYPED, "Search", "Button", "s1", "type"):
-        assert clear.encode() not in raw
+    for plain in (TYPED, "Search", "Button", "s1", "type"):
+        assert plain.encode() not in raw
 
 
 def test_a_record_keeps_the_key_not_the_typed_text(ledger: V2Ledger) -> None:
@@ -814,155 +824,52 @@ def test_what_the_live_path_refuses_replay_refuses(tmp_path: Path, name: str) ->
         start(root, "t-1", codec=FAKE)
 
 
-# ---- the guarded dispatch ([V2.92] W3, W4, W5; [V2.93] Q1, Q7) --------------------------------
+# ---- the closes a dispatch makes, through the basic writes ([V2.98] A, B) -------------------
 
 
-class _Gate:
-    """The checks the dispatch runs, scripted: `clear` answers per call; `kill_at` sets the kill
-    flag at the named moment; the send returns the scripted deliveries in order."""
-
-    def __init__(
-        self,
-        ledger: V2Ledger,
-        *,
-        clear: list[bool] | None = None,
-        deliveries: list[Delivery | Exception] | None = None,
-        kill_at: str | None = None,
-    ) -> None:
-        self.ledger = ledger
-        self.clear_answers = list(clear or [])
-        self.deliveries = list(deliveries or [Delivery.DELIVERED_UNVERIFIED])
-        self.kill_at = kill_at
-        self.flag = False
-        self.trace: list[str] = []
-
-    def _phase_on_disk(self) -> str:
-        return str(_decoded(self.ledger.path)[-1]["e"])
-
-    def clear(self) -> bool:
-        self.trace.append(f"check:{self._phase_on_disk()}")
-        if self.kill_at == "second_check" and self._phase_on_disk() == "acting":
-            self.flag = True
-        return self.clear_answers.pop(0) if self.clear_answers else True
-
-    def killed(self) -> bool:
-        return self.flag
-
-    def send(self) -> Delivery:
-        self.trace.append(f"send:{self._phase_on_disk()}")
-        if self.kill_at == "during_send":
-            self.flag = True
-        out = self.deliveries.pop(0)
-        if isinstance(out, Exception):
-            raise out
-        return out
-
-    def run(self, record: V2Record) -> wal.Dispatched:
-        return self.ledger.dispatch(record, clear=self.clear, killed=self.killed, send=self.send)
-
-
-def test_the_dispatch_checks_before_and_after_acting_then_sends(ledger: V2Ledger) -> None:
-    """W5, Q7: input check, `acting` on disk, second check, the dispatch call."""
-    gate = _Gate(ledger)
-    out = gate.run(_write(ledger))
-    assert gate.trace == ["check:write", "check:acting", "send:acting"]
-    assert (out.called, out.delivery, out.record.phase) == (True, "delivered_unverified", "acting")
-
-
-def test_input_before_acting_voids_the_written_record(ledger: V2Ledger) -> None:
-    gate = _Gate(ledger, clear=[False])
-    record = _write(ledger)
-    out = gate.run(record)
-    assert gate.trace == ["check:write"]
-    assert (out.called, out.delivery) == (False, None)
-    assert ledger.admit(record.action_key, "R2") == "fresh"
-    assert [e["e"] for e in _decoded(ledger.path)][1:] == ["write", "void"]
-
-
-def test_input_after_acting_voids_and_never_dispatches(ledger: V2Ledger) -> None:
-    """Q7: input in the gap between the acting write and the dispatch call still stops it."""
-    gate = _Gate(ledger, clear=[True, False])
-    record = _write(ledger)
-    out = gate.run(record)
-    assert gate.trace == ["check:write", "check:acting"]
-    assert not out.called
-    assert [e["e"] for e in _decoded(ledger.path)][1:] == ["write", "acting", "void"]
-    assert ledger.admit(record.action_key, "R2") == "fresh"
-    assert ledger.refusal() is None
-
-
-def test_the_kill_seen_after_acting_voids_and_never_dispatches(ledger: V2Ledger) -> None:
-    """W4: the flag is checked after `acting` and immediately before the dispatch."""
-    gate = _Gate(ledger, kill_at="second_check")
-    out = gate.run(_write(ledger))
-    assert not out.called
-    assert all(not step.startswith("send") for step in gate.trace)
-    assert [e["e"] for e in _decoded(ledger.path)][-1] == "void"
-
-
-def test_a_dispatch_that_went_out_before_the_kill_closes_unknown(ledger: V2Ledger) -> None:
-    """W4: never `not_dispatched` once the dispatch call was made."""
-    gate = _Gate(ledger, kill_at="during_send")
-    record = _write(ledger)
-    out = gate.run(record)
-    assert out.called
-    assert _decoded(ledger.path)[-1] == {"v": 1, "e": "outcome", "seq": 0, "outcome": "unknown"}
-    assert ledger.admit(record.action_key, "R2") == "confirm"
-
-
-def test_an_errored_invoke_is_delivery_uncertain_and_never_retried(ledger: V2Ledger) -> None:
-    """W3: an invoke that errored or timed out may have acted."""
-    gate = _Gate(ledger, deliveries=[TimeoutError("invoke"), Delivery.DELIVERED_VERIFIED])
-    record = _write(ledger)
-    with pytest.raises(TimeoutError):
-        gate.run(record)
-    assert [step for step in gate.trace if step.startswith("send")] == ["send:acting"]
-    assert _decoded(ledger.path)[-1]["outcome"] == "delivery_uncertain"
-    assert ledger.admit(record.action_key, "R2") == "confirm"
-
-
-def test_an_uncertain_delivery_closes_the_record_and_is_never_retried(ledger: V2Ledger) -> None:
-    gate = _Gate(ledger, deliveries=[Delivery.DELIVERY_UNCERTAIN, Delivery.DELIVERED_VERIFIED])
-    out = gate.run(_write(ledger))
-    assert (out.delivery, out.record.phase) == ("delivery_uncertain", "verified")
-    assert len([step for step in gate.trace if step.startswith("send")]) == 1
-
-
-def test_a_send_that_provably_sent_nothing_is_retried_once_after_the_check(
+def test_a_retry_stopped_after_nothing_was_sent_closes_by_an_outcome_event(
     ledger: V2Ledger,
 ) -> None:
-    """W3: the retry repeats the last check and the one yes covers it: one record, no new
-    write-ahead."""
-    gate = _Gate(ledger, deliveries=[Delivery.NOT_DELIVERED, Delivery.DELIVERED_VERIFIED])
-    out = gate.run(_write(ledger))
-    assert gate.trace == [
-        "check:write",
-        "check:acting",
-        "send:acting",
-        "check:acting",
-        "send:acting",
+    """[V2.98] B: the call was made and provably sent nothing, then the retry's check failed:
+    `not_delivered` by an outcome event, never a void (a void means no call was made)."""
+    record = ledger.mark_acting(_write(ledger))
+    ledger.close_record(record, close_dispatch(["not_delivered", "stopped"]) or "")
+    assert _decoded(ledger.path)[-1] == {
+        "v": 1,
+        "e": "outcome",
+        "seq": 0,
+        "outcome": "not_delivered",
+    }
+    assert ledger.admit(record.action_key, "R2") == "fresh"
+
+
+def test_a_void_and_a_not_delivered_stay_distinct_on_disk(tmp_path: Path) -> None:
+    ledger = _open(tmp_path)
+    ledger.void(ledger.mark_acting(_write(ledger)))
+    ledger.close_record(ledger.mark_acting(_write(ledger)), "not_delivered")
+    ledger.close()
+    assert [e["e"] for e in _decoded(ledger_path(tmp_path, "t-1"))][1:] == [
+        "write",
+        "acting",
+        "void",
+        "write",
+        "acting",
+        "outcome",
     ]
-    assert out.delivery == "delivered_verified"
-    assert [e["e"] for e in _decoded(ledger.path)][1:] == ["write", "acting"]
 
 
-def test_a_retry_stopped_by_the_check_is_voided(ledger: V2Ledger) -> None:
-    gate = _Gate(ledger, clear=[True, True, False], deliveries=[Delivery.NOT_DELIVERED])
-    record = _write(ledger)
-    out = gate.run(record)
-    assert [e["e"] for e in _decoded(ledger.path)][-1] == "void"
-    assert ledger.admit(record.action_key, "R2") == "fresh"
-    assert out.delivery is None
+def test_a_kill_seen_after_the_call_closes_unknown(ledger: V2Ledger) -> None:
+    record = ledger.mark_acting(_write(ledger))
+    ledger.close_record(record, close_dispatch(["delivered_unverified", "killed"]) or "")
+    assert ledger.admit(record.action_key, "R2") == "confirm"
 
 
-def test_two_sends_that_sent_nothing_close_not_delivered_and_release(ledger: V2Ledger) -> None:
-    """[V2.93] Q3: `not_delivered` as a first outcome releases either kind."""
-    gate = _Gate(ledger, deliveries=[Delivery.NOT_DELIVERED, Delivery.NOT_DELIVERED])
-    record = _write(ledger, kind="commit")
-    out = gate.run(record)
-    assert out.delivery == "not_delivered"
-    assert _decoded(ledger.path)[-1]["outcome"] == "not_delivered"
-    assert ledger.admit(record.action_key, "R2") == "fresh"
+def test_a_delivered_dispatch_is_left_acting_for_one_close(ledger: V2Ledger) -> None:
+    """W3: the first attempt is never closed before the retry; the runner closes once."""
+    record = ledger.mark_acting(_write(ledger))
+    assert close_dispatch(["not_delivered", "delivered_unverified"]) is None
+    assert all(e["e"] != "outcome" for e in _decoded(ledger.path))
+    ledger.close_record(record, "delivered")
 
 
 # ---- the kill ([V2.92] W4; [V2.93] Q1) ---------------------------------------------------------
@@ -1141,15 +1048,6 @@ def test_an_unknown_decision_id_names_no_record(ledger: V2Ledger) -> None:
         ledger.record_for("d-999999999999")
 
 
-def test_a_retry_never_closes_the_first_attempt(ledger: V2Ledger) -> None:
-    """W3: the record stays open across the retry; the runner closes it once afterwards."""
-    gate = _Gate(ledger, deliveries=[Delivery.NOT_DELIVERED, Delivery.DELIVERED_UNVERIFIED])
-    out = gate.run(_write(ledger))
-    assert all(e["e"] != "outcome" for e in _decoded(ledger.path))
-    assert out.record.phase == "acting"
-    ledger.close_record(out.record, "delivered")
-
-
 @pytest.mark.parametrize("closed", ["void", "outcome"])
 def test_mark_acting_needs_a_written_record(ledger: V2Ledger, closed: str) -> None:
     record = ledger.mark_acting(_write(ledger))
@@ -1191,3 +1089,159 @@ def test_a_bare_hex_decision_id_is_accepted_and_survives_replay(tmp_path: Path) 
     again = _open(tmp_path)
     assert again.record_for("0123456789ab").decision_id == "0123456789ab"
     again.close()
+
+
+# ---- the operator clear ([V2.93] Q1, [V2.98] D) ------------------------------------------------
+
+
+def _dead_run(root: Path, task_id: str = "run-1", *, outcome: str | None = "unknown") -> str:
+    """A run that ended with one unsettled record, its process gone (the lock is free)."""
+    opened = _open(root, task_id)
+    record = opened.mark_acting(_write(opened))
+    if outcome is not None:
+        opened.close_record(record, outcome)
+    opened.close()
+    return ledger_path(root, task_id).stem
+
+
+@pytest.mark.parametrize(
+    ("finding", "state", "starts"),
+    [
+        ("sent_once", "done", True),
+        ("not_sent", "fresh", True),
+        ("cannot_tell", "confirm", False),
+        ("sent_more_than_once", "done", True),
+        ("accepted_unknown", "done", True),
+    ],
+)
+def test_each_finding_sets_the_keys_state_and_the_start(
+    tmp_path: Path, finding: Finding, state: str, starts: bool
+) -> None:
+    stem = _dead_run(tmp_path)
+    clear(tmp_path, stem, 0, finding, codec=FAKE, who="operator1")
+    again = start(tmp_path, "run-2", codec=FAKE)
+    assert isinstance(again, V2Ledger) is starts
+    if isinstance(again, V2Ledger):
+        again.close()
+    own = start(tmp_path, "run-1", codec=FAKE) if starts else None
+    if isinstance(own, V2Ledger):
+        key = own.key_for(act("click", target=SEND.id), SEND, text=None)
+        expected = {"done": "done", "fresh": "fresh"}[state]
+        assert own.admit(key, "R2") == expected
+        own.close()
+
+
+def test_a_finding_clears_an_open_record_a_process_death_left(tmp_path: Path) -> None:
+    stem = _dead_run(tmp_path, outcome=None)
+    clear(tmp_path, stem, 0, "not_sent", codec=FAKE, who="operator1")
+    _open(tmp_path, "run-2").close()
+
+
+def test_a_finding_is_an_operator_event_with_who_and_when(tmp_path: Path) -> None:
+    stem = _dead_run(tmp_path)
+    clear(tmp_path, stem, 0, "sent_once", codec=FAKE, who="operator1")
+    event = _decoded(tmp_path / f"{stem}.v2wal")[-1]
+    assert (event["e"], event["seq"], event["finding"], event["who"]) == (
+        "operator",
+        0,
+        "sent_once",
+        "operator1",
+    )
+    assert str(event["when"]).endswith("Z")
+
+
+def test_the_default_who_is_the_os_user_name(tmp_path: Path) -> None:
+    stem = _dead_run(tmp_path)
+    clear(tmp_path, stem, 0, "cannot_tell", codec=FAKE)
+    assert _decoded(tmp_path / f"{stem}.v2wal")[-1]["who"]
+
+
+def test_a_breach_and_an_accepted_unknown_are_counted_apart(tmp_path: Path) -> None:
+    first = _dead_run(tmp_path, "run-1")
+    clear(tmp_path, first, 0, "sent_more_than_once", codec=FAKE, who="op")
+    second = _dead_run(tmp_path, "run-2")
+    clear(tmp_path, second, 0, "accepted_unknown", codec=FAKE, who="op")
+    rows = {r.ledger: r for r in findings(tmp_path, codec=FAKE)}
+    assert (rows[first].breach, rows[first].accepted) == (True, False)
+    assert (rows[second].breach, rows[second].accepted) == (False, True)
+
+
+def test_cannot_tell_may_be_followed_by_a_finding_and_nothing_else_may(tmp_path: Path) -> None:
+    stem = _dead_run(tmp_path)
+    clear(tmp_path, stem, 0, "cannot_tell", codec=FAKE, who="op")
+    clear(tmp_path, stem, 0, "sent_once", codec=FAKE, who="op")
+    with pytest.raises(WalError, match="record_refused"):
+        clear(tmp_path, stem, 0, "not_sent", codec=FAKE, who="op")
+
+
+@pytest.mark.parametrize("outcome", ["delivered_verified", "no_effect"])
+def test_a_settled_record_takes_no_finding(tmp_path: Path, outcome: str) -> None:
+    opened = _open(tmp_path, "run-1")
+    opened.close_record(opened.mark_acting(_write(opened, kind="caution")), outcome)
+    opened.close()
+    with pytest.raises(WalError, match="record_refused"):
+        clear(tmp_path, ledger_path(tmp_path, "run-1").stem, 0, "not_sent", codec=FAKE)
+
+
+def test_the_clear_refuses_while_the_owning_process_holds_the_ledger(ledger: V2Ledger) -> None:
+    ledger.close_record(ledger.mark_acting(_write(ledger)), "unknown")
+    size = ledger.path.stat().st_size
+    with pytest.raises(WalError, match="ledger_locked"):
+        clear(ledger.path.parent, ledger.path.stem, 0, "not_sent", codec=FAKE, who="op")
+    assert ledger.path.stat().st_size == size
+
+
+def test_a_finding_off_the_closed_set_is_refused(tmp_path: Path) -> None:
+    stem = _dead_run(tmp_path)
+    with pytest.raises(WalError, match="record_refused"):
+        clear(tmp_path, stem, 0, "probably_fine", codec=FAKE, who="op")  # type: ignore[arg-type]  # the closed set, tested
+
+
+def test_a_cleared_record_takes_no_more_writes(tmp_path: Path) -> None:
+    stem = _dead_run(tmp_path, outcome=None)
+    clear(tmp_path, stem, 0, "cannot_tell", codec=FAKE, who="op")
+    with ledger_path(tmp_path, "run-1").open("ab") as handle:
+        handle.write(_event(e="outcome", seq=0, outcome="delivered"))
+    with pytest.raises(WalError, match="ledger_unreadable"):
+        unsettled(tmp_path, "run-1", codec=FAKE)
+
+
+def test_a_finding_is_never_evidence_for_a_subgoal(tmp_path: Path) -> None:
+    """A key done by a finding is not a done record: a re-ask is never `done_already`."""
+    stem = _dead_run(tmp_path)
+    clear(tmp_path, stem, 0, "sent_once", codec=FAKE, who="op")
+    own = _open(tmp_path, "run-1")
+    key = own.key_for(act("click", target=SEND.id), SEND, text=None)
+    assert own.done_kind(key, content=None) == ("done_other_content", "limit")
+    own.close()
+
+
+def test_the_clear_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    stem = _dead_run(tmp_path)
+    argv = ["--clear", stem, "--seq", "0", "--finding", "not_sent", "--ledger-dir", str(tmp_path)]
+    assert wal.main(argv, codec=FAKE) == 0
+    assert json.loads(capsys.readouterr().out) == {"ledger": stem, "seq": 0, "finding": "not_sent"}
+    _open(tmp_path, "run-2").close()
+
+
+# ---- only the loop thread writes ([V2.92] W4, [V2.98]) ----------------------------------------
+
+
+@pytest.mark.parametrize("write", ["settle_on_kill", "write_ahead"])
+def test_a_write_from_another_thread_is_refused(ledger: V2Ledger, write: str) -> None:
+    if write == "settle_on_kill":
+        _write(ledger)
+    size = ledger.path.stat().st_size
+    caught: list[BaseException] = []
+
+    def other() -> None:
+        try:
+            ledger.settle_on_kill() if write == "settle_on_kill" else _write(ledger)
+        except WalError as exc:
+            caught.append(exc)
+
+    worker = threading.Thread(target=other)
+    worker.start()
+    worker.join(timeout=30)
+    assert [getattr(e, "token", None) for e in caught] == ["wrong_thread"]
+    assert ledger.path.stat().st_size == size
