@@ -27,14 +27,22 @@ reads by tier.
 
 The number of polls is bounded by `deadline_s / poll_s` (plus that one read) whatever the clock
 does.
+
+Full hold ([V2.171] Q-A, [V2.172] (1), packet 4c.4d O1), default off: a submit watch that never
+ends early on a conclusive report, holds to the deadline, and returns every read of the hold
+(`HeldWatch`): each poll and full read in order with its report and time, which read is the
+final full read, whether that read was stable and the screen had stopped changing, and the
+error code when the final full read failed. A full read that fails earlier in the hold raises,
+as it does off. Off, the watch is unchanged and returns a plain `Watched`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Literal
 
+from steerai.errors import ErrorCode, SteerError
 from steerai.world.effects import EffectClass, EffectReport, Observed, observe, poll_tier
 from steerai.world.reads import ReadCost, ReadMeter
 
@@ -101,6 +109,42 @@ class Watched:
     report, so a re-run can log when the navigation arrived; None otherwise."""
     read_cost: ReadCost = field(default_factory=ReadCost)
     """[V2.34] the polls and full reads this watch made: count and milliseconds by tier."""
+
+
+@dataclass(frozen=True, slots=True)
+class HoldRead:
+    """[V2.171] Q-A: one read of a full hold, in the order it completed."""
+
+    tier: Literal["poll", "full"]
+    report: EffectReport
+    """The read against `before` (a poll against `before` seen through the poll tier)."""
+    seen: Observed
+    at_ms: int
+    """When the read completed, from the watch's start."""
+
+
+@dataclass(frozen=True, slots=True)
+class HeldWatch(Watched):
+    """[V2.171] Q-A, [V2.172] (1): a full hold's result. `report` and `after` are the final full
+    read's, or the last poll's when that read failed. It carries the facts; the verdict judges
+    them (4c.4d2)."""
+
+    reads: tuple[HoldRead, ...] = field(kw_only=True)
+    """Every read of the hold, poll and full, in order."""
+    final: int | None = field(kw_only=True)
+    """The index in `reads` of the final full read; None when it failed (`full_error`)."""
+    final_stable: bool = field(kw_only=True)
+    """The final read's snapshot was stable and not growing."""
+    still_changing: bool = field(kw_only=True)
+    """The last poll of the hold saw a change: the screen had not stopped at the deadline."""
+    full_error: ErrorCode | None = field(kw_only=True)
+    """The error code of the final full read when it failed; None when it was read."""
+
+    def __post_init__(self) -> None:
+        if (self.final is None) == (self.full_error is None):
+            raise ValueError("a held watch has a final full read or its error, never both")
+        if self.final is not None and self.reads[self.final].tier != "full":
+            raise ValueError("the final read of a held watch is a full read")
 
 
 def _signature(seen: Observed) -> Signature:
@@ -181,6 +225,11 @@ class _State:
         self.probed_at, self.since_quiet = at, 1
         self.weak_reads += 1
 
+    def kept(self, at: float) -> None:
+        """A full hold's quiet-window full read completed at `at` and was conclusive: the hold
+        goes on, the next quiet window starting there; not a weak read."""
+        self.probed_at, self.since_quiet = at, 1
+
     def ends(
         self, report: EffectReport, old: Observed, new: Observed, at: float, *, submit: bool
     ) -> bool:
@@ -209,8 +258,30 @@ class _State:
             cost,
         )
 
+    def held(  # noqa: PLR0913 - the final read's facts, keyword-only past the result's
+        self,
+        report: EffectReport,
+        after: Observed,
+        cost: ReadCost,
+        reads: list[HoldRead],
+        *,
+        still: bool,
+        error: ErrorCode | None,
+    ) -> HeldWatch:
+        plain = self.result(report, after, cost, timed_out=True)
+        return HeldWatch(
+            *(getattr(plain, f.name) for f in fields(Watched)),
+            reads=tuple(reads),
+            final=None if error is not None else len(reads) - 1,
+            final_stable=after.snapshot.stable and not after.growing,
+            still_changing=still,
+            full_error=error,
+        )
 
-def watch(  # noqa: PLR0913 - the action's facts and the injected clock, keyword-only
+
+# PLR0912, PLR0915: the full hold's few branches sit beside the default path's, which is kept
+# as it was line for line (step 3 and v1 run it).
+def watch(  # noqa: PLR0912, PLR0913, PLR0915 - the action's facts and the clock, keyword-only
     read: Callable[[], Observed],
     before: Observed,
     *,
@@ -226,13 +297,18 @@ def watch(  # noqa: PLR0913 - the action's facts and the injected clock, keyword
     full: Callable[[Observed], Observed] | None = None,
     trigger: bool = False,
     submit: bool = False,
+    full_hold: bool = False,
 ) -> Watched:
     """The effect of the action just sent, against `before` (see the module doc). `submit`
-    ([V2.28] 1) holds for a conclusive report and needs `full`; `trigger` alone does not."""
+    ([V2.28] 1) holds for a conclusive report and needs `full`; `trigger` alone does not.
+    `full_hold` (a submit only) returns a `HeldWatch` (see the module doc)."""
     if poll_s <= 0 or settle_s < 0 or deadline_s <= 0:
         raise ValueError("watch needs a positive poll and deadline and a settle window >= 0")
     if submit and full is None:
         raise ValueError("a submit watch needs the full read")
+    if full_hold and not submit:
+        raise ValueError("a full hold is a submit watch")
+    reads: list[HoldRead] | None = [] if full_hold else None
     holding = trigger or submit
 
     def judge(old: Observed, new: Observed) -> EffectReport:
@@ -261,6 +337,8 @@ def watch(  # noqa: PLR0913 - the action's facts and the injected clock, keyword
         seen = meter.timed(read)
         report = judge(baseline(seen), seen)
         elapsed = clock() - start
+        if reads is not None:
+            reads.append(HoldRead("poll", report, seen, _ms(elapsed)))
         state.saw(report, elapsed, "poll")
         polled_ends = holding and state.ends(report, baseline(seen), seen, elapsed, submit=submit)
         moved, restarts = screen.update(seen, baseline(seen))
@@ -278,17 +356,60 @@ def watch(  # noqa: PLR0913 - the action's facts and the injected clock, keyword
             done = clock() - start
             checked_report = judge(before, checked)
             state.saw(checked_report, done, "full")
+            if reads is not None:
+                reads.append(HoldRead("full", checked_report, checked, _ms(done)))
             if state.ends(checked_report, before, checked, done, submit=submit):
-                return state.result(checked_report, checked, meter.cost(), timed_out=False)
-            state.probed(done)
+                if reads is None:
+                    return state.result(checked_report, checked, meter.cost(), timed_out=False)
+                state.kept(done)
+            else:
+                state.probed(done)
         if elapsed >= deadline_s:
             if state.since_change != 1 or reread:
                 break
             reread = True  # [V2.34] the last poll saw a change: one more read before the guard
         sleep(poll_s)
+    if reads is not None:
+        polled = judge(baseline(seen), seen)
+        return _held_end(
+            state,
+            reads=reads,
+            before=before,
+            seen=seen,
+            polled=polled,
+            final=final,
+            meter=meter,
+            elapsed=lambda: clock() - start,
+        )
     seen, report = final(seen)
     at = clock() - start
     state.saw(report, at, "full")
     if submit:
         state.ends(report, before, seen, at, submit=True)
     return state.result(report, seen, meter.cost(), timed_out=True)
+
+
+def _held_end(  # noqa: PLR0913 - the hold's state and its injected reads
+    state: _State,
+    *,
+    reads: list[HoldRead],
+    before: Observed,
+    seen: Observed,
+    polled: EffectReport,
+    final: Callable[[Observed], tuple[Observed, EffectReport]],
+    meter: ReadMeter,
+    elapsed: Callable[[], float],
+) -> HeldWatch:
+    """The full hold's final full read on the last poll `seen` (whose report is `polled`).
+    [V2.172] (1): its failure is carried with its code, never raised, so the verdict can end
+    not proven; the result is then the last poll's."""
+    still = state.since_change == 1
+    try:
+        checked, report = final(seen)
+    except SteerError as exc:
+        return state.held(polled, seen, meter.cost(), reads, still=still, error=exc.code)
+    at = elapsed()
+    state.saw(report, at, "full")
+    state.ends(report, before, checked, at, submit=True)
+    reads.append(HoldRead("full", report, checked, _ms(at)))
+    return state.held(report, checked, meter.cost(), reads, still=still, error=None)
