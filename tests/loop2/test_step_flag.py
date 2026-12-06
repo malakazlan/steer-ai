@@ -10,14 +10,13 @@ import functools
 import inspect
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, NoReturn
 
 import pytest
 
 from steerai.loop2 import controller, ready
-from steerai.loop2.claims import MAX_EVIDENCE, Phase
+from steerai.loop2.claims import MAX_EVIDENCE
 from steerai.loop2.cli import parse_v2
-from steerai.loop2.consent import GoalRow
 from steerai.loop2.decision import (
     CHECKED_KINDS,
     NOT_IN_STEP_VERBS,
@@ -25,24 +24,25 @@ from steerai.loop2.decision import (
     STEP,
     STEP_KINDS,
     STEP_VERBS,
+    ActionDoc,
     Claim,
     Decision,
     validate,
 )
 from steerai.loop2.loop import (
-    GoalChecked,
     Reason,
     Step4Ports,
     StepPortsMismatchError,
     TaskOutcome,
 )
-from steerai.loop2.record import V2Record
+from steerai.loop2.record import Kind, V2Record
 from steerai.loop2.runner import run_task
 from steerai.loop2.task import Step, Task
-from steerai.orchestrator.contracts import GateDecision
-from steerai.orchestrator.gate import Ask
+from steerai.orchestrator.contracts import GateDecision, Risk
 from steerai.orchestrator.ledger import Admission
 from steerai.run import EXIT_USAGE, UsageError
+from steerai.world.elements import Element
+from steerai.world.model import Snapshot
 from tests.loop2.test_cli_v2 import WHERE, Run
 from tests.loop2.world_fakes import GO, World, act, decision, task
 
@@ -280,42 +280,65 @@ def test_s4_rules_raises_when_an_old_text_is_missing_or_not_unique(
 # ---- run_task: the step and the step 4 ports agree ---------------------------------------------
 
 
+def _never(*_args: object, **_kwargs: object) -> NoReturn:
+    raise AssertionError("never called in 4a.3")
+
+
 class _Ledger:
-    def admit(self, _key: str, /) -> Admission:
-        raise AssertionError("never called in 4a.3")
+    """Every `Step4Ledger` call, never called."""
 
-    def write_ahead(self, _record: V2Record, _decision: GateDecision, /) -> bool:
-        raise AssertionError("never called in 4a.3")
+    def key_for(self, action: ActionDoc, element: Element, *, text: str | None) -> str:
+        _never(action, element, text)
 
-    def mark(self, _key: str, _phase: Phase, /) -> None:
-        raise AssertionError("never called in 4a.3")
+    def admit(self, key: str, risk: Risk) -> Admission:
+        _never(key, risk)
 
-    def close(self, _key: str, _outcome: str, /) -> None:
-        raise AssertionError("never called in 4a.3")
+    def done_kind(
+        self, key: str, *, content: str | None
+    ) -> tuple[str, Literal["model_fault", "limit"]]:
+        _never(key, content)
 
+    def write_ahead(
+        self,
+        *,
+        action_key: str,
+        subgoal: str,
+        verb: str,
+        role: str,
+        before: Snapshot,
+        decision: GateDecision,
+        kind: Kind,
+        content: str | None,
+    ) -> V2Record:
+        _never(action_key, subgoal, verb, role, before, decision, kind, content)
 
-def _never_ask(_ask: Ask) -> str:
-    raise AssertionError("never called in 4a.3")
+    def mark_acting(self, record: V2Record) -> V2Record:
+        _never(record)
 
+    def void(self, record: V2Record) -> V2Record:
+        _never(record)
 
-def _never_check(_row: GoalRow) -> GoalChecked:
-    raise AssertionError("never called in 4a.3")
+    def close_record(self, record: V2Record, outcome: str) -> V2Record:
+        _never(record, outcome)
 
+    def record_for(self, decision_id: str) -> V2Record:
+        _never(decision_id)
 
-def _never_raise(_hwnd: int) -> bool:
-    raise AssertionError("never called in 4a.3")
-
-
-def _never_clock() -> float:
-    raise AssertionError("never called in 4a.3")
+    def settle_on_kill(self) -> int:
+        _never()
 
 
 STEP4 = Step4Ports(
-    ask=_never_ask,
-    goal_check=_never_check,
+    ask=_never,
+    goal_check=_never,
     ledger=_Ledger(),
-    raise_window=_never_raise,
-    ask_wait_clock=_never_clock,
+    raise_window=_never,
+    ask_wait_clock=_never,
+    keys_released=_never,
+    input_since_answer=_never,
+    foreground=_never,
+    same_foreground=_never,
+    read_editable=_never,
 )
 
 
