@@ -2749,7 +2749,12 @@ class _Run:
     def _gate_error(self, exc: SteerError) -> _End:
         """[V2.99] (2), [V2.135] Q8, packet c2b O14: a decision id the ledger already holds ends
         `blocked/decision_id_reused`; a yes that cannot be spent `stopped/gate_internal`; both
-        counted. Any other error goes up."""
+        counted. [V2.141] (8) SA-14: a ledger error during the pass (the id check's read other
+        than `record_unknown`) ends `blocked/wal_unavailable`, counted. Any other error goes
+        up."""
+        if isinstance(exc, WalError):
+            self.step4.ledger_errors += 1
+            return _End("blocked", Reason("wal_unavailable"))
         if exc.code is ErrorCode.GATE_BLOCKED and exc.message == "decision_id_reused":
             self.step4.decision_ids_reused += 1
             return _End("blocked", Reason("decision_id_reused"))

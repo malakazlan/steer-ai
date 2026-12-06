@@ -937,3 +937,21 @@ def test_a_late_answer_is_unanswered_only_when_it_is_a_yes(
     outcome = _go(gate)
     assert _end(outcome) == end
     assert _sends(gate.world) == []
+
+
+# ---- [V2.141] (8) SA-14: a ledger error at the id check ends wal_unavailable -----------------
+
+
+def test_a_ledger_error_at_the_id_check_ends_wal_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = _enter(tmp_path)
+
+    def broken(_decision_id: str) -> object:
+        raise WalError("ledger_unreadable", "the file could not be read")
+
+    monkeypatch.setattr(gate.ledger, "record_for", broken)
+    outcome = _go(gate)
+    assert _end(outcome) == ("blocked", "wal_unavailable")
+    assert _s4(outcome).ledger_errors == 1
+    assert gate.asks == []

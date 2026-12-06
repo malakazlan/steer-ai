@@ -367,9 +367,9 @@ def test_every_token_the_step_4_path_refuses_with_has_a_legend_line() -> None:
     from steerai.loop2.consent import CommitToken, RefusalToken  # noqa: PLC0415
     from steerai.loop2.history import Step4Refusal  # noqa: PLC0415
 
-    # packet c2b O18: the gate's refusals and the focus hit rule's detail ([V2.124] (d))
-    tokens = (
-        _words(CommitToken) | _words(RefusalToken) | _words(Step4Refusal) | {"focus_would_activate"}
-    )
+    # packet c2b O18: the gate's refusals ([V2.141] (8) SA-21: not `focus_would_activate`,
+    # which the model never sees)
+    tokens = _words(CommitToken) | _words(RefusalToken) | _words(Step4Refusal)
+    assert "focus_would_activate" not in SYSTEM_RULES_S4
     named = {t for t in tokens if re.search(rf"(?<![a-z_]){t}(?![a-z_])", SYSTEM_RULES_S4)}
     assert sorted(tokens - named) == []  # `not_in_step` is step 3's own "Not allowed here" line

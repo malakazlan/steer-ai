@@ -285,8 +285,7 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "refused:done_other_content: that control already sent other text; stop with blocked. "
         "refused:screen_changed_during_ask, refused:not_foreground, refused:keys_held: the "
         "page or the window changed, or a key was still held, while the person was asked; "
-        "nothing was sent; declare the send again to be asked again. focus_would_activate: a "
-        "focus there would have pressed a control; nothing was sent.\n",
+        "nothing was sent; declare the send again to be asked again.\n",
     ),
 )
 """The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present
