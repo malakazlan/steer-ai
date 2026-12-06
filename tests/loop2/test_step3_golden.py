@@ -24,7 +24,7 @@ import pytest
 from pydantic import BaseModel
 
 from steerai.action.dispositions import Delivery
-from steerai.loop2 import claims, consent, runner, wal
+from steerai.loop2 import claims, consent, gate_ledger, runner, wal
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc
 from steerai.loop2.loop import TaskOutcome
 from steerai.loop2.runner import run_task
@@ -237,6 +237,8 @@ STEP_4_ENTRIES = (
     (claims, "check_content"),
     (wal, "start"),
     (consent, "refusal_kind"),
+    (gate_ledger, "GateRecordLedger"),
+    (gate_ledger, "DispatchClose"),
 )
 STEP_4_METHODS = (
     (runner._Run, "send_record"),

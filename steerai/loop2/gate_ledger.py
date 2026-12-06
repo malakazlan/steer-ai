@@ -1,0 +1,185 @@
+"""The gate's ledger adapter and the one close after a dispatch (packet v2-step4c4c2 O2, O3;
+[V2.97] (4), [V2.98] A, B, [V2.92] W3, W4, [V2.135] Q9, [V2.136] Q9). Step 4 only.
+
+`GateRecordLedger` is `consent.GateLedger` over the v2 ledger (`loop.Step4Ledger`, a real
+`wal.V2Ledger` live): it binds the record's facts for one gate pass and turns the ledger's
+`WalError` into the gate's answers. `DispatchClose` collects what the gate saw after `acting`
+and writes the record's one close (`record.close_dispatch`); an exception after `acting`
+settles the record as a kill would (`settle_on_kill`: acting closes `unknown`).
+
+The tests are `tests/loop2/test_gate_ledger.py`, on a real ledger.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Final
+
+from steerai.action.dispositions import ActionResult, Delivery
+from steerai.loop2.loop import Step4Ledger
+from steerai.loop2.record import DispatchEvent, Kind, V2Record, close_dispatch
+from steerai.loop2.wal import WalError
+from steerai.orchestrator.contracts import GateDecision
+from steerai.world.model import Snapshot
+
+DELIVERY_EVENTS: Final[dict[Delivery, DispatchEvent]] = {
+    Delivery.NOT_DELIVERED: "not_delivered",
+    Delivery.DELIVERY_UNCERTAIN: "delivery_uncertain",
+    Delivery.DELIVERED_UNVERIFIED: "delivered_unverified",
+    Delivery.DELIVERED_VERIFIED: "delivered_verified",
+}
+"""[V2.98] A: a dispatch call's delivery as the close's event."""
+
+
+@dataclass(frozen=True)
+class RecordFacts:
+    """What the record binds beside the decision's key ([V2.97] (4), packet O2): the subgoal,
+    the verb, the target's role, the snapshot the request was built on, the record's kind, and
+    the content it carries (only its keyed digest reaches the file)."""
+
+    subgoal: str
+    verb: str
+    role: str
+    before: Snapshot
+    kind: Kind
+    content: str | None
+
+
+class GateRecordLedger:
+    """`consent.GateLedger` over the v2 ledger, for one gate pass's record."""
+
+    def __init__(self, ledger: Step4Ledger, facts: RecordFacts) -> None:
+        self._ledger = ledger
+        self._facts = facts
+        self._acting: V2Record | None = None
+        self._void_failed = 0
+        self._void_failed_pass = False
+
+    @property
+    def void_failed(self) -> int:
+        """[V2.135] Q9: how many voids the ledger refused (the record then stays open)."""
+        return self._void_failed
+
+    def void_failed_since_last(self) -> bool:
+        """[V2.136] Q9: whether a void failed since the last call; reading clears it, so the
+        runner reads it after each gate pass (a refusal end with a failed void ends the task)."""
+        failed, self._void_failed_pass = self._void_failed_pass, False
+        return failed
+
+    @property
+    def acting(self) -> V2Record | None:
+        """The record this adapter marked acting, until a void of it was written."""
+        return self._acting
+
+    def known(self, decision_id: str) -> bool:
+        """[V2.97] (5): `record_for` holds a record for `decision_id`; `record_unknown` is
+        False. Any other ledger error goes up."""
+        try:
+            self._ledger.record_for(decision_id)
+        except WalError as exc:
+            if exc.token == "record_unknown":  # noqa: S105 - a ledger token, not a secret
+                return False
+            raise
+        return True
+
+    def write_ahead(self, decision: GateDecision) -> bool:
+        """The record, phase `written`, consuming `decision`; False when the ledger refused or
+        could not write it (nothing is dispatched)."""
+        facts = self._facts
+        try:
+            self._ledger.write_ahead(
+                action_key=decision.action_key,
+                subgoal=facts.subgoal,
+                verb=facts.verb,
+                role=facts.role,
+                before=facts.before,
+                decision=decision,
+                kind=facts.kind,
+                content=facts.content,
+            )
+        except WalError:
+            return False
+        return True
+
+    def mark_acting(self, decision: GateDecision) -> bool:
+        """[V2.92] W5: the record for `decision` moves to `acting`; False when that could not
+        be written ([V2.97] (4): nothing is dispatched, the record stays open)."""
+        try:
+            self._acting = self._ledger.mark_acting(self._ledger.record_for(decision.decision_id))
+        except WalError:
+            return False
+        return True
+
+    def void(self, decision: GateDecision) -> None:
+        """[V2.90] (3): closes the record `not_delivered`. [V2.135] Q9: a refused void is
+        counted and returns, so the gate's end stands (every void in `consent._gate_pass` is
+        followed by its return: nothing is dispatched after it); the record stays open, so the
+        next start refuses."""
+        try:
+            self._ledger.void(self._ledger.record_for(decision.decision_id))
+        except WalError:
+            self._void_failed += 1
+            self._void_failed_pass = True
+            return
+        self._acting = None
+
+
+class DispatchClose:
+    """[V2.98] A, [V2.92] W3, W4: what the gate saw after `acting` for one record, in order
+    (each dispatch call's delivery, or that it raised, then `killed` or `stopped`), and the
+    record's one close. A retry is a second call into the same events: one record, one close."""
+
+    def __init__(self, ledger: Step4Ledger, gate: GateRecordLedger) -> None:
+        self._ledger = ledger
+        self._gate = gate
+        self.events: list[DispatchEvent] = []
+
+    def dispatch(
+        self, call: Callable[[GateDecision], ActionResult]
+    ) -> Callable[[GateDecision], ActionResult]:
+        """`call` with each delivery, or its raise, recorded; the raise goes up."""
+
+        def recorded(decision: GateDecision) -> ActionResult:
+            try:
+                result = call(decision)
+            except BaseException:
+                self.events.append("raised")
+                raise
+            self.events.append(DELIVERY_EVENTS[result.delivery])
+            return result
+
+        return recorded
+
+    def killed(self) -> None:
+        """The kill flag was seen after a call."""
+        self.events.append("killed")
+
+    def stopped(self) -> None:
+        """The retry's check failed after a call."""
+        self.events.append("stopped")
+
+    def close(self) -> str | None:
+        """Writes `close_dispatch(events)` on the acting record and returns it; None writes
+        nothing (delivered: the record stays acting for the runner's single close). ValueError
+        when no dispatch call was made (that branch is the gate's void, never a close)."""
+        record = self._gate.acting
+        if not self.events or record is None:
+            raise ValueError("a close needs a dispatch call on an acting record")
+        outcome = close_dispatch(self.events)
+        if outcome is not None:
+            self._ledger.close_record(record, outcome)
+        return outcome
+
+    @contextmanager
+    def settling(self) -> Iterator[None]:
+        """[V2.92] W4, [V2.93] Q1: any exception once the record is acting settles it as the
+        kill does (`settle_on_kill`: acting closes `unknown`), then goes up."""
+        finished = False
+        try:
+            yield
+            finished = True
+        finally:
+            if not finished and self._gate.acting is not None:
+                self._ledger.settle_on_kill()
