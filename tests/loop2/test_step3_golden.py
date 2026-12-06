@@ -24,7 +24,7 @@ import pytest
 from pydantic import BaseModel
 
 from steerai.action.dispositions import Delivery
-from steerai.loop2 import claims, consent, gate_ledger, runner, wal
+from steerai.loop2 import claims, consent, gate_ledger, record, runner, wal
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc
 from steerai.loop2.loop import TaskOutcome
 from steerai.loop2.runner import run_task
@@ -239,6 +239,7 @@ STEP_4_ENTRIES = (
     (consent, "refusal_kind"),
     (gate_ledger, "GateRecordLedger"),
     (gate_ledger, "DispatchClose"),
+    (record, "close_caution"),  # 4c.4c2c
 )
 STEP_4_METHODS = (
     (runner._Run, "send_record"),
@@ -263,6 +264,8 @@ STEP_4_METHODS = (
     (runner._Run, "_close_sent"),
     (runner._Run, "_count_pass"),
     (runner._Run, "_check_gate_budgets"),
+    # 4c.4c2c: the caution asks (packet c2c E1)
+    (runner._Run, "_close_caution"),
 )
 """[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 

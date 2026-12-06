@@ -7,8 +7,8 @@ not the declared send included ([V2.108] (1), [V2.109]); a declared send gets th
 ([V2.90] (1)). Then an R2 or R3 action: an unnamed target is a limit with its own token (D8,
 [V2.93] Q2, [V2.103] Q13); a page not ready is a world refusal before the ask, no strike (D5,
 [V2.102] SC-10, [V2.103] Q6). 4c.4c2b: a declared send that passes every refusal is asked; the
-person here says no (`_declined`), so nothing above R1 is dispatched; the caution routes still
-end `ask_not_wired` until 4c.4c2c (never `commit_not_in_step` on the step 4 path, [V2.88] L7)."""
+person here says no (`_declined`), so nothing above R1 is dispatched; 4c.4c2c: the caution routes
+are asked too (never `commit_not_in_step` on the step 4 path, [V2.88] L7)."""
 
 from __future__ import annotations
 
@@ -408,7 +408,8 @@ def test_a_deny_word_check_reaches_the_ask_and_is_counted() -> None:
     )
     outcome = _run4(world)
     assert _sent(world) == []
-    assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+    assert (outcome.status, outcome.reason) == ("blocked", "user_declined")  # 4c.4c2c: asked
+    assert len(gate_of(world).asks) == 1
     assert _step4(outcome).state_verb_deny == 1
 
 
@@ -631,16 +632,19 @@ def _end(outcome: TaskOutcome) -> tuple[str, str | None]:
 
 
 def test_r2_row_a_query_class_caution_enter_reaches_the_ask() -> None:
-    """A search field, R2 only because the form holds a secure field ([V2.30] (2))."""
+    """A search field, R2 only because the form holds a secure field ([V2.30] (2)). 4c.4c2c
+    (O25): one ask; a yes dispatches the one Enter and its record is closed."""
     from tests.loop2.world_fakes import PASSWORD  # noqa: PLC0415 - one row
 
     world = _search(
         act("press", key="Enter", subgoal="s2"),
         screen=observed([*QUERY_PAGE, PASSWORD], focus=FIELD.runtime_id),
     )
-    outcome = _run(world, step=4)
-    assert _sent(world) == ["type"]
-    assert _end(outcome) == ("blocked", "ask_not_wired")
+    gate = gate_for(world, answers=["yes"])
+    run_task(dataclasses.replace(task(), step=4), gate.full())
+    assert _sent(world) == ["type", "press"]
+    assert len(gate.asks) == 1
+    assert [e for e in world.events if e.startswith("close:")] == ["close:delivered"]
 
 
 def test_r2_row_an_undeclared_non_query_enter_is_commit_undeclared() -> None:
@@ -829,9 +833,10 @@ def test_r2_row_a_deny_word_choose_is_never_a_submit_so_it_is_asked() -> None:
         act("choose", target=DELETE_FILTER.id, option="All", subgoal="s2"),
         screen=observed([*QUERY_PAGE, DELETE_FILTER], focus=FIELD.runtime_id, searchbox=False),
     )
-    outcome = _run(world, step=4)
+    outcome = _run4(world)
     assert _sent(world) == ["type"]
-    assert _end(outcome) == ("blocked", "ask_not_wired")
+    assert _end(outcome) == ("blocked", "user_declined")
+    assert "state_verb_deny" in gate_of(world).asks[0].reasons
     assert _step4(outcome).state_verb_deny == 1
 
 

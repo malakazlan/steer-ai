@@ -62,6 +62,11 @@ class GateRecordLedger:
         self._void_refused = 0
 
     @property
+    def kind(self) -> Kind:
+        """The record's kind: `commit` (a declared send) or `caution` ([V2.136] Q6)."""
+        return self._facts.kind
+
+    @property
     def void_failed(self) -> int:
         """[V2.135] Q9: how many voids the ledger refused (the record then stays open)."""
         return self._void_failed
@@ -197,10 +202,20 @@ class DispatchClose:
             except BaseException:
                 self.events.append("raised")
                 raise
-            self.events.append(DELIVERY_EVENTS[result.delivery])
+            self.events.append(self._event(result))
             return result
 
         return recorded
+
+    def _event(self, result: ActionResult) -> DispatchEvent:
+        """[V2.147]: a caution call that returned not delivered after an executed step (a
+        choose that sent Expand and Collapse) is `not_delivered_stepped`, which closes
+        `unknown`; it is released only when its result carries no executed step."""
+        event = DELIVERY_EVENTS[result.delivery]
+        stepped = any(step.outcome != "skipped" for step in result.steps)
+        if event == "not_delivered" and stepped and self._gate.kind == "caution":
+            return "not_delivered_stepped"
+        return event
 
     def killed(self) -> None:
         """The kill flag was seen after a call."""

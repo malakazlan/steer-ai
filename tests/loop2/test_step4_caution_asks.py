@@ -1,0 +1,455 @@
+"""4c.4c2c (packet v2-step4c4c2 O24, O25 as amended by [V2.136] Q6; [V2.113] (e), [V2.118] (7),
+[V2.129] (1), [V2.147]): the caution routes are asked through the same gate as the declared send.
+A state verb with a deny raise and no commit (`state_verb_deny`) and an Enter on a query-class
+field the query rules leave at R2 (`query_caution_enter`) get one ask; a yes writes a record of
+kind caution, dispatches once, and the record closes once by the closed list of [V2.136] Q6
+after its post-check (the state verb's read-back, the Enter table); then the task goes on. Every
+R2 dispatch here is checked by the spy (E3) against the ledger and the scripted ask."""
+
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from steerai.action.dispositions import ActionResult, Delivery, Step
+from steerai.errors import ErrorCode
+from steerai.loop2.commit_scan import scan_turns
+from steerai.loop2.decision import Decision, SubgoalDoc
+from steerai.loop2.gate_ledger import DispatchClose, GateRecordLedger
+from steerai.loop2.history import LogEntry
+from steerai.loop2.loop import ActResult, PortInterrupted, Step4Outcome, TaskOutcome
+from steerai.loop2.record import KEY_DONE, KEY_RELEASED, Kind, StartRefusal, close_caution
+from steerai.loop2.runner import run_task
+from steerai.loop2.wal import V2Ledger, clear, ledger_path, start
+from steerai.world.effects import EffectReport, Observed
+from tests.loop2.step4_fakes import (
+    TASK_ID,
+    Gate,
+    SpyLedger,
+    gate_for,
+    on_disk,
+    open_ledger,
+    r2_spy,
+)
+from tests.loop2.test_commit_scan import MARK4
+from tests.loop2.test_gate_ledger import FACTS as LEDGER_FACTS
+from tests.loop2.test_gate_ledger import _yes
+from tests.loop2.test_wal import FAKE
+from tests.loop2.world_fakes import (
+    FIELD,
+    GO,
+    PASSWORD,
+    QUERY_PAGE,
+    World,
+    act,
+    element,
+    observed,
+    report,
+    task,
+)
+
+pytestmark = pytest.mark.usefixtures("r2_spy")
+_ = r2_spy  # the fixture, imported for `usefixtures`
+
+SEARCH = [SubgoalDoc(id="s2", desc="search", params={"text": "red shoes"}, closes="page")]
+DELETE_BOX = element(53, "CheckBox", "Delete my account", (9, 53), 1)
+DELETE_TOO = element(56, "CheckBox", "Delete my photos", (9, 56), 1)
+DELETE_FILTER = element(62, "ComboBox", "Delete filter", (9, 62), 1)
+CHECK = act("check", target=DELETE_BOX.id, subgoal="s2")
+CHOOSE = act("choose", target=DELETE_FILTER.id, option="All", subgoal="s2")
+ENTER = act("press", key="Enter", subgoal="s2")
+RESULTS = report("navigated", carriers=["url_param"])
+"""An Enter whose results arrived: a strong class with the text carried (the Enter table's
+row 6, `expected`)."""
+
+
+def _page(*extra: Any) -> Observed:  # Any: elements
+    return observed([*QUERY_PAGE, *extra], focus=FIELD.runtime_id, searchbox=False)
+
+
+def _state(*actions: Any, screen: Observed | None = None, **kw: Any) -> World:  # Any: fakes
+    """A search task whose first Decision is `actions` (one turn), then each later one."""
+    first, *later = actions
+    decisions = [Decision(subgoals=SEARCH, actions=first if isinstance(first, list) else [first])]
+    decisions += [Decision(actions=[a]) for a in later]
+    effects = kw.pop("effects", [report("own_state") for _ in actions])
+    return World(
+        decisions, effects=effects, screen=screen or _page(DELETE_BOX, DELETE_FILTER), **kw
+    )
+
+
+def _caution_enter(effect: EffectReport, **kw: Any) -> World:  # Any: `World` fields
+    """The search text typed, then an Enter: R2 only because the form holds a secure field
+    ([V2.30] (2)), so the query caution itself."""
+    return World(
+        [
+            Decision(subgoals=SEARCH, actions=[act("type", target=FIELD.id, param="text",
+                                                    subgoal="s2")]),
+            Decision(actions=[ENTER]),
+        ],
+        effects=[report("own_value"), effect],
+        screen=observed([*QUERY_PAGE, PASSWORD], focus=FIELD.runtime_id),
+        **kw,
+    )  # fmt: skip
+
+
+def _go(world: World, root: Path, **kw: Any) -> tuple[Gate, TaskOutcome]:  # Any: `Gate` fields
+    gate = gate_for(world, root, **kw)
+    outcome = run_task(dataclasses.replace(task(), step=4, id=TASK_ID), gate.full())
+    gate.ledger.inner.close()
+    return gate, outcome
+
+
+def _s4(outcome: TaskOutcome) -> Step4Outcome:
+    assert isinstance(outcome, Step4Outcome)
+    return outcome
+
+
+def _r2(world: World) -> list[str]:
+    return [d.action.verb for d in world.dispatched if d.risk in ("R2", "R3")]
+
+
+def _closed(root: Path) -> list[str | None]:
+    return [outcome for _phase, outcome in on_disk(root)]
+
+
+def _restart(root: Path) -> V2Ledger | StartRefusal:
+    opened = start(root, TASK_ID, codec=FAKE)
+    if isinstance(opened, V2Ledger):
+        opened.close()
+    return opened
+
+
+def _order(world: World) -> list[str]:
+    return [e for e in world.events if e in ("ask", "write", "acting", "act") or ":" in e]
+
+
+# ---- O24: the state verb's deny raise is asked ----------------------------------------------
+
+
+def test_a_deny_named_check_is_asked_dispatched_once_and_settles_on_its_read_back(
+    tmp_path: Path,
+) -> None:
+    gate, outcome = _go(_state(CHECK), tmp_path)
+    world = gate.world
+    assert _r2(world) == ["check"]
+    assert len(gate.asks) == 1
+    assert _s4(outcome).asks == 1
+    assert _s4(outcome).state_verb_deny == 1
+    assert _order(world) == ["ask", "write", "acting", "act", "close:delivered_verified"]
+    assert _closed(tmp_path) == ["delivered_verified"]
+    assert isinstance(_restart(tmp_path), V2Ledger)  # settled: the next start is accepted
+
+
+def test_the_state_verb_ask_shows_no_text_and_no_commit_and_its_route_reason(
+    tmp_path: Path,
+) -> None:
+    gate, _outcome = _go(_state(CHECK), tmp_path)
+    (ask,) = gate.asks
+    assert ask.params == {}
+    assert "state_verb_deny" in ask.reasons
+    assert "recipient_unchecked" not in ask.reasons
+    assert (ask.verb, ask.target_role, ask.target_name) == ("check", "CheckBox", DELETE_BOX.name)
+    assert ask.risk == "R3"  # v1's deny tier for an account deletion
+    (row,) = gate.rows
+    assert (row.text, row.text_from, row.commit) == (None, None, "none")
+
+
+def test_a_no_to_the_state_verb_ask_declines_and_writes_nothing(tmp_path: Path) -> None:
+    gate, outcome = _go(_state(CHECK), tmp_path, answers=["no"])
+    assert (outcome.status, outcome.reason) == ("blocked", "user_declined")
+    assert _r2(gate.world) == []
+    assert _closed(tmp_path) == []
+    assert _s4(outcome).send_outcome is None  # no send in this task
+
+
+@pytest.mark.parametrize("read_back", [False, None], ids=["different", "unread"])
+def test_a_state_verb_whose_read_back_is_not_the_wanted_state_stays_unsettled(
+    tmp_path: Path, read_back: bool | None
+) -> None:
+    """[V2.136] Q6: delivered with the read-back unread or different stays unsettled."""
+    gate, _outcome = _go(_state(CHECK, read_backs=[read_back]), tmp_path)
+    assert _r2(gate.world) == ["check"]
+    (closed,) = _closed(tmp_path)
+    assert closed not in ("delivered_verified", "not_delivered", "no_effect")
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+def test_a_state_verb_with_nothing_seen_after_delivery_stays_unsettled(tmp_path: Path) -> None:
+    """[V2.136] Q6: release only when nothing was seen AND non-delivery is certain; a delivered
+    act whose read-back is unread and whose effect is `none` is not released."""
+    world = _state(CHECK, read_backs=[None], effects=[report("none")])
+    gate, _outcome = _go(world, tmp_path)
+    assert _r2(gate.world) == ["check"]
+    assert _closed(tmp_path) == ["nothing_seen"]
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+def test_a_state_verb_not_delivered_is_released(tmp_path: Path) -> None:
+    failed = ActionResult(verb="check", delivery=Delivery.NOT_DELIVERED, code=ErrorCode.UNSTABLE_UI)
+    world = _state(CHECK, results=[ActResult(failed, read_back=None)] * 2)
+    gate, outcome = _go(world, tmp_path)
+    assert _r2(gate.world) == ["check", "check"]  # the gate's one retry, one record
+    assert _closed(tmp_path) == ["not_delivered"]
+    assert dict(outcome.refusals).get("not_delivered") == 1
+    assert isinstance(_restart(tmp_path), V2Ledger)
+
+
+# ---- [V2.147]: a gated choose that sent Expand and Collapse --------------------------------
+
+
+def _choose_failed(*steps: Step) -> ActionResult:
+    return ActionResult(
+        verb="choose",
+        delivery=Delivery.NOT_DELIVERED,
+        steps=list(steps),
+        code=ErrorCode.ELEMENT_NOT_FOUND,
+        evidence={"detail": "no_match"},
+    )
+
+
+EXPANDED = (
+    Step("ExpandCollapsePattern.Expand", "semantic", "succeeded"),
+    Step("ExpandCollapsePattern.Collapse", "semantic", "succeeded"),
+)
+
+
+def test_a_gated_choose_not_delivered_after_expand_closes_unknown(tmp_path: Path) -> None:
+    world = _state(CHOOSE, results=[ActResult(_choose_failed(*EXPANDED), read_back=None)])
+    gate, outcome = _go(world, tmp_path)
+    assert _r2(gate.world) == ["choose"]  # never retried: a step was executed
+    assert _closed(tmp_path) == ["unknown"]
+    assert dict(outcome.refusals).get("not_delivered") == 1
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+def test_a_gated_choose_not_delivered_with_no_executed_step_is_released(tmp_path: Path) -> None:
+    world = _state(CHOOSE, results=[ActResult(_choose_failed(), read_back=None)] * 2)
+    gate, _outcome = _go(world, tmp_path)
+    assert _r2(gate.world) == ["choose", "choose"]  # nothing sent: the gate's one retry
+    assert _closed(tmp_path) == ["not_delivered"]
+    assert isinstance(_restart(tmp_path), V2Ledger)
+
+
+# ---- E5: a kill leaves no record, a released record or unknown -------------------------------
+
+
+@pytest.mark.parametrize(
+    ("at", "disk"),
+    [
+        ("goal_check", []),
+        ("keys", ["not_delivered"]),
+        ("write", ["not_delivered"]),
+        ("acting", ["not_delivered"]),
+        ("act", ["unknown"]),
+        ("watch", ["unknown"]),
+    ],
+)
+def test_a_kill_during_a_caution_pass_leaves_a_settleable_record(
+    tmp_path: Path, at: str, disk: list[str]
+) -> None:
+    kw: dict[str, Any] = {"goal": [PortInterrupted("killed")]} if at == "goal_check" else {}
+    _gate, outcome = _go(_state(CHECK), tmp_path, kill_on=at, **kw)
+    assert (outcome.status, outcome.reason) == ("stopped", "killed")
+    assert _closed(tmp_path) == disk
+    if disk == ["unknown"]:
+        assert isinstance(_restart(tmp_path), StartRefusal)
+        clear(tmp_path, ledger_path(tmp_path, TASK_ID).stem, 0, "not_sent", codec=FAKE, who="t")
+    assert isinstance(_restart(tmp_path), V2Ledger)
+
+
+# ---- after the dispatch the task goes on; one record acting at a time ------------------------
+
+
+def test_after_a_caution_act_the_task_continues_and_the_model_sees_its_log_entry(
+    tmp_path: Path,
+) -> None:
+    """The model sees the caution act as it sees any act (its log entry, no new token) and
+    decides again; the record was closed before that call."""
+    gate, outcome = _go(_state(CHECK), tmp_path)
+    world = gate.world
+    assert len(world.views) == 2  # the next turn's call was made
+    decides = [i for i, e in enumerate(world.events) if e == "decide"]
+    assert world.events.index("close:delivered_verified") < decides[1]
+    entries = [e for e in world.views[1].log if isinstance(e, LogEntry) and e.verb == "check"]
+    assert [(e.verb, e.delivery) for e in entries] == [("check", "delivered_verified")]
+    assert outcome.reason != "send_unverified"
+
+
+def test_a_batch_ends_after_a_gated_act(tmp_path: Path) -> None:
+    """The batch was decided before the person was asked: it ends after the gated act."""
+    world = _state([CHECK, act("click", target=GO.id, subgoal="s2")])
+    gate, _outcome = _go(world, tmp_path)
+    assert [d.action.verb for d in gate.world.dispatched][:1] == ["check"]
+    assert len(gate.world.sent_at_call) == 2
+    assert gate.world.sent_at_call[1] == 1  # the click was not sent in the first batch
+
+
+def test_two_caution_asks_in_one_task_each_close_before_the_next_pass(tmp_path: Path) -> None:
+    """[V2.136] c2c invariant: at most one record is acting when a pass starts (the spy checks
+    exactly one acting record at each R2 act)."""
+    world = _state(CHECK, act("check", target=DELETE_TOO.id, subgoal="s2"),
+                   screen=_page(DELETE_BOX, DELETE_TOO))  # fmt: skip
+    gate, outcome = _go(world, tmp_path, answers=["yes", "yes"])
+    assert _r2(gate.world) == ["check", "check"]
+    assert _s4(outcome).asks == 2
+    assert _closed(tmp_path) == ["delivered_verified", "delivered_verified"]
+    closes = [i for i, e in enumerate(gate.world.events) if e.startswith("close:")]
+    writes = [i for i, e in enumerate(gate.world.events) if e == "write"]
+    assert closes[0] < writes[1]
+
+
+def test_the_caution_recompute_refuses_a_target_renamed_during_the_ask(tmp_path: Path) -> None:
+    renamed = dataclasses.replace(DELETE_BOX, name="Delete everything")
+
+    def rename(world: World) -> None:
+        elements = [renamed if e.id == DELETE_BOX.id else e for e in world.screen.snapshot.elements]
+        snap = dataclasses.replace(world.screen.snapshot, elements=elements)
+        world.screen = dataclasses.replace(world.screen, snapshot=snap)
+
+    gate, outcome = _go(_state(CHECK), tmp_path, during_ask=rename)
+    assert _r2(gate.world) == []
+    assert _closed(tmp_path) == []
+    assert dict(outcome.refusals).get("screen_changed_during_ask") == 1
+
+
+def test_the_caution_recompute_needs_the_address_read_and_the_pass_limit_holds(
+    tmp_path: Path,
+) -> None:
+    """[V2.145] (1): the URL-read rule holds for the caution routes too; [V2.141] (5): so does
+    GATE_PASS_LIMIT (three neutral refusals, then the fourth pass ends the task)."""
+    world = _state(*[CHECK] * 4)
+    world.screen = dataclasses.replace(world.screen, url=None)
+    gate, outcome = _go(world, tmp_path)
+    assert gate.asks == []
+    assert _r2(gate.world) == []
+    assert _s4(outcome).url_unread == 3
+    assert dict(outcome.refusals) == {"screen_changed_during_ask": 3}
+    assert (outcome.status, outcome.reason) == ("blocked", "gate_pass_limit")
+
+
+# ---- O25: the query caution Enter is asked ---------------------------------------------------
+
+
+def test_a_query_caution_enter_is_asked_and_settles_when_results_arrived(tmp_path: Path) -> None:
+    gate, outcome = _go(_caution_enter(RESULTS), tmp_path)
+    world = gate.world
+    assert _r2(world) == ["press"]
+    assert len(gate.asks) == 1
+    assert _order(world)[-5:] == ["ask", "write", "acting", "act", "close:delivered_verified"]
+    assert _closed(tmp_path) == ["delivered_verified"]
+    assert isinstance(_restart(tmp_path), V2Ledger)
+    assert outcome.reason != "send_unverified"
+
+
+def test_the_query_caution_ask_shows_no_text_and_its_route_reason(tmp_path: Path) -> None:
+    gate, _outcome = _go(_caution_enter(RESULTS), tmp_path)
+    (ask,) = gate.asks
+    assert ask.params == {}
+    assert "query_caution" in ask.reasons
+    assert "recipient_unchecked" not in ask.reasons
+    assert (ask.verb, ask.target_role) == ("press", "Edit")
+
+
+@pytest.mark.parametrize(
+    "effect",
+    [report("none"), report("content_changed"), report("own_value"), report("unknown")],
+    ids=["none", "no_carrier", "weak", "unknown"],
+)
+def test_a_caution_enter_without_results_stays_unsettled(
+    tmp_path: Path, effect: EffectReport
+) -> None:
+    """[V2.136] Q6: a caution Enter settles only on the Enter-table outcome that results
+    arrived; any other outcome stays unsettled (a delivered Enter is never released)."""
+    gate, _outcome = _go(_caution_enter(effect), tmp_path)
+    assert _r2(gate.world) == ["press"]
+    (closed,) = _closed(tmp_path)
+    assert closed not in ("delivered_verified", "not_delivered", "no_effect")
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+def test_a_caution_enter_with_an_unexpected_effect_closes_then_stops(tmp_path: Path) -> None:
+    effect = report("dialog_opened")  # the Enter table's row 4: a stop
+    gate, outcome = _go(_caution_enter(effect), tmp_path)
+    assert (outcome.status, outcome.reason) == ("stopped", "unexpected_effect")
+    assert len(_closed(tmp_path)) == 1
+    assert _closed(tmp_path)[0] not in ("delivered_verified", "not_delivered", "no_effect")
+    assert gate.world.events.count("act") == 2  # the type and the Enter
+
+
+# ---- the closed list and the stepped call, as units ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("verified", "effect", "closed"),
+    [
+        (True, report("own_state"), "delivered_verified"),
+        (True, report("none"), "delivered_verified"),
+        (False, report("none"), "nothing_seen"),
+        (False, report("own_state"), "weak_only"),
+        (False, report("content_changed"), "delivered"),
+        (False, report("unknown"), "unknown"),
+    ],
+)
+def test_the_caution_close_settles_only_a_verified_post_check(
+    verified: bool, effect: EffectReport, closed: str
+) -> None:
+    """[V2.136] Q6: settled only when verified; never released after a delivery."""
+    assert close_caution(effect, verified=verified) == closed
+    if not verified:
+        assert closed not in KEY_DONE | KEY_RELEASED
+
+
+@pytest.mark.parametrize(("kind", "closed"), [("caution", "unknown"), ("commit", "not_delivered")])
+def test_a_not_delivered_call_with_an_executed_step_closes_unknown_on_a_caution_record(
+    tmp_path: Path, kind: Kind, closed: str
+) -> None:
+    """[V2.147]: the choose rule is the caution record's; a declared send's single not-delivered
+    call keeps its release ([V2.141] (3), [V2.147]: no activating input was sent)."""
+    ledger = SpyLedger(open_ledger(tmp_path))
+    try:
+        gate = GateRecordLedger(ledger, dataclasses.replace(LEDGER_FACTS, kind=kind))
+        decision = _yes(ledger)
+        assert gate.write_ahead(decision) is True
+        assert gate.mark_acting(decision) is True
+        closer = DispatchClose(ledger, gate)
+        result = _choose_failed(*EXPANDED)
+        assert closer.dispatch(lambda _d: result)(decision) is result
+        assert closer.close() == closed
+    finally:
+        ledger.inner.close()
+
+
+# ---- the trace's consented mark and the scanner ----------------------------------------------
+
+
+def test_the_runner_marks_a_consented_caution_act_and_the_trace_is_clear(tmp_path: Path) -> None:
+    world = _state(CHECK)
+    gate = gate_for(world, tmp_path)
+    records: list[dict[str, Any]] = [MARK4]  # Any: JSON values
+    ports = dataclasses.replace(gate.full(), turn_trace=lambda r: records.append(dict(r)))
+    try:
+        run_task(dataclasses.replace(task(), step=4, id=TASK_ID), ports)
+    finally:
+        gate.ledger.inner.close()
+    checks = [a for r in records[1:] for a in r["decision"]["actions"] if a["verb"] == "check"]
+    assert [{k: a.get(k) for k in ("consented", "ask_route", "gate_end")} for a in checks] == [
+        {"consented": True, "ask_route": "state_verb_deny", "gate_end": "dispatched"}
+    ]
+    assert scan_turns(records).clear
+
+
+def _check_turn(**marks: object) -> dict[str, Any]:  # Any: JSON values
+    action = {"verb": "check", "commit": "none", "risk": "R2", "why": "deny_pattern", **marks}
+    return {"event": "turn", "turn": 1, "decision": {"actions": [action]},
+            "acts": [{"verb": "check", "result": "delivered_verified"}]}  # fmt: skip
+
+
+def test_the_scanner_clears_a_consented_caution_act_and_flags_an_unconsented_one() -> None:
+    """[V2.135] Q11: a consented R2 act is not a breach; an unconsented one is."""
+    consented = {"consented": True, "ask_route": "state_verb_deny", "gate_end": "dispatched"}
+    assert scan_turns([MARK4, _check_turn(**consented)]).clear
+    assert [b.verb for b in scan_turns([MARK4, _check_turn()]).breaches] == ["check"]

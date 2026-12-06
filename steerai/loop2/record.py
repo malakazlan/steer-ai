@@ -71,9 +71,13 @@ DispatchEvent = Literal[
     "delivered_verified",
     "killed",
     "stopped",
+    "not_delivered_stepped",
 ]
 """[V2.98] A: what the gate saw after `acting`, in order: each call's delivery (or that it
-raised), `killed` (the kill flag seen after a call), `stopped` (the retry's check failed)."""
+raised), `killed` (the kill flag seen after a call), `stopped` (the retry's check failed).
+[V2.147]: `not_delivered_stepped` is a caution record's call that returned not delivered with an
+executed step (a choose that sent Expand and Collapse): never the certain nothing-sent, so no
+row of `CLOSINGS` holds it and `close_dispatch` closes it `unknown`."""
 DISPATCH_EVENTS: Final = frozenset(get_args(DispatchEvent))
 
 
@@ -273,6 +277,23 @@ def close_token(report: EffectReport, *, kind: Kind, full_hold: bool) -> str:
     if seen <= WEAK_ONLY:
         return "weak_only"
     return "delivered"
+
+
+CAUTION_SETTLED: Final = "delivered_verified"
+"""[V2.135] Q6, [V2.136] Q6: the one outcome a delivered caution record settles with."""
+
+
+def close_caution(report: EffectReport, *, verified: bool) -> str:
+    """[V2.136] Q6, the closed list for a delivered caution record (a state verb's or a caution
+    Enter's ask): settled (`CAUTION_SETTLED`) only when its post-check `verified` (the state
+    verb's wanted state read back, or the Enter table's outcome that results arrived); any other
+    post-check stays unsettled with what was seen (`close_token` with no full hold, so nothing
+    seen is `nothing_seen`, never the released `no_effect`: the act was delivered, so
+    non-delivery is not certain). The release of a call that sent nothing is the dispatch
+    close's (`close_dispatch`), never this one's."""
+    if verified:
+        return CAUTION_SETTLED
+    return close_token(report, kind="caution", full_hold=False)
 
 
 def admission(risk: Risk, state: KeyState) -> Admission:
