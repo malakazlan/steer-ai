@@ -41,6 +41,10 @@ interruption would have."""
 COVERED_BEFORE_SEND: Final[HiddenDetail] = "covered_before_send"
 """[V2.141] SA-13: a gated act whose window read covered before any activating input: not
 delivered; the runner ends the task `stopped/window_covered`."""
+ERROR_BEFORE_SEND: Final[HiddenDetail] = "error_before_send"
+"""[V2.158] (7) AG-12: a gated act that hit a programming error before any activating input:
+not delivered (released), with the error's class and code in its evidence, counted apart from
+an uncertain `port_error`."""
 MAX_TAKES: Final = 2
 """The first take and the gate's one retry."""
 

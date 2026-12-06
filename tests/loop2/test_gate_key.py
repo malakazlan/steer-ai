@@ -194,3 +194,11 @@ def test_a_key_armed_with_no_check_counts_any_input() -> None:
     keys = GateKeys(_key_of)
     keys.arm(_record(), checked_at=None)
     assert keys.input_after_check(-1e9) is True
+
+
+def test_an_unkeyable_take_spends_the_key() -> None:
+    """Every take while armed spends the key, an unkeyable target's too (fail closed)."""
+    keys = _armed()
+    unnamed = dataclasses.replace(SEND, name="")
+    assert keys.take(_sent(unnamed), unnamed) is False
+    assert keys.take(_sent(), SEND) is False

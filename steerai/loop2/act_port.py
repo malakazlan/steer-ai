@@ -76,6 +76,7 @@ from steerai.loop2.actuate import key_targets
 from steerai.loop2.focus_hit import editable_target, focus_hit
 from steerai.loop2.gate_key import (
     COVERED_BEFORE_SEND,
+    ERROR_BEFORE_SEND,
     GATE_UNBOUND,
     GATED_RISKS,
     INTERRUPTED_BEFORE_SEND,
@@ -223,7 +224,8 @@ class ActPort:
         self._gated = False
         """This act is an R2 or R3 dispatch at step 4 (the port holds the task's keys)."""
         self._started = False
-        """[V2.147]: an executor call began in this act, so input may have been sent."""
+        """[V2.147], [V2.158] (2): an executor call in this act may have ACTIVATED (set at its
+        start; cleared after a semantic refusal that tried nothing, the no-Invoke one)."""
         self._took = False
         """This act took the armed key."""
 
@@ -239,23 +241,23 @@ class ActPort:
         self._sent = None
         self._started = False
         self._gated = self._keys is not None and dispatch.risk in GATED_RISKS
-        token = self._interrupted()
-        if token is not None:  # nothing is sent after the key ([V2.40] Q4)
-            if self._gated:  # SA-13: not delivered, so the gate releases the record
-                return ActResult(_before_send(verb, PortInterrupted(token)), None)
-            raise PortInterrupted(token)
         try:
+            token = self._interrupted()
+            if token is not None:  # nothing is sent after the key ([V2.40] Q4)
+                raise PortInterrupted(token)
             return self._act(dispatch)
         except (PortInterrupted, WindowCovered) as stop:
             if self._gated and not self._started:  # SA-13: nothing activating was sent
                 return ActResult(_before_send(verb, stop), None)
             raise  # ungated: raised only by the waits and the fresh look before anything is sent
         except _Refused as refused:
+            if self._gated and self._started:  # [V2.158] (5) AG-07: something may have acted
+                return ActResult(self._uncertain(verb, refused.code, refused.detail), None)
             return ActResult(_not_sent(verb, refused.code, refused.detail), None)
         except Exception as exc:  # noqa: BLE001 - [V2.51] (2): fail closed, never raise
-            if self._gated and not self._started:  # SA-13: nothing activating was sent
-                return ActResult(_not_sent(verb, ErrorCode.VERIFY_FAILED, "port_error"), None)
             code, _extra = code_for(exc)  # AP-27: a raw COMError keeps its taxonomy code
+            if self._gated and not self._started:  # SA-13, AG-12: nothing activating was sent
+                return ActResult(_error_before_send(verb, exc, code), None)
             evidence = {"detail": "port_error", "error": type(exc).__name__}
             if code is not None:
                 evidence["code"] = code.value
@@ -269,16 +271,31 @@ class ActPort:
             )
             return ActResult(failed, None)
 
+    def _uncertain(self, verb: str, code: ErrorCode, detail: str) -> ActionResult:
+        """A gated act refused after an executor call that may have activated: delivery
+        uncertain, with what v1 sent ([V2.147], [V2.158] (5))."""
+        steps: list[Step] = [] if self._sent is None else list(self._sent.steps)
+        evidence = {"detail": detail}
+        return ActionResult(
+            verb, Delivery.DELIVERY_UNCERTAIN, steps=steps, code=code, evidence=evidence
+        )
+
     def _act(self, dispatch: Dispatch) -> ActResult:
         verb = dispatch.action.verb
         if verb == "wait":
+            if self._gated:  # AG-13: a wait carries no commit; at R2 or R3 it is a fault
+                raise _Refused(ErrorCode.GATE_BLOCKED, "shape")
             # the watch after a wait IS the wait (slice 5, change-aware): nothing is actuated
             return ActResult(ActionResult(verb, Delivery.DELIVERED_VERIFIED), None)
         _check_dispatch(dispatch, gated=self._gated)
-        if self._gated:
-            self._take_key(dispatch)
-        self._boundary(physical=verb in PHYSICAL_VERBS)
-        element, snapshot = self._resolve(dispatch)
+        physical = verb in PHYSICAL_VERBS
+        if self._gated:  # [V2.154] (4): resolved once; the key is taken on that element
+            element, snapshot = self._resolve(dispatch)
+            self._take_key(dispatch, element)
+            self._boundary(physical=physical)  # no wait, so no fresh look to resolve on
+        else:
+            self._boundary(physical=physical)
+            element, snapshot = self._resolve(dispatch)
         self._proven_just_now()
         if verb in SEMANTIC_VERBS:
             result = self._semantic_send(dispatch, element, snapshot)
@@ -301,11 +318,10 @@ class ActPort:
 
     # ---- before anything is sent -------------------------------------------------------------
 
-    def _take_key(self, dispatch: Dispatch) -> None:
+    def _take_key(self, dispatch: Dispatch, element: Element) -> None:
         """Packet c2d O32: a gated act goes only under the key armed for exactly its action
-        key on the element it resolves to; else `gate_unbound`, before the boundary and any
+        key on the element it resolved to; else `gate_unbound`, before the boundary and any
         input. A target that does not resolve is refused as such first (nothing is taken)."""
-        element, _snapshot = self._resolve(dispatch)
         if self._keys is None or not self._keys.take(dispatch, element):
             raise _Refused(ErrorCode.GATE_BLOCKED, GATE_UNBOUND)
         self._took = True
@@ -416,23 +432,30 @@ class ActPort:
         verb = dispatch.action.verb
         option = dispatch.action.option if verb == "choose" else None
         result = self._send(self._semantic, Action(verb, element.id, option=option), snapshot)
+        if _no_invoke(result):  # [V2.158] (2) AG-02: tried nothing, so nothing activated
+            self._started = False
         if verb in {"check", "uncheck"}:
             result = _one_toggle(result)
         if verb in {"expand", "collapse"} and _nothing_tried(result, EXPAND_BY_CLICK):
             raise _Refused(ErrorCode.ELEMENT_NOT_ACTIONABLE, "expand_needs_click")  # AP-25
         if verb == "click" and _no_invoke(result) and physical_click_target(snapshot, element):
-            return self._fallback(dispatch, result)
+            return self._fallback(dispatch, result, element, snapshot)
         return result
 
-    def _fallback(self, dispatch: Dispatch, refused: ActionResult) -> ActionResult:
+    def _fallback(
+        self, dispatch: Dispatch, refused: ActionResult, element: Element, snapshot: Snapshot
+    ) -> ActionResult:
         """v1's fallback (orchestrator/loop.py `_dispatch`, 5.9 [v2.50]): the boundary, the
         fresh look when it waited, the target again, still a plain control with no acting
         descendant, then one physical click at v1's `click_point`."""
         self._boundary(physical=True)
-        element, snapshot = self._resolve(dispatch)
+        if not self._gated:  # a gated boundary never waits, so the target stands as resolved
+            element, snapshot = self._resolve(dispatch)
         if not physical_click_target(snapshot, element):
             return refused  # an acting child appeared in the wait
         point = click_point(snapshot, element)
+        if self._gated:  # [V2.158] (3) AG-03: the hooks proven right before the click
+            self._proven_just_now()
         clicked = self._send(self._physical, PhysicalAction("click", point.id), snapshot)
         # the semantic refusal tried nothing (`_no_invoke`: no steps), so the click's steps are
         # the act's whole log; `aim` is v1's closed token for where it aimed
@@ -446,7 +469,9 @@ class ActPort:
 
     def _send(self, executor: Executes[A], action: A, snapshot: Snapshot) -> ActionResult:
         """One executor call; from its start input may be sent ([V2.147]), so an error after
-        it is never not delivered."""
+        it is never not delivered. [V2.154] (2): the hook probe sent before it by
+        `_proven_just_now` (a tagged key-up of the unassigned key 0x0E and a probe pointer
+        move) is not activating input, so the mark is set here, not there."""
         self._started = True
         self._sent = executor.execute(action, snapshot)
         return self._sent
@@ -573,6 +598,17 @@ def _before_send(verb: str, stop: PortInterrupted | WindowCovered) -> ActionResu
     if isinstance(stop, WindowCovered):
         return _not_sent(verb, ErrorCode.ELEMENT_NOT_ACTIONABLE, COVERED_BEFORE_SEND)
     return _not_sent(verb, ErrorCode.GATE_BLOCKED, INTERRUPTED_BEFORE_SEND)
+
+
+def _error_before_send(verb: str, exc: Exception, code: ErrorCode | None) -> ActionResult:
+    """[V2.158] (7) AG-12: a gated act's error before any executor call: not delivered (the
+    record is released), its class and taxonomy code kept for the count."""
+    evidence = {"detail": ERROR_BEFORE_SEND, "error": type(exc).__name__}
+    if code is not None:
+        evidence["code"] = code.value
+    return ActionResult(
+        verb, Delivery.NOT_DELIVERED, code=ErrorCode.VERIFY_FAILED, evidence=evidence
+    )
 
 
 def _check_secure(element: Element, snapshot: Snapshot, live: bool | None) -> None:
