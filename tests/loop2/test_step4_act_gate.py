@@ -14,16 +14,23 @@ import pytest
 from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode
 from steerai.loop2 import runner
+from steerai.loop2.act_port import ActPort
 from steerai.loop2.gate_key import (
     COVERED_BEFORE_SEND,
     ERROR_BEFORE_SEND,
     GATE_UNBOUND,
     INTERRUPTED_BEFORE_SEND,
 )
-from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, TaskOutcome
+from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports, TaskOutcome
 from steerai.loop2.record import V2Record
 from steerai.loop2.wal import V2Ledger, WalError
+from steerai.world.effects import Observed
 from tests.loop2.step4_fakes import Gate, r2_spy
+from tests.loop2.test_act_port import Desk as PortDesk
+from tests.loop2.test_act_port import Executor as PortExecutor
+from tests.loop2.test_act_port import World as PortReads
+from tests.loop2.test_act_port import ok as port_ok
+from tests.loop2.test_step3_commit_r1 import MESSAGE
 from tests.loop2.test_step4_gate_refusals import _inner
 from tests.loop2.test_step4_send_ask import (
     _closed,
@@ -34,6 +41,7 @@ from tests.loop2.test_step4_send_ask import (
     _sends,
     _task,
 )
+from tests.loop2.world_fakes import World
 
 pytestmark = pytest.mark.usefixtures("r2_spy")
 _ = r2_spy  # the fixture, imported for `usefixtures`
@@ -271,3 +279,94 @@ def test_the_ports_hidden_details_are_counted(tmp_path: Path, detail: str, code:
     gate.world.results = _results(_not_sent(detail, code))
     outcome = _go(gate)
     assert dict(_s4(outcome).port_details) == {detail: 1}
+
+
+# ---- [V2.158] AG-09: a real act port under a gated pass ----------------------------------------
+
+
+class _PortWorld(PortReads):
+    """The act port's reads over the runner's fake world: its last observation (None for the
+    first `gone` gated reads, a target not found yet)."""
+
+    def __init__(self, world: World, gone: int = 0) -> None:
+        super().__init__()
+        self._world = world
+        self._gone = gone
+
+    @property
+    def last(self) -> Observed | None:
+        if self._gone:
+            self._gone -= 1
+            return None
+        return self._world.read_log[-1] if self._world.read_log else self._world.screen
+
+    @last.setter
+    def last(self, value: Observed | None) -> None:
+        """The base class sets it once; the runner's world is the source."""
+
+
+def _real_port(gate: Gate, press: PortExecutor, *, gone: int = 0, killed: bool = False) -> Ports:
+    """The gate's ports with every R2 or R3 act sent through a real `ActPort` holding the
+    same key object the step 4 ports arm."""
+    ports = gate.full()
+    world = gate.world
+    desk = PortDesk(focus=MESSAGE.runtime_id, last_input=-100.0)
+    desk.root = world.screen.snapshot.hwnd
+    press.desk = desk
+    port = ActPort(
+        world=_PortWorld(world, gone),
+        semantic=PortExecutor(),
+        physical=press,
+        desk=desk,
+        interrupted=(lambda: "killed") if killed else ports.interrupted,
+        clock=lambda: world.now,
+        wall_left=lambda: 600.0,
+        pause=lambda _s: None,
+        keys=gate.armed,
+    )
+    base_act = ports.act
+
+    def act(sent: Dispatch) -> ActResult:
+        if sent.risk in ("R2", "R3"):
+            world.dispatched.append(sent)
+            return port.act(sent)
+        return base_act(sent)
+
+    return dataclasses.replace(ports, act=act)
+
+
+def test_a_real_port_sends_once_after_a_resolve_failure_and_the_gates_retry(
+    tmp_path: Path,
+) -> None:
+    gate = _enter(tmp_path)
+    press = PortExecutor(port_ok("press"))
+    outcome = runner.run_task(_task(), _real_port(gate, press, gone=1))
+    assert [c[0].chord for c in press.calls] == ["enter"]
+    assert _sends(gate.world) == ["press", "press"]  # the first call resolved nothing
+    assert (outcome.status, outcome.reason) == ("blocked", "send_unverified")
+    gate.ledger.inner.close()
+    assert _closed(tmp_path) == ["delivered"]
+
+
+def test_a_real_port_killed_before_the_send_releases_the_record(tmp_path: Path) -> None:
+    gate = _enter(tmp_path)
+    press = PortExecutor(port_ok("press"))
+    ports = _real_port(gate, press, killed=True)
+    switch = ports.interrupted
+    calls: list[int] = []
+
+    def latched() -> str | None:  # the switch latches once the gated act was called
+        return "killed" if calls else switch()
+
+    act = ports.act
+
+    def acted(sent: Dispatch) -> ActResult:
+        if sent.risk == "R2":
+            calls.append(1)
+        return act(sent)
+
+    outcome = runner.run_task(_task(), dataclasses.replace(ports, act=acted, interrupted=latched))
+    assert press.calls == []
+    assert (outcome.status, outcome.reason) == ("stopped", "killed")
+    assert dict(_s4(outcome).port_details) == {INTERRUPTED_BEFORE_SEND: 1}
+    _released(gate, tmp_path)
