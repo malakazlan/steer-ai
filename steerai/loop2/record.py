@@ -230,14 +230,30 @@ def key_state(outcomes: Iterable[str | None]) -> KeyState:
     return "fresh"
 
 
+def caution_state(outcomes: Iterable[str | None]) -> KeyState:
+    """[V2.159] (4), [V2.160] (8) CA-09: a caution key's state: `unsettled` when any of its
+    records is neither done nor released (an open record included), else `fresh`; never
+    `done`: a settled caution act is asked again each time, and no settled record masks an
+    unsettled one."""
+    settled = KEY_DONE | KEY_RELEASED
+    return "unsettled" if any(o not in settled for o in outcomes) else "fresh"
+
+
 def start_refusal(records: Sequence[tuple[V2Record, str | None]]) -> StartRefusal | None:
     """[V2.15] Q9, [V2.93] Q4: the first record, in order, that is not released and whose key is
-    unsettled (`key_state`), as a refusal; None when every key is done or fresh."""
+    unsettled (`key_state`), as a refusal; None when every key is done or fresh. [V2.160] (8): a
+    caution record is judged on its own: unsettled refuses, whatever else its key holds."""
     by_key: dict[str, list[str | None]] = {}
     for record, outcome in records:
         by_key.setdefault(record.action_key, []).append(outcome)
     for record, outcome in records:
-        if outcome not in KEY_RELEASED and key_state(by_key[record.action_key]) == "unsettled":
+        if record.kind == "caution":
+            unsettled = caution_state([outcome]) == "unsettled"
+        else:
+            unsettled = outcome not in KEY_RELEASED and (
+                key_state(by_key[record.action_key]) == "unsettled"
+            )
+        if unsettled:
             return StartRefusal(token=UNSETTLED, verb=record.verb, role=record.role)
     return None
 

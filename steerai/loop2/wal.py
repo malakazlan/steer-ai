@@ -94,6 +94,7 @@ from steerai.loop2.record import (
     StartRefusal,
     V2Record,
     admission,
+    caution_state,
     done_kind,
     finding_outcome,
     key_for,
@@ -448,8 +449,12 @@ class V2Ledger:
         """`record.key_for` under this task's secret; ValueError on an unkeyable action."""
         return key_for(self._state.secret, action, element, text=text)
 
-    def admit(self, key: str, risk: Risk) -> Admission:
-        """`record.admission` from the key's state over all its records in this task's file."""
+    def admit(self, key: str, risk: Risk, *, kind: Kind = "commit") -> Admission:
+        """`record.admission` from the key's state over all its records in this task's file;
+        for the caution kind by `record.caution_state` (never done, [V2.159] (4))."""
+        if kind == "caution":
+            outcomes = [e.effective for e in self._state.entries if e.record.action_key == key]
+            return admission(risk, caution_state(outcomes))
         return admission(risk, self._state.key_state(key))
 
     def refusal(self) -> StartRefusal | None:

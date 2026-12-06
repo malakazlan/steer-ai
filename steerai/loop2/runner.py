@@ -2828,9 +2828,10 @@ class _Run:
         step4 = self._step4_ports()
         hwnd = observed.snapshot.hwnd
         risk = pass_.request.risk
+        kind = pass_.ledger.kind
         return GateSteps(
             checks=lambda: self._recheck(pass_),
-            admit=lambda key: step4.ledger.admit(key, risk),
+            admit=lambda key: step4.ledger.admit(key, risk, kind=kind),
             goal_check=self._goal_check,
             ask=self._ask,
             foreground_at_ask=lambda: step4.foreground(hwnd),

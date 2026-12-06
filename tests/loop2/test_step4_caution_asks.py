@@ -625,3 +625,43 @@ def test_a_caution_enter_whose_field_is_rewritten_after_the_yes_is_composer_diff
     assert _r2(gate.world) == []
     assert _closed(tmp_path) == []
     assert dict(outcome.refusals) == {"composer_differs": 1}
+
+
+# ---- [V2.159] (4), [V2.160] (8) CA-09: a settled caution record never refuses; none masks ------
+
+
+def test_a_second_caution_enter_after_a_settled_one_is_asked_again(tmp_path: Path) -> None:
+    world = _caution_enter(RESULTS)
+    world.decisions.append(Decision(actions=[ENTER]))
+    world.effects.append(RESULTS)
+    gate, outcome = _go(world, tmp_path, answers=["yes", "yes"])
+    assert _r2(gate.world) == ["press", "press"]
+    assert len(gate.asks) == 2
+    assert "done_already" not in dict(outcome.refusals)
+    assert _closed(tmp_path) == ["delivered_verified", "delivered_verified"]
+
+
+def _two_records(root: Path, kind: Kind, outcomes: tuple[str, str]) -> None:
+    from steerai.orchestrator.contracts import GateDecision  # noqa: PLC0415 - one helper
+    from tests.loop2.world_fakes import snapshot  # noqa: PLC0415
+
+    ledger = open_ledger(root)
+    key = ledger.key_for(CHECK, DELETE_BOX, text=None)
+    for n, outcome in enumerate(outcomes):
+        decision = GateDecision(decision_id=f"{n:012x}", action_key=key, outcome="confirm")
+        record = ledger.write_ahead(action_key=key, subgoal="s2", verb="check", role="CheckBox",
+                                    before=snapshot(QUERY_PAGE), decision=decision, kind=kind,
+                                    content=None)  # fmt: skip
+        ledger.close_record(ledger.mark_acting(record), outcome)
+    ledger.close()
+
+
+def test_an_unsettled_caution_record_is_never_masked_by_a_settled_one(tmp_path: Path) -> None:
+    _two_records(tmp_path, "caution", ("delivered_verified", "unknown"))
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+def test_a_sends_done_record_still_settles_its_key(tmp_path: Path) -> None:
+    """A send's rule is unchanged: done wins on its key ([V2.93] Q3)."""
+    _two_records(tmp_path, "commit", ("delivered_verified", "unknown"))
+    assert isinstance(_restart(tmp_path), V2Ledger)
