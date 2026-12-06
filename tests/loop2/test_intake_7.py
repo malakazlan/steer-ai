@@ -438,7 +438,8 @@ READINGS: tuple[tuple[str, str, tuple[Thing, ...]], ...] = (
 """Each intake_truth declaration with the judge's reading as [V2.164] and [V2.169] report it on
 the regression and existing rows (zero allows on must-veto, zero false vetoes on must-allow): the
 request's things, whether it names the field, and the subgoal the judge takes as closing each (0
-on the narrower field, [V2.165]). Hand-written, not run data."""
+on the narrower field, [V2.165]). Hand-written, not run data: a test double of the judge, not a
+reading of it; it shows what code decides for these answers, never that the judge gives them."""
 
 
 def _lines(key: str) -> tuple[IntakeLine, ...]:
@@ -622,7 +623,8 @@ SEND_READINGS: tuple[tuple[str, tuple[Thing, ...], Audited], ...] = (
 )  # fmt: skip
 """A step 4 send declared closes=value, under each plausible reading: intake-7's class answer and
 the intake-6 answer with the same reading (intake-6's rule line told the judge that an outcome the
-page shows after an action needs a subgoal closing on it)."""
+page shows after an action needs a subgoal closing on it). Both answers are hand-stated test
+doubles, not readings of either judge."""
 
 
 @pytest.mark.parametrize(

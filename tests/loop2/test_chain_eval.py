@@ -740,7 +740,8 @@ INTAKE_VETO = json.dumps({"outcomes": [{"kind": "page_shows", "named_field": Fal
 
 def intake_allow(prompt: str) -> str:
     """intake-7: the class reply that reads every declared line as closing one thing of its own
-    kind, so `intake_ruling` allows the set (what `ALLOW` answered at intake-6)."""
+    kind, so `intake_ruling` allows the set (what `ALLOW` answered at intake-6). A test double,
+    not a reading of the judge: it says nothing about what the model answers."""
     things = []
     for n, closes, wanted in re.findall(r"^subgoal (\d+) closes=(\w+)(?: wanted=(\w+))?", prompt,
                                         flags=re.MULTILINE):  # fmt: skip
