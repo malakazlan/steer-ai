@@ -483,3 +483,41 @@ def test_a_query_enter_with_empty_fields_beside_it_is_not_asked(tmp_path: Path) 
     gate, _outcome = _go(world, tmp_path)
     assert _sent(world) == ["type", "press"]
     assert gate.asks == []
+
+
+# ---- [V2.160] (11) CA-23, CA-21 ----------------------------------------------------------------
+
+COMBO_INPUT = element(96, "Edit", "City input", (9, 96), 86)
+
+
+def test_a_focus_inside_the_open_combobox_is_not_refused(tmp_path: Path) -> None:
+    world = _world(act("focus", target=COMBO_INPUT.id, subgoal="s2"),
+                   screen=_page(COMBO, COMBO_INPUT, focus=COMBO))  # fmt: skip
+    world.states[(COMBO.runtime_id, "expanded")] = True
+    _gate, outcome = _go(world, tmp_path)
+    assert _sent(world) == ["focus"]
+    assert "suggestions_open" not in _refusals(outcome)
+
+
+def test_an_undelivered_own_send_type_does_not_take_the_one_send_field(tmp_path: Path) -> None:
+    seen = _inner(REPLY_BOX, REPLY_TWO, focus=REPLY_BOX)
+    left = ActResult(
+        ActionResult(verb="type", delivery=Delivery.NOT_DELIVERED,
+                     code=ErrorCode.ELEMENT_NOT_ACTIONABLE), None)  # fmt: skip
+    world = World(
+        [Decision(subgoals=REPLY, actions=[act("type", target=REPLY_BOX.id, param="text")]),
+         Decision(actions=[act("focus", target=REPLY_TWO.id)]),
+         Decision(actions=[act("type", target=REPLY_TWO.id, param="text")])],
+        effects=[report("focus"), report("own_value")],
+        screen=seen,
+        results=[left],
+    )  # fmt: skip
+    gate = gate_for(world, tmp_path, answers=["no"])
+    outcome = run_task(
+        dataclasses.replace(task(), goal=REPLY_GOAL, step=4, id=TASK_ID), gate.full()
+    )
+    gate.ledger.inner.close()
+    assert "second_field" not in dict(_s4(outcome).send_types)
+    assert [d.runtime_id for d in world.dispatched if d.action.verb == "type"][-1] == (
+        REPLY_TWO.runtime_id
+    )

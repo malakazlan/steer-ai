@@ -616,7 +616,8 @@ class _Classified:
     or refused before the ask)."""
     own_send: bool = False
     """[V2.130] (2) (e), [V2.134] note: the send's own typing let into its field; the field is
-    taken (`_Run.own_send_field`) when this type is dispatched, never at classification."""
+    taken (`_Run.own_send_field`) once this type was dispatched and not reported not
+    delivered ([V2.160] (11) CA-21), never at classification."""
 
 
 @dataclass(frozen=True)
@@ -2145,9 +2146,10 @@ class _Run:
             own_text=own_text,
             text=text,
         )
-        if classified.own_send and element is not None:
-            self.own_send_field = element.runtime_id  # [V2.134] note: taken at dispatch
-        return self._dispatch(sent, element, observed, key, classified if gated else None)
+        result = self._dispatch(sent, element, observed, key, classified if gated else None)
+        if classified.own_send and element is not None and result is not None:
+            self.own_send_field = element.runtime_id  # [V2.160] (11) CA-21: once delivered
+        return result
 
     def _verb_checks(  # noqa: PLR0911 - one return per verb rule, in order
         self, action: ActionDoc, element: Element | None, listed: Observed, observed: Observed
@@ -2775,6 +2777,8 @@ class _Run:
         held = next((e for e in observed.snapshot.elements if e.runtime_id == focused), None)
         if held is None or held.role != "ComboBox":
             return False
+        if under(target, held.id, observed) is True:
+            return False  # [V2.160] (11) CA-23: inside the list's own box, no blur
         return self.ports.read_state(held, "expanded") is not False
 
     # ---- the gated send (4c.4c2b) -----------------------------------------------------------
