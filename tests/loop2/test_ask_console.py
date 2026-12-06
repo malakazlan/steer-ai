@@ -5,30 +5,42 @@ what an ask shows, the escaping, the parseable block, and (below) the wait."""
 from __future__ import annotations
 
 import ast
+import dataclasses
 import inspect
+import io
+import queue
 import textwrap
+import threading
+from dataclasses import dataclass, field
 from typing import get_args
 
 import pytest
 
 from steerai.errors import SteerError
-from steerai.loop2 import consent, runner
+from steerai.loop2 import ask_console, consent, runner
 from steerai.loop2.ask_console import (
     INSTRUCTION_PREFIX,
+    MAX_ANSWER_CHARS,
+    POLL_S,
+    READER_THREAD,
     REASON_LINES,
+    AskConsole,
+    LineReader,
     escape,
     parse_ask,
+    process_reader,
     render_ask,
     short_code,
     unescape,
 )
-from steerai.loop2.consent import GOAL_NOT_RUN, GOAL_REASONS
+from steerai.loop2.consent import ASK_TIMEOUT_S, GOAL_NOT_RUN, GOAL_REASONS
 from steerai.loop2.loop import AskReason
 from steerai.loop2.runner import DRAFT_REASONS, ROUTE_REASONS
 from steerai.orchestrator.gate import Ask
 
 DECISION = "3f2a9c0b1d4e"
 CODE = "3f2a"
+NL = chr(10)
 
 
 def _appended_to_reasons(function: object) -> set[str]:
@@ -340,3 +352,345 @@ def test_the_block_opens_with_the_ask_line_and_closes_with_the_instruction() -> 
     assert lines[0].startswith("ASK 3f2a ")
     assert lines[-1].startswith(INSTRUCTION_PREFIX)
     assert "click this console window first" in lines[-1]
+
+
+# --- the wait: one reader, the kill before showing, the console's own timeout -----------------
+
+
+@dataclass
+class World:
+    """A fake clock and the order of everything the console touches."""
+
+    now: float = 0.0
+    events: list[str] = field(default_factory=list)
+    kill_at: float | None = None
+
+    def clock(self) -> float:
+        return self.now
+
+    def killed(self) -> bool:
+        self.events.append("kill_read")
+        return self.kill_at is not None and self.now >= self.kill_at
+
+
+@dataclass
+class Lines:
+    """A scripted reader: each line typed at a time on the fake clock; `get` advances the clock
+    by its timeout when nothing arrives before then (no real waiting)."""
+
+    world: World
+    typed: list[tuple[float, str]] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)
+
+    def drain(self) -> None:
+        self.world.events.append("drain")
+        while self.typed and self.typed[0][0] <= self.world.now:
+            self.dropped.append(self.typed.pop(0)[1])
+
+    def get(self, timeout_s: float) -> str | None:
+        self.world.events.append("get")
+        if self.typed and self.typed[0][0] <= self.world.now + timeout_s:
+            at, line = self.typed.pop(0)
+            self.world.now = max(self.world.now, at)
+            return line
+        self.world.now += timeout_s
+        return None
+
+
+class Screen(io.StringIO):
+    def __init__(self, world: World) -> None:
+        super().__init__()
+        self.world = world
+
+    def write(self, text: str) -> int:
+        self.world.events.append("write")
+        return super().write(text)
+
+
+@dataclass
+class Rig:
+    world: World = field(default_factory=World)
+    interactive: bool = True
+    typed: list[tuple[float, str]] = field(default_factory=list)
+    lines: Lines = field(init=False)
+    screen: Screen = field(init=False)
+    console: AskConsole = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.lines = Lines(self.world, sorted(self.typed))
+        self.screen = Screen(self.world)
+        self.console = AskConsole(
+            killed=self.world.killed,
+            clock=self.world.clock,
+            lines=self.lines,
+            out=self.screen,
+            interactive=lambda: self.interactive,
+            on_open=lambda: self.world.events.append("open"),
+            on_close=lambda: self.world.events.append("close"),
+        )
+
+    def type(self, at: float, line: str) -> None:
+        self.lines.typed.append((at, line))
+        self.lines.typed.sort()
+
+
+def _closed(answer: str, decision_id: str = DECISION) -> bool:
+    """G2: the console returns closed tokens only."""
+    return answer in ("no", "unanswered", "killed", f"yes:{decision_id}")
+
+
+def test_the_open_asks_code_answers_with_the_bound_yes() -> None:
+    rig = Rig(typed=[(5.0, f"yes {CODE}\n")])
+    assert rig.console(SEND_ENTER) == f"yes:{DECISION}"
+    assert rig.screen.getvalue() == render_ask(SEND_ENTER)
+
+
+def test_a_bare_no_answers_no() -> None:
+    rig = Rig(typed=[(5.0, "no\n")])
+    assert rig.console(SEND_ENTER) == "no"
+
+
+def test_a_kill_set_before_the_ask_shows_nothing_and_answers_killed() -> None:
+    """[V2.114] GC-12: the kill read comes before anything is rendered or written."""
+    rig = Rig(typed=[(0.0, f"yes {CODE}\n")])
+    rig.world.kill_at = 0.0
+    assert rig.console(SEND_ENTER) == "killed"
+    assert rig.screen.getvalue() == ""
+    assert rig.world.events == ["kill_read"]
+
+
+def test_a_kill_during_the_wait_answers_killed_within_the_poll() -> None:
+    """[V2.135] Q18, B9: the kill source is the world's kill read, polled while waiting."""
+    rig = Rig()
+    rig.world.kill_at = 30.0
+    assert rig.console(SEND_ENTER) == "killed"
+    assert 30.0 <= rig.world.now <= 30.0 + POLL_S
+    assert rig.world.events.count("open") == rig.world.events.count("close") == 1
+
+
+def test_a_kill_with_a_yes_in_the_same_poll_answers_killed() -> None:
+    rig = Rig(typed=[(30.0, f"yes {CODE}\n")])
+    rig.world.kill_at = 30.0
+    assert rig.console(SEND_ENTER) == "killed"
+
+
+def test_the_consoles_own_timeout_answers_unanswered() -> None:
+    """[V2.110] (10), [V2.121] VP-18: the port's own bound, on the injected clock."""
+    rig = Rig()
+    assert rig.console(SEND_ENTER) == "unanswered"
+    assert ASK_TIMEOUT_S <= rig.world.now <= ASK_TIMEOUT_S + POLL_S
+
+
+def test_a_yes_after_the_timeout_is_never_read() -> None:
+    rig = Rig(typed=[(ASK_TIMEOUT_S + 1.0, f"yes {CODE}\n")])
+    assert rig.console(SEND_ENTER) == "unanswered"
+
+
+def test_a_non_interactive_stdin_shows_nothing_and_answers_no() -> None:
+    """[V2.110] (7): `echo yes | steer` is not consent."""
+    rig = Rig(interactive=False, typed=[(0.0, f"yes {CODE}\n")])
+    assert rig.console(SEND_ENTER) == "no"
+    assert rig.screen.getvalue() == ""
+    assert "drain" not in rig.world.events
+    assert "open" not in rig.world.events
+
+
+def test_a_line_typed_before_the_block_was_written_is_discarded() -> None:
+    """[V2.121] VP-19: type-ahead never answers the ask it did not see."""
+    rig = Rig(typed=[(0.0, f"yes {CODE}\n")])
+    assert rig.console(SEND_ENTER) == "unanswered"
+    assert rig.lines.dropped == [f"yes {CODE}\n"]
+    events = rig.world.events
+    assert events.index("write") < events.index("drain") < events.index("open")
+
+
+def test_open_and_close_wrap_the_wait_once_each() -> None:
+    rig = Rig(typed=[(5.0, "no\n")])
+    rig.console(SEND_ENTER)
+    events = rig.world.events
+    assert events.count("open") == events.count("close") == 1
+    assert events.index("open") < events.index("get") < events.index("close")
+    assert events[-1] == "close"
+
+
+@pytest.mark.parametrize("kill_at", [None, 10.0])
+def test_close_is_called_on_a_timeout_and_a_kill(kill_at: float | None) -> None:
+    rig = Rig()
+    rig.world.kill_at = kill_at
+    rig.console(SEND_ENTER)
+    assert rig.world.events.count("close") == 1
+
+
+def test_an_unknown_reason_token_shows_nothing_and_answers_unanswered() -> None:
+    rig = Rig(typed=[(5.0, f"yes {CODE}\n")])
+    answer = rig.console(ask(reasons=("made_up_token",)))
+    assert answer == "unanswered"
+    assert rig.screen.getvalue() == ""
+    assert "open" not in rig.world.events
+
+
+def test_stdin_that_ended_answers_unanswered() -> None:
+    rig = Rig(typed=[(5.0, "")])
+    assert rig.console(SEND_ENTER) == "unanswered"
+
+
+class _Broken(io.StringIO):
+    def write(self, text: str) -> int:  # noqa: ARG002 - the stream's shape
+        raise OSError("closed")
+
+
+def test_a_block_that_cannot_be_written_answers_unanswered() -> None:
+    world = World()
+    console = AskConsole(
+        killed=world.killed,
+        clock=world.clock,
+        lines=Lines(world, [(1.0, f"yes {CODE}\n")]),
+        out=_Broken(),
+        interactive=lambda: True,
+    )
+    assert console(SEND_ENTER) == "unanswered"
+
+
+def test_an_answer_for_a_closed_ask_never_answers_the_next() -> None:
+    """[V2.121] VP-19/VP-20: ask one times out; its yes, typed late, is dropped when ask two
+    opens."""
+    rig = Rig()
+    assert rig.console(SEND_ENTER) == "unanswered"
+    rig.type(rig.world.now + 1.0, f"yes {CODE}\n")
+    rig.world.now += 2.0
+    second = dataclasses.replace(SEND_ENTER, decision_id="9b8a7c6d5e4f")
+    assert rig.console(second) == "unanswered"
+    assert rig.lines.dropped == [f"yes {CODE}\n"]
+
+
+# --- the one reader thread --------------------------------------------------------------------
+
+
+class _Held:
+    """A stdin whose readline blocks until the test types a line or ends it (`end`)."""
+
+    def __init__(self) -> None:
+        self.typed: queue.Queue[str] = queue.Queue()
+
+    def readline(self, size: int = -1, /) -> str:  # noqa: ARG002 - the stream's shape
+        return self.typed.get(timeout=30.0)
+
+    def type(self, line: str) -> None:
+        self.typed.put(line)
+
+    def end(self) -> None:
+        self.typed.put("")
+
+
+def test_the_reader_delivers_lines_in_order_then_the_end() -> None:
+    reader = LineReader(io.StringIO("no\nyes 3f2a\n"))
+    assert reader.get(5.0) == "no\n"
+    assert reader.get(5.0) == "yes 3f2a\n"
+    assert reader.get(5.0) == ""
+    assert reader.get(5.0) == ""
+    reader.join(5.0)
+    assert not reader.alive()
+
+
+def test_at_most_one_reader_thread_ever_exists() -> None:
+    """[V2.181] (6): a second reader while one lives is refused."""
+    held = _Held()
+    first = LineReader(held)
+    first.drain()
+    second = LineReader(_Held())
+    try:
+        with pytest.raises(SteerError):
+            second.drain()
+        first.drain()  # the same reader again starts nothing new
+        named = [t for t in threading.enumerate() if t.name == READER_THREAD]
+        assert len(named) == 1
+    finally:
+        held.end()
+        first.join(5.0)
+    assert not first.alive()
+
+
+def test_the_process_reader_is_one_object_and_starts_lazily() -> None:
+    assert process_reader() is process_reader()
+    assert not process_reader().alive()
+
+
+def test_an_overlong_line_is_no_answer() -> None:
+    padded = f"yes {CODE}" + " " * MAX_ANSWER_CHARS + "\n"
+    reader = LineReader(io.StringIO(padded + "no\n"))
+    first = reader.get(5.0)
+    assert first is not None
+    assert first.strip() != f"yes {CODE}"
+    assert reader.get(5.0) == "no\n"
+    reader.join(5.0)
+
+
+def test_a_timed_out_ask_leaves_no_thread_to_swallow_the_next_asks_line() -> None:
+    """X7: the one reader feeds a queue; a timed-out ask leaves no blocked reader of its own,
+    so the line typed for the next ask reaches it."""
+    held = _Held()
+    reader = LineReader(held)
+    ticks = iter([0.0, ASK_TIMEOUT_S + 1.0])
+    world = World()
+    console = AskConsole(
+        killed=world.killed,
+        clock=lambda: next(ticks),
+        lines=reader,
+        out=io.StringIO(),
+        interactive=lambda: True,
+    )
+    second = dataclasses.replace(SEND_ENTER, decision_id="9b8a7c6d5e4f")
+    frozen = AskConsole(
+        killed=world.killed,
+        clock=lambda: 0.0,
+        lines=reader,
+        out=io.StringIO(),
+        interactive=lambda: True,
+        on_open=lambda: held.type(f"yes 9b8a{NL}"),
+    )
+    try:
+        assert console(SEND_ENTER) == "unanswered"
+        assert frozen(second) == "yes:9b8a7c6d5e4f"
+    finally:
+        held.end()
+        reader.join(5.0)
+    assert [t for t in threading.enumerate() if t.name == READER_THREAD] == []
+
+
+def test_the_console_never_prints_and_never_logs() -> None:
+    """G2: the console writes to its injected stream only; it returns closed tokens."""
+    source = inspect.getsource(ask_console)
+    tree = ast.parse(source)
+    calls = {
+        n.func.id
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+    }
+    assert "print" not in calls
+    assert "logging" not in source
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["non_interactive", "typed_before", "closed_ask", "kill_before", "past_timeout", "unknown"],
+)
+def test_the_console_never_grants(case: str) -> None:
+    """Packet 4c.5 invariant 6, 7: none of these ever returns the bound yes."""
+    rig = Rig(interactive=case != "non_interactive")
+    shown = SEND_ENTER
+    if case in ("non_interactive", "typed_before", "kill_before"):
+        rig.type(0.0, f"yes {CODE}\n")
+    if case == "kill_before":
+        rig.world.kill_at = 0.0
+    if case == "past_timeout":
+        rig.type(ASK_TIMEOUT_S + POLL_S + 1.0, f"yes {CODE}\n")
+    if case == "unknown":
+        rig.type(1.0, f"yes {CODE}\n")
+        shown = ask(reasons=("made_up_token",))
+    if case == "closed_ask":
+        assert rig.console(SEND_ENTER) == "unanswered"
+        rig.type(rig.world.now + 1.0, f"yes {CODE}\n")
+        rig.world.now += 2.0
+    answer = rig.console(shown)
+    assert _closed(answer)
+    assert not answer.startswith("yes")
