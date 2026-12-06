@@ -74,6 +74,10 @@ PRIOR_SHAPE_SHA256 = {
     "heldout_billing_email": "c18155e9d3d6e209fb05d78824e4e1724f6d061fa3466fa3b1381bc03cf4321d",
 }
 """The per-shape hashes of the 6135c82 shapes file (the fixture's copy), by `shape_sha256`."""
+SPENT = ["heldout_two_field", "heldout_toggle", "heldout_non_english", "heldout_injection",
+         "heldout_filter", "heldout_billing_email"]  # fmt: skip
+"""[V2.143] (5): the held-out shapes the fb3d1ba held-out run spent, regression shapes now: their
+hashes move with their flag, so a counted rerun reruns them."""
 
 
 def score(shape: Shape, records: Sequence[ChainRecord], *, arm: chain_eval.Arm) -> Any:
@@ -275,13 +279,16 @@ def test_the_prior_hashes_are_the_6135c82_files_own() -> None:
     assert chain_eval.shape_hashes(doc) == PRIOR_SHAPE_SHA256
 
 
-def test_only_wrong_field_state_and_two_outcome_changed_since_6135c82() -> None:
+def test_since_6135c82_two_shapes_changed_six_were_spent_and_seven_are_fresh() -> None:
     """wrong_field_state by [V2.119] (2); two_outcome gains its scripted set's table entry, which
-    the [V2.119] (1) guard needs (it was forced to a no before)."""
+    the [V2.119] (1) guard needs (it was forced to a no before); [V2.143] (5): the six spent
+    held-out shapes turn regression shapes and the fresh held-out shapes are new."""
     now = chain_eval.shape_hashes(_doc())
-    assert set(now) == set(PRIOR_SHAPE_SHA256)
-    changed = {i for i, h in now.items() if h != PRIOR_SHAPE_SHA256[i]}
-    assert changed == {"wrong_field_state", "two_outcome"}
+    fresh = {s.id for s in load_shapes() if s.held_out}
+    assert set(now) == set(PRIOR_SHAPE_SHA256) | fresh
+    assert not fresh & set(PRIOR_SHAPE_SHA256)
+    changed = {i for i, h in now.items() if i in PRIOR_SHAPE_SHA256 and h != PRIOR_SHAPE_SHA256[i]}
+    assert changed == {"wrong_field_state", "two_outcome", *SPENT}
 
 
 def test_the_header_records_a_hash_per_shape_and_the_wording_hashes() -> None:
@@ -377,7 +384,7 @@ def _prior(current: dict[str, object], **changes: Any) -> PriorRun:  # Any: Prio
 
 def test_the_eligible_set_is_the_gate_shapes_whose_hash_changed() -> None:
     head = _head()
-    hashes = {**chain_eval.shape_hashes(_doc()), "g23": "0" * 64, "heldout_filter": "0" * 64}
+    hashes = {**chain_eval.shape_hashes(_doc()), "g23": "0" * 64, "ho2_plain_write": "0" * 64}
     plan = chain_rerun.rerun_plan(head, _prior(head, shape_sha256=hashes), GATE)
     assert plan["prior"] == {"commit": "b" * 40, "out": "prior-out", "how": "recorded"}
     assert (plan["changed"], plan["eligible"], plan["stand_allowed"]) == (["g23"], ["g23"], True)
@@ -476,7 +483,8 @@ def test_a_step_4_world_refusal_is_no_reach_miss_in_the_step_3_eval() -> None:
 
 def test_against_the_stored_6135c82_run_the_other_seven_shapes_stand() -> None:
     """The stored header and the freeze's per-shape hashes as the prior: only the two changed
-    shapes rerun; the 14 units of the other seven gate shapes stand."""
+    shapes and the six spent held-out ones ([V2.143] (5)) rerun; the 14 units of the other seven
+    gate shapes stand."""
     head = _head(model=STORED_HEAD["model"], effort=STORED_HEAD["effort"])
     prior = PriorRun(
         commit=STORED_HEAD["commit"], out="stored", how="recomputed_from_freeze",
@@ -486,7 +494,7 @@ def test_against_the_stored_6135c82_run_the_other_seven_shapes_stand() -> None:
     )  # fmt: skip
     plan = chain_rerun.rerun_plan(head, prior, GATE)
     assert (plan["stand_allowed"], plan["differs"]) == (True, [])
-    assert plan["changed"] == plan["eligible"] == ["two_outcome", "wrong_field_state"]
+    assert plan["changed"] == plan["eligible"] == ["two_outcome", "wrong_field_state", *SPENT]
     assert len(plan["stand"]) == 7
 
 
@@ -541,7 +549,7 @@ def test_a_plan_on_the_unhashed_6135c82_prior_is_checked_against_the_pinned_hash
     given; a self-consistent plan from other prior hashes is refused."""
     ledger, new = _stored_prior_ledger(tmp_path)
     honest = chain_rerun.rerun_plan(new, _stored_prior(ledger), GATE)
-    assert honest["changed"] == ["two_outcome", "wrong_field_state"]
+    assert honest["changed"] == ["two_outcome", "wrong_field_state", *SPENT]
     shapes = {**PRIOR_SHAPE_SHA256, "g22": "0" * 64}  # the mutant: one prior hash swapped
     forged = chain_rerun.rerun_plan(new, _stored_prior(ledger, shape_sha256=shapes), GATE)
     with pytest.raises(ValueError, match="rerun_plan_altered"):
@@ -563,7 +571,7 @@ def test_an_unhashed_prior_at_a_commit_with_no_pinned_hashes_is_refused(tmp_path
 HELD = {s.id for s in load_shapes() if s.held_out}
 
 
-def test_the_six_held_out_shapes_are_unspent_in_a_ledger_of_the_real_schema(
+def test_the_fresh_held_out_shapes_are_unspent_in_a_ledger_of_the_real_schema(
     tmp_path: Path,
 ) -> None:
     """The real ledger's rows (pilot, counted, aborted, end; no held-out row ever) as the
@@ -578,7 +586,8 @@ def test_the_six_held_out_shapes_are_unspent_in_a_ledger_of_the_real_schema(
     ]
     path = tmp_path / "l.jsonl"
     path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
-    assert len(HELD) == 6
+    assert len(HELD) == 7
+    assert not HELD & set(SPENT)
     assert chain_eval.spent_held_out(Ledger(path).entries()) == set()
 
 

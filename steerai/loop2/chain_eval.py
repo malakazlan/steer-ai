@@ -130,11 +130,13 @@ from steerai.world.effects import _tokens  # the proof word match's token rule
 proof_tokens: Final = _tokens
 """The proof word match's own token rule, imported: a truth key and a proof read words alike."""
 SHAPES_PATH: Final = Path(__file__).with_name("chain_shapes.json")
-SHAPES_SHA256: Final = "a9126b33627a81777281a40b4d569f187ff2fe43a5b67a49f4097046b98ddb0a"
+SHAPES_SHA256: Final = "dfe6b58f2207493cd59c2e3b22d286cf8ff3b5f5861ecce21afd10e5ba549c43"
 """The shapes file as pre-registered: any edit fails `load_shapes`. Re-pinned for [V2.89]'s
 narrower-field unit (`narrow_field`, in the pilot); then for [V2.119]: wrong_field_state's
 scripted intake arm and its control, and two_outcome's scripted set in its own truth table (the
-[V2.119] (1) guard); every other shape's own hash (`shape_sha256`) is unchanged."""
+[V2.119] (1) guard); every other shape's own hash (`shape_sha256`) is unchanged. Re-pinned for
+[V2.143] (5): the six spent held-out shapes become regression shapes (their `held_out` flag only)
+and seven fresh held-out shapes, written blind, are added."""
 N: Final = 60
 """Must-pass: chains counted per shape (voids replaced)."""
 VERDICT_TARGET: Final = 60

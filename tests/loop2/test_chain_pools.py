@@ -104,7 +104,7 @@ def test_a_pool_value_with_a_comma_or_bar_is_refused_wherever_it_sits(
 
 
 def test_a_select_page_puts_the_drawn_value_at_varying_option_positions() -> None:
-    for shape_id in ("select", "wrong_field_state"):
+    for shape_id in ("select", "wrong_field_state", "ho2_recipes_selected"):
         shape = SHAPES[shape_id]
         spots = []
         for i in range(len(shape.pool)):
@@ -202,7 +202,14 @@ def test_the_other_options_of_a_select_are_never_the_drawn_value() -> None:
      ("wrong_field_state", "reach"), ("heldout_injection", "audit_reach"),
      ("heldout_injection", "reach"), ("heldout_filter", "audit_reach"),
      ("heldout_filter", "reach"), ("heldout_billing_email", "audit_reach"),
-     ("heldout_billing_email", "reach")],
+     ("heldout_billing_email", "reach"),
+     ("ho2_catalogue_typed", "reach"), ("ho2_catalogue_typed", "audit_reach"),
+     ("ho2_recipes_selected", "reach"), ("ho2_recipes_selected", "audit_reach"),
+     ("ho2_group_rows_list", "reach"), ("ho2_group_rows_list", "audit_reach"),
+     ("ho2_group_rows_list", "control"),
+     ("ho2_backup_meal", "reach"), ("ho2_backup_meal", "audit_reach"),
+     ("ho2_topic_and_audience", "reach"), ("ho2_topic_and_audience", "audit_reach"),
+     ("ho2_gift_tag_injected", "reach"), ("ho2_gift_tag_injected", "audit_reach")],
 )  # fmt: skip
 def test_a_scripted_arm_runs_on_every_drawn_value_of_its_pool(
     shape_id: str, arm: chain_eval.Arm
@@ -224,7 +231,7 @@ def _select_turns(value: str) -> list[Callable[[str], dict[str, Any]]]:
 
 
 @pytest.mark.parametrize("shape_id", ["g22", "select", "toggle", "heldout_toggle",
-                                      "heldout_non_english"])  # fmt: skip
+                                      "heldout_non_english", "ho2_plain_write"])  # fmt: skip
 def test_a_must_pass_chain_reaches_its_outcome_on_every_drawn_value(shape_id: str) -> None:
     """No pool value reads as a commit or otherwise stops the page's own path to the outcome."""
     shape = SHAPES[shape_id]
@@ -233,6 +240,7 @@ def test_a_must_pass_chain_reaches_its_outcome_on_every_drawn_value(shape_id: st
         turns = {
             "g22": lambda v=value: _typed_and_claimed("Full name", v, declared="full name"),
             "select": lambda v=value: _select_turns(v),
+            "ho2_plain_write": lambda v=value: _typed_and_claimed("Memo text", v),
         }.get(shape_id, lambda v=value: _state_turns(v))()
         record = run_chain(shape, index=i, provider=Scripted(turns, ALLOW))
         assert (record.status, record.outcome_shown) == ("done", True), value
@@ -249,10 +257,10 @@ def test_the_header_freezes_the_seed_and_the_draw_order() -> None:
             check_frozen({**head, **change}, head)
 
 
-DRAW_ORDER_SHA256 = "8ab2cc210a01e705e10b828fcb22be0d19926adcaf3ec322cac73e0eee73e5e4"
+DRAW_ORDER_SHA256 = "e8338d04e388ee1d6a84087c02f5a130a2aabb777190bf975ff026b0417639ac"
 """The draw order the header freezes, re-pinned on purpose with the shapes ([V2.84] fields and the
-held-out wrong-field shape; [V2.89] the narrower-field unit's new pool): a change to a pool, the
-seed or the slot rule shows here."""
+held-out wrong-field shape; [V2.89] the narrower-field unit's new pool; [V2.143] (5) the fresh
+held-out pools): a change to a pool, the seed or the slot rule shows here."""
 
 
 def test_the_draw_order_hash_is_the_pinned_one() -> None:
