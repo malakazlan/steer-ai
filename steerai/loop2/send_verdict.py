@@ -48,7 +48,7 @@ from steerai.loop2.record import close_token
 from steerai.loop2.task import GoalSpan
 from steerai.loop2.verify import OWNING_ROLES, _inside, _under_role
 from steerai.verify.predicates import comparable, name_matches
-from steerai.world.effects import Observed, top_document
+from steerai.world.effects import Observed, exemption, top_document
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot
 from steerai.world.watch import HeldWatch, HoldRead
@@ -56,6 +56,7 @@ from steerai.world.watch import HeldWatch, HoldRead
 VerdictToken = Literal[
     "hold_short",
     "report_unclean",
+    "report_disagrees",
     "composer_gone",
     "evidence_split",
     "container_not_in_before",
@@ -68,7 +69,9 @@ VerdictToken = Literal[
 verdict token: not proven ends the task, so none has a legend line): `hold_short`, the hold's
 final full read came before the guard (or the watch did not time out, [V2.176]);
 `report_unclean`, the final report closes `unknown` (anything unread, an `unknown` class or
-cause, O9); `composer_gone`, the sent field is not listed on the final read (counted apart from
+cause, O9); `report_disagrees`, the final report reads nothing or only weak changes while an
+evidence element lies outside the region the observer exempted around the acted element
+([V2.183] (2)); `composer_gone`, the sent field is not listed on the final read (counted apart from
 an unread value; it comes with `composer_unreadable`). [V2.183] (1), the thread container
 (`_container`): `evidence_split`, the evidence sits under more than one container;
 `container_not_in_before`, the container is not listed in the record's before;
@@ -114,8 +117,7 @@ VERDICT_TOKENS: Final[frozenset[Reason]] = frozenset(
 """Every reason the verdict can give: its own (`OWN_TOKENS`), then strict-tier claim tokens
 passed through: `unstable` is a final read that was unstable, still growing or still changing at
 the guard ([V2.172] (1)), `no_match` no qualifying evidence on the final read, `evaluate_failed`
-a final report of nothing or of weak changes only (until [V2.183] (2)) or a template T1 could not
-build; T1's reasons come through `claims._template` unchanged."""
+a template T1 could not build; T1's reasons come through `claims._template` unchanged."""
 INTERACTIVE: Final = ("invoke", "toggle", "selection", "expand", "value")
 """[V2.104] (2), [V2.172] (3): the patterns an evidence element must not support."""
 
@@ -214,6 +216,7 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     patterns: Mapping[RuntimeId, PatternRead | None],
     raw: RawValueRead,
     guard_ms: int,
+    acted: RuntimeId | None,
 ) -> SendVerdict:
     """The verdict on one dispatched declared send, from every read of its full hold ([V2.171]
     Q-A, [V2.172] (1)). `record` is the send's write-ahead record (its before is the after-yes
@@ -221,25 +224,30 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     exemption; `span` the subgoal's one content param; `scope_document` the outermost Document
     holding the acted element (None: the final read's top Document); `patterns` the pattern
     reads of `pattern_targets`; `raw` the one value read of the sent field made after the final
-    full read ([V2.172] (2), never the cached one); `guard_ms` the hold's guard.
+    full read ([V2.172] (2), never the cached one); `guard_ms` the hold's guard; `acted` the
+    element the send acted on (the button, or the composer for an Enter), as the watch's
+    observer was given it.
 
     Proven needs every one of: a dispatched record (`no_record`) holding the span read back
     equal (`param_not_sent`); a hold that ran to its end, its final full read at or after the
-    guard, whatever `timed_out` says (#556; `evaluate_failed`), stable, not growing and no
-    longer changing (`unstable`); a final report that closes `delivered` for a commit (O9;
-    `evaluate_failed`, or the window token); no window or outside dialog on any full read and
+    guard, whatever `timed_out` says (#556; `hold_short`), stable, not growing and no longer
+    changing (`unstable`); a clean final report that agrees with the snapshot (`_report`;
+    `report_unclean`, `report_disagrees`); no window or outside dialog on any full read and
     the bound window and a forward clock on every read (`claims._window_facts`,
     `claims._comparable`); the scope Document on every read (`anchor_vanished`); one to four
-    evidence elements on the final read (`pick_evidence`; `no_match`, `too_much_evidence`),
-    each passing v1's `Appeared` template from the record's before (one per role, [V2.171]
-    Q-I; T1's reasons); on EVERY read, no named element of the scope Document new or changed
+    evidence elements on the final read (`pick_evidence`; `no_match`, `too_much_evidence`)
+    under one thread container meeting [V2.183] (1) on every read (`_container`; the
+    `container_*` tokens, `evidence_split`), each passing v1's `Appeared` template from the
+    record's before anchored at that container (one per role, [V2.171] Q-I; T1's reasons); on
+    EVERY read, no named element of the scope Document new or changed
     since the before other than the final evidence by RuntimeId and the composer's subtree
     when its digest equals the recorded empty digest and `raw` is raw-empty (`extra_effect`;
     so a bubble removed and mounted again, or a toast seen only by a poll, is not proven); and
     the sent field still listed on the final read and raw-empty (`composer_unreadable` when
-    unread or gone, `composer_not_cleared` when it holds anything, a newline or spaces
-    included: SA-11). A port error or a kill in the hold raised before this ([V2.176]): no
-    verdict. Evidence first seen after the hold is not an input and proves nothing."""
+    unread, with `composer_gone` when not listed, `composer_not_cleared` when it holds
+    anything, a newline or spaces included: SA-11). A port error or a kill in the hold raised
+    before this ([V2.176]): no verdict. Evidence first seen after the hold is not an input and
+    proves nothing."""
     final = held.reads[held.final]
     document = _scope(final.seen.snapshot, scope_document)
     if document is None:
@@ -265,6 +273,7 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     )
     evidence = tuple(e.runtime_id for e in picked.elements)
     tokens.extend(picked.tokens)
+    tokens.extend(_report(final, picked.elements, acted))
     container, refused = _container(record.before, final.seen, picked.elements, sent, document)
     tokens.extend(refused)
     if container is not None and not refused:
@@ -319,12 +328,31 @@ def _hold(held: HeldWatch, final: HoldRead, guard_ms: int) -> list[Reason]:
     unstable = "unknown:unstable" in final.report.tokens
     if not held.final_stable or held.still_changing or unstable:
         tokens.append("unstable")
+    return tokens
+
+
+def _report(final: HoldRead, evidence: Sequence[Element], acted: RuntimeId | None) -> list[Reason]:
+    """O9 as narrowed by [V2.183] (2): the final report must not close `unknown` for a commit
+    (`report_unclean`: anything unread, an `unknown` class or cause). A report of nothing or of
+    weak changes only (`delivery_uncertain`, `weak_only`) allows a proof only when every
+    evidence element lies inside the region the observer exempted around the acted element on
+    the final read, computed by the observer's own rule (`effects.exemption`): the observer
+    looked away there, so its quiet report and the snapshot agree; otherwise
+    `report_disagrees`. Safe because the extra-effect rule reads every read's snapshot, never
+    the observer's report."""
     close = close_token(final.report, kind="commit", full_hold=True)
     if close == "unknown":
-        tokens.append("report_unclean")
-    elif close != "delivered":
-        tokens.append("evaluate_failed")
-    return tokens
+        return ["report_unclean"]
+    if close == "delivered":
+        return []
+    snapshot = final.seen.snapshot
+    target = (
+        None
+        if acted is None
+        else next((e for e in snapshot.elements if e.runtime_id == acted), None)
+    )
+    region = exemption(snapshot, target)
+    return [] if all(e.id in region for e in evidence) else ["report_disagrees"]
 
 
 def _equal_new(

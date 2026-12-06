@@ -27,12 +27,12 @@ from steerai.loop2.send_verdict import (
     send_verdict,
 )
 from steerai.loop2.task import GoalSpan
-from steerai.world.effects import Observed, ValueFact, observe, poll_tier
+from steerai.world.effects import EffectClass, EffectReport, Observed, ValueFact, observe, poll_tier
 from steerai.world.elements import Element
 from steerai.world.landmarks import Landmark
 from steerai.world.model import Snapshot
 from steerai.world.watch import SUBMIT_GUARD_S, HeldWatch, HoldRead, watch
-from tests.loop2.world_fakes import element
+from tests.loop2.world_fakes import element, report
 
 REQUEST = "reply ok thanks to the team"
 SPAN = GoalSpan.of(REQUEST, 6, 15)
@@ -237,6 +237,7 @@ def judge(
         patterns=clear((7, 31)) if patterns is None else patterns,
         raw=raw,
         guard_ms=GUARD_MS,
+        acted=acted,
     )
 
 
@@ -258,13 +259,16 @@ def test_the_chat_fixture_proves_with_the_composer_below_the_thread(
     assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 31),))
 
 
+@pytest.mark.parametrize("direct", [False, True], ids=["own_container", "in_the_landmark"])
 @pytest.mark.parametrize("acted", [SEND, FIELD], ids=["click_send", "enter_send"])
-def test_the_planned_fixture_with_a_visible_label_proves(acted: tuple[int, ...]) -> None:
+def test_the_planned_fixture_with_a_visible_label_proves(
+    acted: tuple[int, ...], direct: bool
+) -> None:
     """[V2.183] (1): the planned fixture, a thread of earlier bubbles and the composer BELOW it
     with a visible label and a send button in one landmark, proves: the template is anchored at
     the thread container, so the label after the bubble is outside its scope."""
-    before = build(page(label=True))
-    after = build(page(BUBBLE, label=True, hint=HINT_BACK), taken_at=5.0)
+    before = build(page(label=True, direct=direct))
+    after = build(page(BUBBLE, label=True, hint=HINT_BACK, direct=direct), taken_at=5.0)
     record = dataclasses.replace(RECORD, before=before)
     hold = held(("full", full(after), GUARD_MS), before=before, acted=acted)
     result = judge(hold, record=record, acted=acted)
@@ -283,25 +287,88 @@ def test_a_flat_thread_with_a_label_after_the_bubble_ends_scope_shifted() -> Non
     assert "scope_shifted" in result.tokens
 
 
+@pytest.mark.parametrize("label", [False, True], ids=["no_label", "label"])
 @pytest.mark.parametrize("acted", [SEND, FIELD], ids=["click_send", "enter_send"])
-def test_a_composer_directly_in_the_thread_landmark_ends_evaluate_failed(
-    acted: tuple[int, ...],
+def test_a_composer_directly_in_the_thread_landmark_proves(
+    acted: tuple[int, ...], label: bool
 ) -> None:
-    """[V2.172] (7), reachability finding 2 (STOP): with the composer and its button directly
-    in the landmark that holds the thread, the observer exempts the acted element's parent
-    subtree (`world.effects._exemption`, effects.py:569-577, v1's `_new_outside`), so the new
-    bubble is not seen and the final report is `none`: `close_token` gives
-    `delivery_uncertain` for a commit (record.py:324-327), and O9 (a final report that closes
-    `delivered`) fails although the evidence rule holds. (An incidental change rescues it: a
-    placeholder back under the acted composer reads `revealed`, a moved box `moved`.) Pinned
-    until it is ruled again."""
-    before = build(page(direct=True))
-    after = build(page(BUBBLE, direct=True), taken_at=5.0)
+    """[V2.183] (2): with the composer and its button directly in the landmark that holds the
+    thread, the observer exempts the acted element's parent subtree (`effects.exemption`), so
+    the final report reads nothing; the evidence lies inside that region, so the report and
+    the snapshot agree and the send proves. The container is the thread List (not the
+    landmark), so condition (c) holds."""
+    before = build(page(direct=True, label=label))
+    after = build(page(BUBBLE, direct=True, label=label), taken_at=5.0)
     record = dataclasses.replace(RECORD, before=before)
     hold = held(("full", full(after), GUARD_MS), before=before, acted=acted)
     assert hold.report.classes == frozenset({"none"})
-    result = judge(hold, record=record)
-    assert result == SendVerdict(proven=False, tokens=("evaluate_failed",), evidence=((7, 31),))
+    result = judge(hold, record=record, acted=acted)
+    assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 31),))
+
+
+@pytest.mark.parametrize("acted", [SEND, FIELD], ids=["click_send", "enter_send"])
+def test_bubbles_flat_in_the_landmark_beside_the_composer_are_not_proven(
+    acted: tuple[int, ...],
+) -> None:
+    """[V2.183] (1) (c) with (2): bubbles directly in the landmark that holds the composer and
+    its button. The report reads nothing and the evidence is inside the exempt region, so (2)
+    allows it; but the container is the landmark, which holds the sent field: refused, counted,
+    by rule (not worked around)."""
+    thread = (("b1", "Group", "", (7, 4), "main"), ("t1", "Text", "hello there", (7, 5), "b1"))
+    bubble = (("b3", "Group", "", (7, 30), "main"), BUBBLE[1])
+    head = [*NAV, ("main", "Group", "Conversation", MAIN, "doc"), *thread]
+    tail = page(direct=True)[len(NAV) + len(THREAD) :]
+    before = build([*head, *tail])
+    after = build([*head, *bubble, *tail], taken_at=5.0)
+    record = dataclasses.replace(RECORD, before=before)
+    hold = held(("full", full(after), GUARD_MS), before=before, acted=acted)
+    assert hold.report.classes == frozenset({"none"})
+    result = judge(hold, record=record, acted=acted)
+    assert result == SendVerdict(
+        proven=False, tokens=("container_holds_field",), evidence=((7, 31),)
+    )
+
+
+def with_final_report(hold: HeldWatch, report: EffectReport) -> HeldWatch:
+    final = dataclasses.replace(hold.reads[hold.final], report=report)
+    reads = (*hold.reads[: hold.final], final)
+    return HeldWatch(
+        report,
+        final.seen,
+        None,
+        None,
+        True,
+        reads=reads,
+        final=hold.final,
+        final_stable=True,
+        still_changing=False,
+    )
+
+
+@pytest.mark.parametrize("weak", [(), ("focus",)], ids=["nothing", "weak_only"])
+def test_evidence_outside_the_exempt_region_with_a_quiet_report_disagrees(
+    weak: tuple[EffectClass, ...],
+) -> None:
+    """[V2.183] (2): a report of nothing or of weak changes while the evidence lies outside the
+    region the observer exempted around the acted element (here the composer's own container):
+    the report and the snapshot disagree, `report_disagrees`."""
+    quiet = report(*weak) if weak else report("none")
+    result = judge(with_final_report(hold_on(AFTER), quiet))
+    assert result == SendVerdict(proven=False, tokens=("report_disagrees",), evidence=((7, 31),))
+
+
+def test_a_quiet_report_with_no_acted_element_disagrees() -> None:
+    result = judge(with_final_report(hold_on(AFTER), report("none")), acted=None)
+    assert result.tokens == ("report_disagrees",)
+
+
+def test_a_quiet_report_with_the_evidence_in_the_exempt_region_proves() -> None:
+    before = build(page(direct=True))
+    after = build(page(BUBBLE, direct=True), taken_at=5.0)
+    record = dataclasses.replace(RECORD, before=before)
+    hold = held(("full", full(after), GUARD_MS), before=before)
+    result = judge(with_final_report(hold, report("focus")), record=record)
+    assert result.proven
 
 
 def scripted_hold(
@@ -770,7 +837,7 @@ def test_an_unread_fact_on_the_final_report_is_not_proven(final: Observed) -> No
     is `report_unclean`, its own token ([V2.183] (4))."""
     result = judge(held(("full", final, GUARD_MS)))
     assert not result.proven
-    assert result.tokens[0] == "report_unclean"
+    assert "report_unclean" in result.tokens
 
 
 def test_a_record_not_dispatched_is_no_record() -> None:
