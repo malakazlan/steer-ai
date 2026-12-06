@@ -164,8 +164,11 @@ def test_a_missing_or_unread_record_fails_closed(record: Sent | None) -> None:
 def test_the_pending_text_record_carries_no_subgoal_label() -> None:
     """[V2.88] L3, [V2.72]: the label on the `type` is ignored, so the record the strict tier
     binds to has no field for it. It carries the field's nearest landmark as recorded when the
-    content was typed (#522 re-review), so the strict scope holds once the field is gone."""
-    assert {f.name for f in dataclasses.fields(Sent)} == {"field", "span", "read_back", "landmark"}
+    content was typed (#522 re-review), so the strict scope holds once the field is gone, and
+    the empty composer's digest (packet 4c.4d O7, D11)."""
+    assert {f.name for f in dataclasses.fields(Sent)} == {
+        "field", "span", "read_back", "landmark", "empty_digest",
+    }  # fmt: skip
 
 
 def refusal(

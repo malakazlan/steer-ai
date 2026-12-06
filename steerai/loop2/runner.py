@@ -37,6 +37,7 @@ from steerai.loop2.claims import (
     SubgoalFacts,
     Withheld,
     check_content,
+    composer_digest,
 )
 from steerai.loop2.consent import (
     ASK_TIMEOUT_S,
@@ -466,8 +467,9 @@ replaces the repeat guard for them: a hard bound of three passes that end with n
 call ([V2.159] (5)), so at most three asks and goal calls per task that end refused; passes that
 dispatch are bounded by the action budget (`done_other_content` arises inside a pass and counts
 toward the cap)."""
-SendOutcome = Literal["dispatched_not_confirmed", "unknown", "not_dispatched"]
-"""[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send, until 4c.4d's verdict."""
+SendOutcome = Literal["appeared", "dispatched_not_confirmed", "unknown", "not_dispatched"]
+"""[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send; `appeared` is set only
+by 4c.4d3's verdict (packet 4c.4d O5)."""
 """[V2.113] (e), [V2.129] (1): the state verbs a deny raise is asked on, never refused."""
 """[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
 
@@ -500,6 +502,14 @@ class _Typed:
     """The text the type sent, in memory only (never logged): what a caution Enter of this
     field shows, a span's or generated ([V2.159] (1) and the lead's ruling on #550's
     mismatch 3)."""
+    empty_digest: str | None = None
+    """[V2.102] SC-22, packet 4c.4d O7 (D11), [V2.176]: at step 4, `claims.composer_digest` of
+    the field on the read the type was decided on, when the value read just before the type
+    showed it NOT FILLED; None when that read was unread or the field read filled. Not filled
+    includes a field holding only whitespace (spaces, a newline, a tab, NBSP fold to empty; a
+    zero-width space reads filled); only the step 4 raw-empty read tells them apart, and the
+    exemption this feeds also needs that read to be raw-empty ([V2.172] (1), (2)). In memory
+    only."""
 
 
 @dataclass(frozen=True)
@@ -2556,7 +2566,13 @@ class _Run:
             return None
         read = typed.typed
         same = None if read is None else read.digest == self.ports.fact_of(content.text).digest
-        return Sent(field=typed.field, span=typed.span, read_back=same, landmark=typed.landmark)
+        return Sent(
+            field=typed.field,
+            span=typed.span,
+            read_back=same,
+            landmark=typed.landmark,
+            empty_digest=typed.empty_digest,
+        )
 
     def _send_bound(
         self, action: ActionDoc, element: Element, observed: Observed, subgoal: Subgoal
@@ -3754,7 +3770,9 @@ class _Run:
             self.refusal = None  # [V2.12]: progress resets the refusal that decides the status
         self._post_check(sent, element, observed, watched, act, pending_before, gated)
         if element is not None and sent.action.verb == "type":
-            self._remember_type(sent, element, observed, verified=act.read_back is True)
+            self._remember_type(
+                sent, element, observed, verified=act.read_back is True, held=before.acted_value
+            )
         self._values_beside(element, report, watched.after)
         return self._after(watched.after), (act, report)
 
@@ -3933,10 +3951,17 @@ class _Run:
             self.turn.acts.append(fact)
 
     def _remember_type(
-        self, sent: Dispatch, element: Element, observed: Observed, *, verified: bool
+        self,
+        sent: Dispatch,
+        element: Element,
+        observed: Observed,
+        *,
+        verified: bool,
+        held: ValueFact | None,
     ) -> None:
         """P1/RT-02: every type that may have sent text is pending; its typed value is read only
-        after a verified type, else unread (never a query)."""
+        after a verified type, else unread (never a query). `held` is the field's value read
+        just before the type (None: unread); D11 records the empty composer's digest from it."""
         self.fresh.pop(element.runtime_id, None)  # the value after the type, not before it
         top = top_document(observed.snapshot)
         text_words = frozenset(_tokens(sent.text or ""))
@@ -3958,6 +3983,7 @@ class _Run:
             span=span,
             landmark=_landmark_at(observed, element.runtime_id),
             text=sent.text,
+            empty_digest=self._empty_digest(observed, element, held),
         )
         self.typed = [t for t in self.typed if t.field != typed.field]
         self.typed.append(typed)
@@ -3965,6 +3991,16 @@ class _Run:
         self.ever.append(_Ever(element.runtime_id, words))
         if param is None and sent.text:  # packet rev 5 item 5: masked out of the audit's view
             self.free_texts.append(sent.text)
+
+    def _empty_digest(
+        self, observed: Observed, element: Element, held: ValueFact | None
+    ) -> str | None:
+        """Packet 4c.4d O7 (D11), [V2.102] SC-22: at step 4, the field's composer digest on
+        `observed` when `held` (its value read just before the type) shows it empty; None when
+        unread or filled. Step 3 records none."""
+        if self.task.step != 4 or held is None or held.filled:
+            return None
+        return composer_digest(observed.snapshot, element.runtime_id)
 
     def _after(self, after: Observed) -> Observed:
         """[V2.11] decision 6: reuse the watch's after only when it is full, stable and fresh."""

@@ -565,6 +565,62 @@ class ArmKeyPort(Protocol):
 
 
 @dataclass(frozen=True)
+class PatternRead:
+    """[V2.171] Q-B, [V2.172] (3): one element's five interactive patterns, read live in one call
+    through the element's handle, with the role, name and RuntimeId read in the same call
+    (`ReadPatternFactsPort` decides a mismatch). Each pattern is tri-state: True available,
+    False not available, None unread. How the live port tells an unreadable property from an
+    absent one is a UI Automation fact verified at 4c.5 before it is relied on. Nothing reads it
+    in 4c.4d1."""
+
+    role: str
+    name: str
+    runtime_id: tuple[int, ...]
+    invoke: bool | None
+    toggle: bool | None
+    selection: bool | None
+    """SelectionItem: the element can be selected (a selectable ListItem is not evidence)."""
+    expand: bool | None
+    value: bool | None
+
+
+class ReadPatternFactsPort(Protocol):
+    """[V2.171] Q-B, [V2.172] (3), [V2.176]: the pattern read of one element as listed on the
+    hold's final full read, through that read's handle; None when unread as a whole (not
+    resolved, any failure, or a role, name or RuntimeId read that differs from the element's).
+    This port is the one place an identity mismatch is decided: its caller does not compare
+    again. Unread is never evidence. Live implementation: 4c.5."""
+
+    def __call__(self, element: Element, /) -> PatternRead | None: ...
+
+
+@dataclass(frozen=True)
+class RawValueRead:
+    """[V2.171] Q-G, [V2.172] (2): one live read of a field's value. `raw_empty`: the text has
+    length zero, with no fold (a newline or a space alone is not raw-empty, though its `fact`
+    reads not filled); `fact` is the keyed value fact of the same text, as `Ports.read_value`
+    gives it. Both None when unread. Nothing reads it in 4c.4d1."""
+
+    raw_empty: bool | None
+    fact: ValueFact | None
+
+    def __post_init__(self) -> None:
+        if (self.raw_empty is None) != (self.fact is None):
+            raise ValueError("raw_empty and fact come from one read: both read or both unread")
+        if self.raw_empty and self.fact is not None and self.fact.filled:
+            raise ValueError("a raw-empty field is never filled")
+
+
+class ReadRawValuePort(Protocol):
+    """[V2.172] (2): the one value read of the sent field after the hold's final full read,
+    through its live handle with the role and name re-check; unread when that fails (the
+    verdict then ends `composer_unreadable`). Never called on a secure or unread-secure field.
+    Live implementation: 4c.5."""
+
+    def __call__(self, element: Element, /) -> RawValueRead: ...
+
+
+@dataclass(frozen=True)
 class Step4Ports:
     """[V2.88], [V2.103] Q15: the ports only a step 4 task has, as the final protocol (packet
     v2-step4c4c2 O1); the live implementations are 4c.5's."""
@@ -582,6 +638,10 @@ class Step4Ports:
     gate_key: ArmKeyPort
     """Packet c2d O32: the arming side of the key the act port takes for an R2 or R3 act; the
     live builder (4c.5) passes the same `gate_key.GateKeys` to the act port."""
+    read_pattern_facts: ReadPatternFactsPort
+    """[V2.171] Q-B: the strict verdict's pattern read of a candidate element (4c.4d2)."""
+    read_raw_value: ReadRawValuePort
+    """[V2.172] (2): the strict verdict's one value read of the sent field (4c.4d2)."""
 
 
 STEP_PORTS_MISMATCH: Final = "step_ports_mismatch"
@@ -901,9 +961,12 @@ class Step4Outcome(TaskOutcome):
     settle_failed: int = 0
     """[V2.135] Q9, [V2.138] (1), (2), (4): the gate ledger adapter's and the dispatch close's
     refused writes, summed over the passes."""
-    send_outcome: Literal["dispatched_not_confirmed", "unknown", "not_dispatched"] | None = None
+    send_outcome: (
+        Literal["appeared", "dispatched_not_confirmed", "unknown", "not_dispatched"] | None
+    ) = None
     """[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send (None: no gated
-    send); until 4c.4d's verdict a delivered send is `dispatched_not_confirmed`."""
+    send); until 4c.4d3's verdict a delivered send is `dispatched_not_confirmed`, and nothing
+    sets `appeared` (a send proven by the verdict, packet 4c.4d O5)."""
     gate_passes: int = 0
     """[V2.141] (5): gate passes in the task, asked or not (capped by `GATE_PASS_LIMIT`)."""
     ledger_errors: int = 0
@@ -925,6 +988,20 @@ class Step4Outcome(TaskOutcome):
     port_details: tuple[tuple[str, int], ...] = ()
     """[V2.158] (7) AG-18: the act port's gated details (`gate_key.GATED_PORT_DETAILS`) on the
     gate passes' calls, per detail, in the order first seen."""
+    verdict_tokens: tuple[tuple[str, int], ...] = ()
+    """Packet 4c.4d O16, [V2.94] (1), [V2.101], [V2.171] Q-I: the strict send verdict's tokens,
+    each counted, in the order first seen; record-only (for the #514 probe), never history.
+    Set from 4c.4d3; empty before."""
+    text_left_in_field: int | Literal["unknown"] | None = None
+    """Packet 4c.4d O10, [V2.116] GR-27, [V2.118] (12): at a step 4 ending, the fields still
+    holding the send text Steer typed (`unknown` when unread); a count, never the text. None:
+    not counted (before 4c.4d3)."""
+    latch_lifted: bool = False
+    """Packet 4c.4d O11, [V2.118] (1): a proven send lifted the send-text latch (from 4c.4d3;
+    nothing lifts it before)."""
+    sends_after_send: int = 0
+    """[V2.171] Q-D, [V2.172] (4): later declared sends refused `done_already` after a declared
+    send whose record was not released (from 4c.4d3; none are refused before)."""
 
 
 def type_refusal(
