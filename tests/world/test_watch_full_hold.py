@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
+from steerai.loop2.loop import PortInterrupted
 from steerai.world.effects import Observed, ValueFact, poll_tier
 from steerai.world.watch import SUBMIT_GUARD_S, HeldWatch, Watched, watch
 from tests.world.test_effects_conditions import BASE, FIELD, URL, Row, _snap
@@ -37,7 +38,7 @@ def _full(rows: Sequence[Row], **facts: Any) -> Observed:  # Any: Observed field
 class Page:
     """A page over time that logs each read: each frame is the screen from its time on, `facts`
     what the full tier adds from their own times on; `unstable` marks a frame's snapshot not
-    stable; `fail_full_from` makes every full read from that time on raise."""
+    stable; `fail_full_from` makes every full read from that time on raise `fail_with`."""
 
     def __init__(
         self,
@@ -47,10 +48,12 @@ class Page:
         *,
         unstable_from: float | None = None,
         fail_full_from: float | None = None,
+        fail_with: BaseException | None = None,
     ) -> None:
         self.clock, self.frames, self.facts = clock, frames, facts
         self.unstable_from = unstable_from
         self.fail_full_from = fail_full_from
+        self.fail_with = fail_with or SteerError(ErrorCode.PERCEPTION_DEGRADED, "full_read_failed")
         self.log: list[tuple[str, int]] = []
 
     def _at(self) -> int:
@@ -67,7 +70,7 @@ class Page:
         self.clock.t += FULL_COST_S
         self.log.append(("full", self._at()))
         if self.fail_full_from is not None and self.clock.t >= self.fail_full_from:
-            raise SteerError(ErrorCode.PERCEPTION_DEGRADED, "full_read_failed")
+            raise self.fail_with
         extra: dict[str, Any] = {}  # Any: Observed fields
         for t, facts in self.facts:
             if t <= self.clock.t:
@@ -235,36 +238,40 @@ def test_on_the_final_full_read_is_identified_and_is_the_watchs_own() -> None:
     assert final.report == result.report
     assert result.final_stable is True
     assert result.still_changing is False
-    assert result.full_error is None
 
 
-def test_on_a_failing_final_full_read_is_reported_failed_not_raised() -> None:
-    clock = Clock()
-    page = Page(clock, [(0.0, BASE)], fail_full_from=5.0)
-    result = _held(page, _full(BASE), clock)
-    assert result.full_error is ErrorCode.PERCEPTION_DEGRADED
-    assert result.final is None
-    assert page.log[-1] == ("full", 5120)
-    assert [(r.tier, r.at_ms) for r in result.reads] == page.log[:-1]
-    assert result.after is result.reads[-1].seen
-    assert result.after.tier == "poll"
-    assert result.timed_out is True
+FAILURES: dict[str, BaseException] = {
+    "port_error": SteerError(ErrorCode.PERCEPTION_DEGRADED, "full_read_failed"),
+    "kill": PortInterrupted("killed"),
+    "crashed_app": SteerError(ErrorCode.APP_CRASHED, "window_changed"),
+    "os_error": OSError("lost"),
+    "interrupt": KeyboardInterrupt(),
+}
+"""[V2.176]: every failing read raises in the full hold exactly as with the mode off."""
 
 
-def test_on_a_full_read_failing_inside_the_hold_raises_as_today() -> None:
-    """A port error during the hold is no verdict ([V2.172] invariants): only the final full
-    read's failure is carried."""
-    clock = Clock()
-    page = Page(clock, [(0.0, BASE)], fail_full_from=2.0)
-    with pytest.raises(SteerError):
-        _watch(page, _full(BASE), clock, full_hold=True)
+@pytest.mark.parametrize("name", sorted(FAILURES))
+@pytest.mark.parametrize("at", [5.0, 2.0], ids=["final", "earlier"])
+def test_on_a_failing_full_read_raises_as_with_the_mode_off(name: str, at: float) -> None:
+    """A port error, a kill or a crash during the hold is no verdict ([V2.172] invariants,
+    [V2.176]): the final full read's failure raises like an earlier one, never as data."""
+    failure = FAILURES[name]
+    results: list[type[BaseException]] = []
+    for mode in (False, True):
+        clock = Clock()
+        page = Page(clock, [(0.0, BASE)], fail_full_from=at, fail_with=failure)
+        with pytest.raises(type(failure)) as raised:
+            _watch(page, _full(BASE), clock, full_hold=mode)
+        assert raised.value is failure
+        assert page.log[-1][0] == "full"
+        results.append(type(raised.value))
+    assert results[0] is results[1]
 
 
 def test_on_an_unstable_final_read_is_reported_unstable() -> None:
     clock = Clock()
     page = Page(clock, [(0.0, BASE)], unstable_from=4.9)
     result = _held(page, _full(BASE), clock)
-    assert result.final is not None
     assert result.reads[result.final].seen.snapshot.stable is False
     assert result.final_stable is False
 
@@ -275,7 +282,6 @@ def test_on_a_final_read_still_growing_is_reported_still_changing() -> None:
     frames += [(4.0 + 0.05 * i, [*BASE, (5, "ListItem", f"Red {i}", (9, 5), 3)]) for i in range(60)]
     page = Page(clock, frames)
     result = _held(page, _full(BASE), clock)
-    assert result.final is not None
     assert result.still_changing is True
 
 
@@ -306,3 +312,19 @@ def test_a_held_watch_is_never_equal_to_a_plain_one() -> None:
         "report", "after", "first_change_ms", "settled_ms", "timed_out", "seen_by",
         "weak_reads", "conclusive_ms", "read_cost",
     ]  # fmt: skip
+
+
+def test_a_held_watch_always_ends_on_a_full_read() -> None:
+    """[V2.176]: no `HeldWatch` without its final full read: `final` is required and points at
+    a full read."""
+    clock = Clock()
+    page = Page(clock, [(0.0, BASE)])
+    good = _held(page, _full(BASE), clock)
+    assert "full_error" not in {f.name for f in dataclasses.fields(HeldWatch)}
+    base = {f.name: getattr(good, f.name) for f in dataclasses.fields(HeldWatch)}
+    with pytest.raises(TypeError):
+        HeldWatch(**{k: v for k, v in base.items() if k != "final"})
+    with pytest.raises(ValueError, match="full read"):
+        HeldWatch(**{**base, "final": 0})  # the first read is a poll
+    with pytest.raises(ValueError, match="full read"):
+        HeldWatch(**{**base, "final": len(good.reads)})

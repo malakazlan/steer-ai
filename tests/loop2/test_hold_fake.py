@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import dataclasses
 
-from steerai.errors import ErrorCode
 from steerai.loop2.loop import Dispatch
 from steerai.world.watch import HeldWatch, HoldRead, Watched
 from tests.loop2.world_fakes import FIELD, RESULT, World, act, held, observed, report
@@ -41,19 +40,9 @@ def test_a_scripted_hold_returns_every_read_and_its_final_facts() -> None:
     assert hold.final == 3
     assert hold.after is hold.reads[3].seen
     assert hold.report == hold.reads[3].report
-    assert (hold.final_stable, hold.still_changing, hold.full_error) == (False, True, None)
+    assert (hold.final_stable, hold.still_changing) == (False, True)
     assert hold.timed_out is True
     assert world.events.count("watch") == 2
-
-
-def test_a_scripted_hold_can_end_on_a_failed_final_read() -> None:
-    reads = _reads()[:3]
-    world = World([], holds=[held(reads, full_error=ErrorCode.PERCEPTION_DEGRADED)])
-    hold = world.watch(observed(), SENT, full_hold=True)
-    assert isinstance(hold, HeldWatch)
-    assert hold.final is None
-    assert hold.full_error is ErrorCode.PERCEPTION_DEGRADED
-    assert hold.after is reads[-1].seen
 
 
 def test_an_unscripted_hold_is_one_full_read_of_the_watchs_effect() -> None:

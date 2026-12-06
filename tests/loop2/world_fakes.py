@@ -524,11 +524,10 @@ def held(
     *,
     final_stable: bool = True,
     still_changing: bool = False,
-    full_error: ErrorCode | None = None,
     read_cost: ReadCost | None = None,
 ) -> HeldWatch:
     """Packet 4c.4d O1: a full hold of these reads, timed out at the guard; its final full read
-    is the last read, or with `full_error` there is none and the result is the last read's."""
+    is the last read ([V2.176]: a hold whose read failed raises instead)."""
     last = reads[-1]
     return HeldWatch(
         report=last.report,
@@ -538,10 +537,9 @@ def held(
         timed_out=True,
         read_cost=read_cost or ReadCost(),
         reads=tuple(reads),
-        final=None if full_error is not None else len(reads) - 1,
+        final=len(reads) - 1,
         final_stable=final_stable,
         still_changing=still_changing,
-        full_error=full_error,
     )
 
 
