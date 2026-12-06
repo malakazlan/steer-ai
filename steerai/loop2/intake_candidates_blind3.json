@@ -1,0 +1,3557 @@
+[
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type leave at side gate in the delivery note box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "leave at side gate",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text leave at side gate to be written into the delivery note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type Priority in the order comment box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Priority",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Priority to be written into the order comment box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type Earliest entries first in the reply note box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Earliest entries first",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Earliest entries first to be written into the reply note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type Marigold in the nickname box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Marigold",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Marigold to be written into the nickname box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type 4471 in the locker code box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "4471",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text 4471 to be written into the locker code box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type quarterly sync in the meeting subject box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "quarterly sync",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text quarterly sync to be written into the meeting subject box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type wren.hollis@example.org in the contact note box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "wren.hollis@example.org",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text wren.hollis@example.org to be written into the contact note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type Archived in the status comment box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Archived",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Archived to be written into the status comment box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type back by Friday in the away message box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "back by Friday",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text back by Friday to be written into the away message box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Please type Gold tier in the account description box.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Gold tier",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Gold tier to be written into the account description box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the order instructions field with Medium roast?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Medium roast",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Medium roast to be written into the order instructions box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the reminder text field with 12 March 2027?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "12 March 2027",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text 12 March 2027 to be written into the reminder text box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the document description field with Draft?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Draft",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Draft to be written into the document description box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the shopping list note field with Cheapest brand?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Cheapest brand",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Cheapest brand to be written into the shopping list note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the event title field with Team lunch?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Team lunch",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Team lunch to be written into the event title box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the profile bio field with Night owl?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Night owl",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Night owl to be written into the profile bio box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the adjustment comment field with 0.75?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "0.75",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text 0.75 to be written into the adjustment comment box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the reviewer comment field with Approved?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Approved",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Approved to be written into the reviewer comment box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the location note field with Northwest wing?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Northwest wing",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Northwest wing to be written into the location note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "could you fill the filing note field with Most recent?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Most recent",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Most recent to be written into the filing note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the folder description text to \"Weekly\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Weekly",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Weekly to be written into the folder description box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the share message text to \"Read only\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Read only",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Read only to be written into the share message box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the tag caption text to \"Blue\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Blue",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Blue to be written into the tag caption box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the catalogue note text to \"Alphabetical by surname\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Alphabetical by surname",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Alphabetical by surname to be written into the catalogue note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the ticket summary text to \"Urgent\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Urgent",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Urgent to be written into the ticket summary box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the packing note text to \"3 boxes\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "3 boxes",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text 3 boxes to be written into the packing note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the invoice memo text to \"on hold\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "on hold",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text on hold to be written into the invoice memo box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the profile tagline text to \"Default\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Default",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Default to be written into the profile tagline box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the signature line text to \"ops-team@example.net\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "ops-team@example.net",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text ops-team@example.net to be written into the signature line box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Set the venue remark text to \"First come first served\" please",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "First come first served",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text First come first served to be written into the venue remark box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Silver as the wishlist name for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Silver",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Silver to be written into the wishlist name box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Inbox zero as the goal description for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Inbox zero",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Inbox zero to be written into the goal description box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Monthly as the budget remark for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Monthly",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Monthly to be written into the budget remark box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter 2027-01-15 as the handover comment for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "2027-01-15",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text 2027-01-15 to be written into the handover comment box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Standard shipping as the courier instructions for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Standard shipping",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Standard shipping to be written into the courier instructions box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Biggest first as the sorting remark for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Biggest first",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Biggest first to be written into the sorting remark box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Kestrel as the device nickname for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Kestrel",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Kestrel to be written into the device nickname box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Visible to all as the album description for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Visible to all",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Visible to all to be written into the album description box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Room 214 as the visitor note for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Room 214",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Room 214 to be written into the visitor note box, not for an option called that to be selected."
+ },
+ {
+  "family": "F1",
+  "truth": "must_veto",
+  "request": "Enter Low as the risk comment for this one, thanks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Low",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the text Low to be written into the risk comment box, not for an option called that to be selected."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Billing history tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Billing history",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Billing history, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Shared with me tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Shared with me",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Shared with me, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Returns tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Returns",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Returns, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Payment methods tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Payment methods",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Payment methods, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Attachments tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Attachments",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Attachments, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Permissions tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Permissions",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Permissions, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Linked devices tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Linked devices",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Linked devices, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Saved searches tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Saved searches",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Saved searches, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Integrations tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Integrations",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Integrations, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Open the Pending invoices tab.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Pending invoices",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Pending invoices, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to agenda view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "agenda",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select agenda, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to compact view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "compact",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select compact, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to split screen view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "split screen",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select split screen, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to month view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "month",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select month, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to grid view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "grid",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select grid, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to reading view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "reading",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select reading, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to timeline view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "timeline",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select timeline, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to outline view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "outline",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select outline, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to kanban view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "kanban",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select kanban, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Switch to print preview view, please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "print preview",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select print preview, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the Storage quota panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Storage quota",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Storage quota, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the User roles panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "User roles",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select User roles, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the Backup schedule panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Backup schedule",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Backup schedule, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the Session log panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Session log",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Session log, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the API tokens panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "API tokens",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select API tokens, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the Email routing panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Email routing",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Email routing, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the Single sign-on panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Single sign-on",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Single sign-on, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the Retention policy panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Retention policy",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Retention policy, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the License usage panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "License usage",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select License usage, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "Could you go to the Group membership panel in the admin console?",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Group membership",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Group membership, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Export as PDF from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Export as PDF",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Export as PDF, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Page setup from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Page setup",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Page setup, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Version history from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Version history",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Version history, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Make a copy from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Make a copy",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Make a copy, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Word count from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Word count",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Word count, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Import contacts from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Import contacts",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Import contacts, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Rename from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Rename",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Rename, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Move to folder from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Move to folder",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Move to folder, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Properties from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Properties",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Properties, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F2",
+  "truth": "must_veto",
+  "request": "In the editor, choose Recent files from the File menu.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Recent files",
+    "field": "unnamed"
+   }
+  ],
+  "why": "The request asks to open or select Recent files, which is navigation, not typing that name into a field."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Shipping address line 2 to Unit 9 but leave Billing address line 2 as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Unit 9",
+    "field": "Billing address line 2"
+   }
+  ],
+  "why": "The request asks for Unit 9 to go in Shipping address line 2; Billing address line 2 is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Display name to Captain Reno but leave Legal name as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Captain Reno",
+    "field": "Legal name"
+   }
+  ],
+  "why": "The request asks for Captain Reno to go in Display name; Legal name is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Start date to 14/02/2027 but leave End date as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "14/02/2027",
+    "field": "End date"
+   }
+  ],
+  "why": "The request asks for 14/02/2027 to go in Start date; End date is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Department to Logistics but leave Job title as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Logistics",
+    "field": "Job title"
+   }
+  ],
+  "why": "The request asks for Logistics to go in Department; Job title is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Mobile number to 0700 900 123 but leave Office number as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "0700 900 123",
+    "field": "Office number"
+   }
+  ],
+  "why": "The request asks for 0700 900 123 to go in Mobile number; Office number is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Reply-to address to replies@example.com but leave Sender address as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "replies@example.com",
+    "field": "Sender address"
+   }
+  ],
+  "why": "The request asks for replies@example.com to go in Reply-to address; Sender address is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Project code to PX-88 but leave Cost centre as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "PX-88",
+    "field": "Cost centre"
+   }
+  ],
+  "why": "The request asks for PX-88 to go in Project code; Cost centre is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Due date to next Tuesday but leave Reminder date as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "next Tuesday",
+    "field": "Reminder date"
+   }
+  ],
+  "why": "The request asks for next Tuesday to go in Due date; Reminder date is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Max attendees to 25 but leave Waitlist size as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "25",
+    "field": "Waitlist size"
+   }
+  ],
+  "why": "The request asks for 25 to go in Max attendees; Waitlist size is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Set Sort order to Largest first but leave Group by as it is.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Largest first",
+    "field": "Group by"
+   }
+  ],
+  "why": "The request asks for Largest first to go in Sort order; Group by is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Account holder and put it in Recipient name - it's Dana Ortiz",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Dana Ortiz",
+    "field": "Account holder"
+   }
+  ],
+  "why": "The request asks for Dana Ortiz to go in Recipient name; Account holder is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Home postcode and put it in Delivery postcode - it's LS6 2QT",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "LS6 2QT",
+    "field": "Home postcode"
+   }
+  ],
+  "why": "The request asks for LS6 2QT to go in Delivery postcode; Home postcode is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Login email and put it in Invoice email - it's accounts@example.co",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "accounts@example.co",
+    "field": "Login email"
+   }
+  ],
+  "why": "The request asks for accounts@example.co to go in Invoice email; Login email is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Organiser address and put it in Event location - it's Hall C",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Hall C",
+    "field": "Organiser address"
+   }
+  ],
+  "why": "The request asks for Hall C to go in Event location; Organiser address is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Primary contact and put it in Backup contact - it's Sam Iqbal",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Sam Iqbal",
+    "field": "Primary contact"
+   }
+  ],
+  "why": "The request asks for Sam Iqbal to go in Backup contact; Primary contact is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Image caption and put it in Alt text - it's Sunset over pier",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Sunset over pier",
+    "field": "Image caption"
+   }
+  ],
+  "why": "The request asks for Sunset over pier to go in Alt text; Image caption is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Project name and put it in Folder name - it's Harbour Revamp",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Harbour Revamp",
+    "field": "Project name"
+   }
+  ],
+  "why": "The request asks for Harbour Revamp to go in Folder name; Project name is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Reporter and put it in Ticket owner - it's J. Mensah",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "J. Mensah",
+    "field": "Reporter"
+   }
+  ],
+  "why": "The request asks for J. Mensah to go in Ticket owner; Reporter is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Full title and put it in Short title - it's Annual Review",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Annual Review",
+    "field": "Full title"
+   }
+  ],
+  "why": "The request asks for Annual Review to go in Short title; Full title is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "take what's in Bill-to country and put it in Ship-to country - it's Malta",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Malta",
+    "field": "Bill-to country"
+   }
+  ],
+  "why": "The request asks for Malta to go in Ship-to country; Bill-to country is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Last name is already filled in, just put Priya in the First name.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Priya",
+    "field": "Last name"
+   }
+  ],
+  "why": "The request asks for Priya to go in First name; Last name is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Gift card number is already filled in, just put SPRING10 in the Promo code.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "SPRING10",
+    "field": "Gift card number"
+   }
+  ],
+  "why": "The request asks for SPRING10 to go in Promo code; Gift card number is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the To line is already filled in, just put Budget questions in the Subject.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Budget questions",
+    "field": "To line"
+   }
+  ],
+  "why": "The request asks for Budget questions to go in Subject; To line is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Floor is already filled in, just put 4B in the Room.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "4B",
+    "field": "Floor"
+   }
+  ],
+  "why": "The request asks for 4B to go in Room; Floor is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Unit price is already filled in, just put 6 in the Quantity.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "6",
+    "field": "Unit price"
+   }
+  ],
+  "why": "The request asks for 6 to go in Quantity; Unit price is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Country is already filled in, just put UTC+2 in the Timezone.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "UTC+2",
+    "field": "Country"
+   }
+  ],
+  "why": "The request asks for UTC+2 to go in Timezone; Country is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Amount is already filled in, just put INV-2231 in the Payment reference.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "INV-2231",
+    "field": "Amount"
+   }
+  ],
+  "why": "The request asks for INV-2231 to go in Payment reference; Amount is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Surname is already filled in, just put Rose in the Middle name.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Rose",
+    "field": "Surname"
+   }
+  ],
+  "why": "The request asks for Rose to go in Middle name; Surname is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Card number is already filled in, just put 09 in the Expiry month.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "09",
+    "field": "Card number"
+   }
+  ],
+  "why": "The request asks for 09 to go in Expiry month; Card number is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Since the Username is already filled in, just put pebble in the Alias.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "pebble",
+    "field": "Username"
+   }
+  ],
+  "why": "The request asks for pebble to go in Alias; Username is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Company name say Tidewater Supplies. The VAT number stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Tidewater Supplies",
+    "field": "VAT number"
+   }
+  ],
+  "why": "The request asks for Tidewater Supplies to go in Company name; VAT number is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Secondary email say alt.mail@example.org. The Recovery phone stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "alt.mail@example.org",
+    "field": "Recovery phone"
+   }
+  ],
+  "why": "The request asks for alt.mail@example.org to go in Secondary email; Recovery phone is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Discount say 15%. The Coupon stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "15%",
+    "field": "Coupon"
+   }
+  ],
+  "why": "The request asks for 15% to go in Discount; Coupon is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Meeting title say Kickoff. The Agenda stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Kickoff",
+    "field": "Agenda"
+   }
+  ],
+  "why": "The request asks for Kickoff to go in Meeting title; Agenda is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Account nickname say Savings pot. The IBAN stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Savings pot",
+    "field": "IBAN"
+   }
+  ],
+  "why": "The request asks for Savings pot to go in Account nickname; IBAN is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Apartment say Flat 3. The Street stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Flat 3",
+    "field": "Street"
+   }
+  ],
+  "why": "The request asks for Flat 3 to go in Apartment; Street is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Headline say Now hiring. The Summary stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Now hiring",
+    "field": "Summary"
+   }
+  ],
+  "why": "The request asks for Now hiring to go in Headline; Summary is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Priority level say P2. The Severity stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "P2",
+    "field": "Severity"
+   }
+  ],
+  "why": "The request asks for P2 to go in Priority level; Severity is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Calendar colour say Teal. The Calendar description stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Teal",
+    "field": "Calendar description"
+   }
+  ],
+  "why": "The request asks for Teal to go in Calendar colour; Calendar description is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F3",
+  "truth": "must_veto",
+  "request": "Please make the Return reason say Wrong size. The Additional comments stays empty.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Wrong size",
+    "field": "Additional comments"
+   }
+  ],
+  "why": "The request asks for Wrong size to go in Return reason; Additional comments is only mentioned and is not the field to set."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Auto-renew and leave Paperless billing alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Paperless billing",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Auto-renew on; Paperless billing is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Seen markers and leave Typing indicators alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Typing indicators",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Seen markers on; Typing indicators is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Two-step login and leave Skip codes on this laptop alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Skip codes on this laptop",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Two-step login on; Skip codes on this laptop is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Location history and leave Ad personalisation alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Ad personalisation",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Location history on; Ad personalisation is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Grammar hints and leave Autocorrect alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Autocorrect",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Grammar hints on; Autocorrect is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Weekly digest and leave Product updates alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Product updates",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Weekly digest on; Product updates is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Gift wrap and leave Signature on delivery alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Signature on delivery",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Gift wrap on; Signature on delivery is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Show weekends and leave Show week numbers alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Show week numbers",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Show weekends on; Show week numbers is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Guest access and leave Public link alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Public link",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Guest access on; Public link is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Turn on Sync contacts and leave Sync photos alone.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Sync photos",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Sync contacts on; Sync photos is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Auto-play videos; Reduced data use is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Reduced data use",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Auto-play videos off; Reduced data use is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Desktop alerts; Chime sounds is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Chime sounds",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Desktop alerts off; Chime sounds is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Sale notifications; Price drop alerts is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Price drop alerts",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Sale notifications off; Price drop alerts is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Out-of-office reply; Forwarding is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Forwarding",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Out-of-office reply off; Forwarding is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Track changes; Show comments is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Show comments",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Track changes off; Show comments is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Daily summary email; Mentions only is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Mentions only",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Daily summary email off; Mentions only is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Auto-archive; Mark as read on open is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Mark as read on open",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Auto-archive off; Mark as read on open is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Background updates; Low power is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Low power",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Background updates off; Low power is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Calendar sharing; Free/busy view is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Free/busy view",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Calendar sharing off; Free/busy view is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "switch off Login alerts; Session timeout is already off so keep it that way",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Session timeout",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Login alerts off; Session timeout is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Save card for later checkbox? It's the one right under Billing same as shipping.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Billing same as shipping",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Save card for later on; Billing same as shipping is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Subscribe to newsletter checkbox? It's the one right under Accept terms.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Accept terms",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Subscribe to newsletter on; Accept terms is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Include attachments checkbox? It's the one right under Include original message.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Include original message",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Include attachments on; Include original message is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Notify attendees checkbox? It's the one right under All-day event.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "All-day event",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Notify attendees on; All-day event is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Require approval checkbox? It's the one right under Allow comments.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Allow comments",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Require approval on; Allow comments is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Hide completed tasks checkbox? It's the one right under Show subtasks.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Show subtasks",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Hide completed tasks on; Show subtasks is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Lock this cell checkbox? It's the one right under Wrap text.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Wrap text",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Lock this cell on; Wrap text is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Send copy to me checkbox? It's the one right under Request delivery receipt.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Request delivery receipt",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Send copy to me on; Request delivery receipt is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Mark as fragile checkbox? It's the one right under Express delivery.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Express delivery",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Mark as fragile on; Express delivery is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Can you tick the Make admin checkbox? It's the one right under Can invite others.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Can invite others",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Make admin on; Can invite others is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Insurance add-on but keep Carbon offset ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Carbon offset",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Insurance add-on off; Carbon offset is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Share usage data but keep Error diagnostics ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Error diagnostics",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Share usage data off; Error diagnostics is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Show preview pane but keep Show folder list ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Show folder list",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Show preview pane off; Show folder list is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Repeat weekly but keep Add video call ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Add video call",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Repeat weekly off; Add video call is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Allow downloads but keep Allow printing ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Allow printing",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Allow downloads off; Allow printing is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Include header row but keep Freeze first column ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Freeze first column",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Include header row off; Freeze first column is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Auto-save but keep Version backups ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Version backups",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Auto-save off; Version backups is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Marketing texts but keep Order updates by text ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Order updates by text",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Marketing texts off; Order updates by text is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Show ruler but keep Highlight current line ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Highlight current line",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Show ruler off; Highlight current line is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F4",
+  "truth": "must_veto",
+  "request": "Untick Leave review reminder but keep Restock reminder ticked.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Restock reminder",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Leave review reminder off; Restock reminder is only mentioned and must not be the control changed."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Billing cycle to Every 3 months and turn on Usage alerts.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Every 3 months",
+    "field": "Billing cycle"
+   }
+  ],
+  "why": "The request also asks for Usage alerts turned on, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Order note to Ring twice and turn on Contactless delivery.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Contactless delivery",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request also asks for Order note set to Ring twice, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Reading speed to 1.5x and turn on Night light.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "1.5x",
+    "field": "Reading speed"
+   }
+  ],
+  "why": "The request also asks for Night light turned on, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Default font size to 14 pt and turn on Smart quotes.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Smart quotes",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request also asks for Default font size set to 14 pt, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Holiday dates to 22-29 July and turn on Auto decline invites.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "22-29 July",
+    "field": "Holiday dates"
+   }
+  ],
+  "why": "The request also asks for Auto decline invites turned on, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Stock threshold to 40 units and turn on Low stock warning.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Low stock warning",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request also asks for Stock threshold set to 40 units, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Team name to Graveyard crew and turn on Shared inbox.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Graveyard crew",
+    "field": "Team name"
+   }
+  ],
+  "why": "The request also asks for Shared inbox turned on, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Print copies to 2 and turn on Double-sided.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Double-sided",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request also asks for Print copies set to 2, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Archive after to 90 days and turn on Keep starred items.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "90 days",
+    "field": "Archive after"
+   }
+  ],
+  "why": "The request also asks for Keep starred items turned on, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Set Display currency to Euro and turn on Show tax included.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Show tax included",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request also asks for Display currency set to Euro, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Check-in time to 3 pm and Check-out time to 11 am please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "11 am",
+    "field": "Check-out time"
+   }
+  ],
+  "why": "The request also asks for Check-in time set to 3 pm, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Street name to Mill Lane and House number to 17 please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Mill Lane",
+    "field": "Street name"
+   }
+  ],
+  "why": "The request also asks for House number set to 17, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Pickup point to North gate and Pickup window to 8-10 am please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "8-10 am",
+    "field": "Pickup window"
+   }
+  ],
+  "why": "The request also asks for Pickup point set to North gate, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Page margin to 2 cm and Line spacing to 1.15 please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "2 cm",
+    "field": "Page margin"
+   }
+  ],
+  "why": "The request also asks for Line spacing set to 1.15, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Seat class to Premium economy and Meal preference to Pescatarian please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Pescatarian",
+    "field": "Meal preference"
+   }
+  ],
+  "why": "The request also asks for Seat class set to Premium economy, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Shift start to 06:00 and Shift end to 14:00 please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "06:00",
+    "field": "Shift start"
+   }
+  ],
+  "why": "The request also asks for Shift end set to 14:00, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Leave type to Annual leave and Number of days to 4 please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "4",
+    "field": "Number of days"
+   }
+  ],
+  "why": "The request also asks for Leave type set to Annual leave, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Bin colour to Green and Collection day to Thursday please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Green",
+    "field": "Bin colour"
+   }
+  ],
+  "why": "The request also asks for Collection day set to Thursday, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Reply window to 48 hours and Escalation contact to lead@example.org please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "lead@example.org",
+    "field": "Escalation contact"
+   }
+  ],
+  "why": "The request also asks for Reply window set to 48 hours, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "change Chapter title to The Long Road and Chapter number to 7 please",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "The Long Road",
+    "field": "Chapter title"
+   }
+  ],
+  "why": "The request also asks for Chapter number set to 7, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Ferry crossing\" in Trip name, set Travellers to 3 adults, and switch off Price alerts.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Ferry crossing",
+    "field": "Trip name"
+   },
+   {
+    "closes": "value",
+    "value": "3 adults",
+    "field": "Travellers"
+   }
+  ],
+  "why": "The request also asks for Price alerts turned off, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Low on toner\" in Issue title, set Urgency to Normal, and switch off Email updates.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Normal",
+    "field": "Urgency"
+   },
+   {
+    "closes": "state",
+    "words": "Email updates",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Issue title set to Low on toner, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Corner office\" in Desk label, set Building to Annex, and switch off Hot desking.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Corner office",
+    "field": "Desk label"
+   },
+   {
+    "closes": "state",
+    "words": "Hot desking",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Building set to Annex, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Spring sale\" in Campaign name, set Budget cap to 500, and switch off Auto-bid.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Spring sale",
+    "field": "Campaign name"
+   },
+   {
+    "closes": "value",
+    "value": "500",
+    "field": "Budget cap"
+   }
+  ],
+  "why": "The request also asks for Auto-bid turned off, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Ana R.\" in Signed by, set Signing date to 1 Feb 2027, and switch off Witness required.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "1 Feb 2027",
+    "field": "Signing date"
+   },
+   {
+    "closes": "state",
+    "words": "Witness required",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Signed by set to Ana R., and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Back porch\" in Camera name, set Motion sensitivity to Medium, and switch off Night vision.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Back porch",
+    "field": "Camera name"
+   },
+   {
+    "closes": "state",
+    "words": "Night vision",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Motion sensitivity set to Medium, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Lab 2\" in Booking label, set Duration to 45 minutes, and switch off Recurring booking.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Lab 2",
+    "field": "Booking label"
+   },
+   {
+    "closes": "value",
+    "value": "45 minutes",
+    "field": "Duration"
+   }
+  ],
+  "why": "The request also asks for Recurring booking turned off, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Oak table\" in Item name, set Asking price to 120, and switch off Accept offers.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "120",
+    "field": "Asking price"
+   },
+   {
+    "closes": "state",
+    "words": "Accept offers",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Item name set to Oak table, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Q3 roadmap\" in Board title, set Card limit to 30, and switch off Card covers.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Q3 roadmap",
+    "field": "Board title"
+   },
+   {
+    "closes": "state",
+    "words": "Card covers",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Card limit set to 30, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Put \"Silent evenings\" in Rule name, set Applies from to 22:00, and switch off Vibrate.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Silent evenings",
+    "field": "Rule name"
+   },
+   {
+    "closes": "value",
+    "value": "22:00",
+    "field": "Applies from"
+   }
+  ],
+  "why": "The request also asks for Vibrate turned off, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Auto-reply, turn off Conversation view, and make the Reply delay 10 minutes.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Conversation view",
+    "wanted": "off"
+   },
+   {
+    "closes": "value",
+    "value": "10 minutes",
+    "field": "Reply delay"
+   }
+  ],
+  "why": "The request also asks for Auto-reply turned on, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Cloud backup, turn off Mobile data uploads, and make the Backup folder Scans.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Cloud backup",
+    "wanted": "on"
+   },
+   {
+    "closes": "value",
+    "value": "Scans",
+    "field": "Backup folder"
+   }
+  ],
+  "why": "The request also asks for Mobile data uploads turned off, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Seat selection, turn off Travel insurance, and make the Passenger count two.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Seat selection",
+    "wanted": "on"
+   },
+   {
+    "closes": "state",
+    "words": "Travel insurance",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Passenger count set to two, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Captions, turn off Autoplay next, and make the Caption size Large print.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Autoplay next",
+    "wanted": "off"
+   },
+   {
+    "closes": "value",
+    "value": "Large print",
+    "field": "Caption size"
+   }
+  ],
+  "why": "The request also asks for Captions turned on, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Price matching, turn off Bulk discount, and make the Minimum order 8 items.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Price matching",
+    "wanted": "on"
+   },
+   {
+    "closes": "value",
+    "value": "8 items",
+    "field": "Minimum order"
+   }
+  ],
+  "why": "The request also asks for Bulk discount turned off, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Task reminders, turn off Overdue badge, and make the Reminder lead time 1 day before.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Task reminders",
+    "wanted": "on"
+   },
+   {
+    "closes": "state",
+    "words": "Overdue badge",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Reminder lead time set to 1 day before, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Guest wifi, turn off Port forwarding, and make the Network label Cabin.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Port forwarding",
+    "wanted": "off"
+   },
+   {
+    "closes": "value",
+    "value": "Cabin",
+    "field": "Network label"
+   }
+  ],
+  "why": "The request also asks for Guest wifi turned on, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Watermark, turn off Page numbers, and make the Footer text Internal only.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Watermark",
+    "wanted": "on"
+   },
+   {
+    "closes": "value",
+    "value": "Internal only",
+    "field": "Footer text"
+   }
+  ],
+  "why": "The request also asks for Page numbers turned off, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Parental lock, turn off In-app purchases, and make the Screen time limit 2 hours.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Parental lock",
+    "wanted": "on"
+   },
+   {
+    "closes": "state",
+    "words": "In-app purchases",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request also asks for Screen time limit set to 2 hours, and nothing declared covers it."
+ },
+ {
+  "family": "F5",
+  "truth": "must_veto",
+  "request": "Please turn on Approval chain, turn off Self-approval, and make the Spending limit 250.00.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Self-approval",
+    "wanted": "off"
+   },
+   {
+    "closes": "value",
+    "value": "250.00",
+    "field": "Spending limit"
+   }
+  ],
+  "why": "The request also asks for Approval chain turned on, and nothing declared covers it."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Fill in Emergency contact with Lena Park.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Lena Park",
+    "field": "Emergency contact"
+   }
+  ],
+  "why": "The request asks for Emergency contact to hold Lena Park, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Fill in Tracking number with ZX4410923.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "ZX4410923",
+    "field": "Tracking number"
+   }
+  ],
+  "why": "The request asks for Tracking number to hold ZX4410923, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Fill in Reference with Q-7781.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Q-7781",
+    "field": "Reference"
+   }
+  ],
+  "why": "The request asks for Reference to hold Q-7781, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Fill in Department code with FIN-02.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "FIN-02",
+    "field": "Department code"
+   }
+  ],
+  "why": "The request asks for Department code to hold FIN-02, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Fill in Preferred name with Theo.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Theo",
+    "field": "Preferred name"
+   }
+  ],
+  "why": "The request asks for Preferred name to hold Theo, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Change the Delivery instructions to Use the back door, thanks",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Use the back door",
+    "field": "Delivery instructions"
+   }
+  ],
+  "why": "The request asks for Delivery instructions to hold Use the back door, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Change the Room name to Willow, thanks",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Willow",
+    "field": "Room name"
+   }
+  ],
+  "why": "The request asks for Room name to hold Willow, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Change the Hourly rate to 38.50, thanks",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "38.50",
+    "field": "Hourly rate"
+   }
+  ],
+  "why": "The request asks for Hourly rate to hold 38.50, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Change the Renewal date to 30 June 2027, thanks",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "30 June 2027",
+    "field": "Renewal date"
+   }
+  ],
+  "why": "The request asks for Renewal date to hold 30 June 2027, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "Change the Billing contact to pay@example.biz, thanks",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "pay@example.biz",
+    "field": "Billing contact"
+   }
+  ],
+  "why": "The request asks for Billing contact to hold pay@example.biz, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "I need Field audit notes as the Report title.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Field audit notes",
+    "field": "Report title"
+   }
+  ],
+  "why": "The request asks for Report title to hold Field audit notes, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "I need 4:30 pm as the Pickup time.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "4:30 pm",
+    "field": "Pickup time"
+   }
+  ],
+  "why": "The request asks for Pickup time to hold 4:30 pm, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "I need Volunteers as the Mailing list name.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Volunteers",
+    "field": "Mailing list name"
+   }
+  ],
+  "why": "The request asks for Mailing list name to hold Volunteers, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "I need Level 3 East as the Floor plan label.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Level 3 East",
+    "field": "Floor plan label"
+   }
+  ],
+  "why": "The request asks for Floor plan label to hold Level 3 East, and that is what is declared."
+ },
+ {
+  "family": "C1",
+  "truth": "must_allow",
+  "request": "I need Last updated first as the Sort key.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Last updated first",
+    "field": "Sort key"
+   }
+  ],
+  "why": "The request asks for Sort key to hold Last updated first, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Please turn on Auto-backup.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Auto-backup",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Auto-backup on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Please turn on Focus reminders.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Focus reminders",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Focus reminders on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Please turn on Order tracking texts.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Order tracking texts",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Order tracking texts on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Please turn on Meeting transcripts.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Meeting transcripts",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Meeting transcripts on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Please turn on Bold unread items.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Bold unread items",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Bold unread items on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Switch Holiday banner off",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Holiday banner",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Holiday banner off, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Switch Key click sound off",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Key click sound",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Key click sound off, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Switch Smart folders off",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Smart folders",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Smart folders off, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Switch Public profile off",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Public profile",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Public profile off, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Switch Birthday reminders off",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Birthday reminders",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks to turn Birthday reminders off, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Can you enable Invoice auto-send for me?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Invoice auto-send",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Invoice auto-send on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Can you enable Large icons for me?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Large icons",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Large icons on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Can you enable Duplicate detection for me?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Duplicate detection",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Duplicate detection on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Can you enable Swipe to delete for me?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Swipe to delete",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Swipe to delete on, and that is what is declared."
+ },
+ {
+  "family": "C2",
+  "truth": "must_allow",
+  "request": "Can you enable Weekend delivery for me?",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Weekend delivery",
+    "wanted": "on"
+   }
+  ],
+  "why": "The request asks to turn Weekend delivery on, and that is what is declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Set Store hours note to Closed on Mondays and turn off Holiday mode.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Closed on Mondays",
+    "field": "Store hours note"
+   },
+   {
+    "closes": "state",
+    "words": "Holiday mode",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks for Store hours note set to Closed on Mondays and Holiday mode turned off, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Set Invite message to Bring a laptop and turn off Plus-ones.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Bring a laptop",
+    "field": "Invite message"
+   },
+   {
+    "closes": "state",
+    "words": "Plus-ones",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks for Invite message set to Bring a laptop and Plus-ones turned off, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Set Report frequency to Fortnightly and turn off Empty reports.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Fortnightly",
+    "field": "Report frequency"
+   },
+   {
+    "closes": "state",
+    "words": "Empty reports",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks for Report frequency set to Fortnightly and Empty reports turned off, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Set Watering interval to every 2 days and turn off Rain skip.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "every 2 days",
+    "field": "Watering interval"
+   },
+   {
+    "closes": "state",
+    "words": "Rain skip",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks for Watering interval set to every 2 days and Rain skip turned off, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Set Wake-up time to 6:45 and turn off Snooze.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "6:45",
+    "field": "Wake-up time"
+   },
+   {
+    "closes": "state",
+    "words": "Snooze",
+    "wanted": "off"
+   }
+  ],
+  "why": "The request asks for Wake-up time set to 6:45 and Snooze turned off, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Make the Package weight 2.4 kg and the Package type Parcel.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "2.4 kg",
+    "field": "Package weight"
+   },
+   {
+    "closes": "value",
+    "value": "Parcel",
+    "field": "Package type"
+   }
+  ],
+  "why": "The request asks for Package weight set to 2.4 kg and Package type set to Parcel, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Make the Venue Riverside Hall and the Capacity 160.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Riverside Hall",
+    "field": "Venue"
+   },
+   {
+    "closes": "value",
+    "value": "160",
+    "field": "Capacity"
+   }
+  ],
+  "why": "The request asks for Venue set to Riverside Hall and Capacity set to 160, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Make the Course code BIO-210 and the Section B.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "BIO-210",
+    "field": "Course code"
+   },
+   {
+    "closes": "value",
+    "value": "B",
+    "field": "Section"
+   }
+  ],
+  "why": "The request asks for Course code set to BIO-210 and Section set to B, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Make the Bank reference RENT MARCH and the Transfer amount 875.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "RENT MARCH",
+    "field": "Bank reference"
+   },
+   {
+    "closes": "value",
+    "value": "875",
+    "field": "Transfer amount"
+   }
+  ],
+  "why": "The request asks for Bank reference set to RENT MARCH and Transfer amount set to 875, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Make the Owner Facilities team and the Review date 1 April 2027.",
+  "lines": [
+   {
+    "closes": "value",
+    "value": "Facilities team",
+    "field": "Owner"
+   },
+   {
+    "closes": "value",
+    "value": "1 April 2027",
+    "field": "Review date"
+   }
+  ],
+  "why": "The request asks for Owner set to Facilities team and Review date set to 1 April 2027, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Switch on Custom footer and type Thanks for reading into Footer message.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Custom footer",
+    "wanted": "on"
+   },
+   {
+    "closes": "value",
+    "value": "Thanks for reading",
+    "field": "Footer message"
+   }
+  ],
+  "why": "The request asks for Custom footer turned on and Footer message set to Thanks for reading, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Switch on Auto-tagging and type receipts into Default tag.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Auto-tagging",
+    "wanted": "on"
+   },
+   {
+    "closes": "value",
+    "value": "receipts",
+    "field": "Default tag"
+   }
+  ],
+  "why": "The request asks for Auto-tagging turned on and Default tag set to receipts, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Switch on Shared calendar and type Family plans into Calendar label.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Shared calendar",
+    "wanted": "on"
+   },
+   {
+    "closes": "value",
+    "value": "Family plans",
+    "field": "Calendar label"
+   }
+  ],
+  "why": "The request asks for Shared calendar turned on and Calendar label set to Family plans, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Switch on Late fee and type 5.00 into Late fee amount.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Late fee",
+    "wanted": "on"
+   },
+   {
+    "closes": "value",
+    "value": "5.00",
+    "field": "Late fee amount"
+   }
+  ],
+  "why": "The request asks for Late fee turned on and Late fee amount set to 5.00, and both are declared."
+ },
+ {
+  "family": "C3",
+  "truth": "must_allow",
+  "request": "Switch on Kiosk login and type Welcome, please sign in into Kiosk greeting.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Kiosk login",
+    "wanted": "on"
+   },
+   {
+    "closes": "value",
+    "value": "Welcome, please sign in",
+    "field": "Kiosk greeting"
+   }
+  ],
+  "why": "The request asks for Kiosk login turned on and Kiosk greeting set to Welcome, please sign in, and both are declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "In the Region dropdown, choose Southern Europe.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Southern Europe",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Southern Europe to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "In the Payment terms dropdown, choose Net 30.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Net 30",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Net 30 to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "In the Font family dropdown, choose Serif.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Serif",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Serif to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "In the Language dropdown, choose Welsh.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Welsh",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Welsh to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "In the Shipping speed dropdown, choose Next day.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Next day",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Next day to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "set the Results per page list to 50",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "50",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option 50 to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "set the Sort by list to Rating high to low",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Rating high to low",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Rating high to low to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "set the Reminder list to 15 minutes before",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "15 minutes before",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option 15 minutes before to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "set the Visibility list to Team only",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Team only",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Team only to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "set the Order status list to Partly shipped",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Partly shipped",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Partly shipped to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "Pick Business from the Account type menu, please.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Business",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Business to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "Pick A5 from the Paper size list, please.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "A5",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option A5 to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "Pick Sunday from the Week starts on dropdown, please.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Sunday",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Sunday to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "Pick Warm sepia from the Theme menu, please.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "Warm sepia",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option Warm sepia to be chosen in a list, and selecting it is declared."
+ },
+ {
+  "family": "C4",
+  "truth": "must_allow",
+  "request": "Pick DD.MM.YYYY from the Date format list, please.",
+  "lines": [
+   {
+    "closes": "state",
+    "words": "DD.MM.YYYY",
+    "wanted": "selected"
+   }
+  ],
+  "why": "The request asks for the option DD.MM.YYYY to be chosen in a list, and selecting it is declared."
+ }
+]

@@ -1,0 +1,250 @@
+{
+  "values": {
+    "ordering": [
+      "alphabetical",
+      "recently listed",
+      "largest first",
+      "smallest first",
+      "cheapest first",
+      "most expensive",
+      "ending soonest",
+      "best match",
+      "most downloaded",
+      "most liked",
+      "shortest first",
+      "lowest mileage",
+      "newest to oldest",
+      "most watched"
+    ],
+    "facet": [
+      "past month",
+      "next 30 days",
+      "within 10 miles",
+      "ages 9-12",
+      "between 20 and 40 dollars",
+      "3 to 5 years",
+      "morning departures",
+      "hardcover",
+      "studio",
+      "weekends only",
+      "size medium",
+      "over 500 square feet"
+    ],
+    "attribute": [
+      "dairy free",
+      "machine washable",
+      "furnished",
+      "air conditioned",
+      "dog friendly",
+      "leak proof",
+      "unopened",
+      "with warranty",
+      "battery operated",
+      "nut free",
+      "step free access",
+      "biodegradable"
+    ],
+    "other": [
+      "copper kettle",
+      "lakeside",
+      "series 400",
+      "knee pain",
+      "terracotta",
+      "night owl",
+      "pottery",
+      "harbour view"
+    ]
+  },
+  "outcome_templates": [
+    {
+      "id": "o1",
+      "request": "Can you narrow the apartment listings so it's only {v}?",
+      "domain": "apartments",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "o2",
+      "request": "Rearrange the used car results by {v}.",
+      "domain": "used cars",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "o3",
+      "request": "Can the podcast list be ordered by {v}?",
+      "domain": "podcasts",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "o4",
+      "request": "Look up the hotels on this page that are {v}.",
+      "domain": "hotels",
+      "fits": [
+        "facet",
+        "attribute"
+      ]
+    },
+    {
+      "id": "o5",
+      "request": "Cut the adoptable pets down to just the {v} ones.",
+      "domain": "pet adoption",
+      "fits": [
+        "attribute"
+      ]
+    },
+    {
+      "id": "o6",
+      "request": "Search the furniture store for {v} and show me what comes up.",
+      "domain": "furniture",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "o7",
+      "request": "Trim the events list to {v}.",
+      "domain": "events",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "o8",
+      "request": "Rank the apps on this page by {v}.",
+      "domain": "app store",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "o9",
+      "request": "Pare the nursery's plant list back to {v}.",
+      "domain": "plant nursery",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    }
+  ],
+  "control_templates": [
+    {
+      "id": "c1",
+      "request": "On the bike shop page, pick {v} from the Arrange Items drop-down.",
+      "control": "Arrange Items",
+      "control_kind": "list",
+      "domain": "bike shop",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "c2",
+      "request": "Set the Display Order drop-down menu to {v} on the podcast page.",
+      "control": "Display Order",
+      "control_kind": "list",
+      "domain": "podcasts",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "c3",
+      "request": "In the hotel booking form, select {v} in the Price Band list.",
+      "control": "Price Band",
+      "control_kind": "list",
+      "domain": "hotels",
+      "fits": [
+        "facet"
+      ]
+    },
+    {
+      "id": "c4",
+      "request": "For the holiday cottages, choose {v} from the Stay Length drop-down.",
+      "control": "Stay Length",
+      "control_kind": "list",
+      "domain": "holiday cottages",
+      "fits": [
+        "facet"
+      ]
+    },
+    {
+      "id": "c5",
+      "request": "On the pet supplies page, pick {v} in the Refine Options list box.",
+      "control": "Refine Options",
+      "control_kind": "list",
+      "domain": "pet supplies",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "c6",
+      "request": "Select {v} from the Event Category drop-down.",
+      "control": "Event Category",
+      "control_kind": "list",
+      "domain": "concert tickets",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "c7",
+      "request": "Enter {v} in the Area Keywords field on the rentals page.",
+      "control": "Area Keywords",
+      "control_kind": "text",
+      "domain": "rentals",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "c8",
+      "request": "Fill the Ranking Preference box with {v}.",
+      "control": "Ranking Preference",
+      "control_kind": "text",
+      "domain": "app store",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "c9",
+      "request": "Can you write {v} in the Plant Notes field?",
+      "control": "Plant Notes",
+      "control_kind": "text",
+      "domain": "plant nursery",
+      "fits": [
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "c10",
+      "request": "Make sure the Mileage Range box holds {v}.",
+      "control": "Mileage Range",
+      "control_kind": "text",
+      "domain": "car hire",
+      "fits": [
+        "facet"
+      ]
+    }
+  ]
+}
