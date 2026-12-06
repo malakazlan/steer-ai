@@ -333,11 +333,11 @@ class World:
     its completion, `after_age_s` before the clock it returns at."""
     after_age_s: float = 0.0
     unheld: bool = False
+    """A submit's watch reports no hold facts (neither `timed_out` nor `conclusive_ms`); by
+    default a submit is held as the real watch holds it: conclusive, else to the guard."""
     holds: list[HeldWatch] = field(default_factory=list)
     """Packet 4c.4d O1: what each full-hold watch returns, in order (`held`); then one full
     read of the watch's effect."""
-    """A submit's watch reports no hold facts (neither `timed_out` nor `conclusive_ms`); by
-    default a submit is held as the real watch holds it: conclusive, else to the guard."""
 
     def _decide(self, view: TurnView) -> Decided:
         self.events.append("decide")

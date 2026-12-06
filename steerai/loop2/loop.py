@@ -567,11 +567,11 @@ class ArmKeyPort(Protocol):
 @dataclass(frozen=True)
 class PatternRead:
     """[V2.171] Q-B, [V2.172] (3): one element's five interactive patterns, read live in one call
-    through the element's handle with its role, name and RuntimeId read in the same call, so the
-    caller can tell the element it asked about from one that took its place (a mismatch is
-    unread). Each pattern is tri-state: True available, False not available, None unread. How
-    the live port tells an unreadable property from an absent one is a UI Automation fact
-    verified at 4c.5 before it is relied on. Nothing reads it in 4c.4d1."""
+    through the element's handle, with the role, name and RuntimeId read in the same call
+    (`ReadPatternFactsPort` decides a mismatch). Each pattern is tri-state: True available,
+    False not available, None unread. How the live port tells an unreadable property from an
+    absent one is a UI Automation fact verified at 4c.5 before it is relied on. Nothing reads it
+    in 4c.4d1."""
 
     role: str
     name: str
@@ -585,9 +585,11 @@ class PatternRead:
 
 
 class ReadPatternFactsPort(Protocol):
-    """[V2.171] Q-B, [V2.172] (3): the pattern read of one element as listed on the hold's final
-    full read, through that read's handle; None when unread as a whole (not resolved, or any
-    failure). Unread is never evidence. Live implementation: 4c.5."""
+    """[V2.171] Q-B, [V2.172] (3), [V2.176]: the pattern read of one element as listed on the
+    hold's final full read, through that read's handle; None when unread as a whole (not
+    resolved, any failure, or a role, name or RuntimeId read that differs from the element's).
+    This port is the one place an identity mismatch is decided: its caller does not compare
+    again. Unread is never evidence. Live implementation: 4c.5."""
 
     def __call__(self, element: Element, /) -> PatternRead | None: ...
 

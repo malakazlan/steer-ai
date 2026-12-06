@@ -503,9 +503,13 @@ class _Typed:
     field shows, a span's or generated ([V2.159] (1) and the lead's ruling on #550's
     mismatch 3)."""
     empty_digest: str | None = None
-    """[V2.102] SC-22, packet 4c.4d O7 (D11): at step 4, `claims.composer_digest` of the field
-    on the read the type was decided on, when the value read just before the type showed it
-    empty; None when that read was unread or the field held text. In memory only."""
+    """[V2.102] SC-22, packet 4c.4d O7 (D11), [V2.176]: at step 4, `claims.composer_digest` of
+    the field on the read the type was decided on, when the value read just before the type
+    showed it NOT FILLED; None when that read was unread or the field read filled. Not filled
+    includes a field holding only whitespace (spaces, a newline, a tab, NBSP fold to empty; a
+    zero-width space reads filled); only the step 4 raw-empty read tells them apart, and the
+    exemption this feeds also needs that read to be raw-empty ([V2.172] (1), (2)). In memory
+    only."""
 
 
 @dataclass(frozen=True)
