@@ -1,7 +1,7 @@
 """Packet 4c.4d O5, O10, O16, [V2.171] Q-D (4c.4d1): the step 4 outcome's fields for the verdict,
 added with defaults that change nothing on a path that runs today. The verdict, the latch lift
-and the second-send refusal that set them are 4c.4d3; serialising them is 4c.5 ([V2.135] Q17),
-so the final line still writes the same six step 4 fields."""
+and the second-send refusal that set them are 4c.4d3; 4c.5 serialises them ([V2.135] Q17,
+test_step4_final_line.py)."""
 
 from __future__ import annotations
 
@@ -48,7 +48,7 @@ def test_the_new_fields_are_step_4s_only() -> None:
     assert not new & {f.name for f in dataclasses.fields(TaskOutcome)}
 
 
-def test_the_final_line_writes_the_same_six_step_4_fields() -> None:
+def test_the_final_line_writes_the_new_fields() -> None:
     outcome = _bare(
         send_outcome="appeared",
         verdict_tokens=(("extra_effect", 1),),
@@ -56,11 +56,13 @@ def test_the_final_line_writes_the_same_six_step_4_fields() -> None:
         latch_lifted=True,
         sends_after_send=2,
     )
-    assert cli._result(outcome, task().budgets, {})["step4"] == {
-        "withheld": {},
-        "selectable_cited": {},
-        "submitted_unread": 0,
-        "claims_ended": 0,
-        "partial_matches": 0,
-        "not_settled": 0,
-    }
+    assert (
+        cli._result(outcome, task().budgets, {})["step4"].items()
+        >= {
+            "send_outcome": "appeared",
+            "verdict_tokens": {"extra_effect": 1},
+            "text_left_in_field": "unknown",
+            "latch_lifted": True,
+            "sends_after_send": 2,
+        }.items()
+    )
