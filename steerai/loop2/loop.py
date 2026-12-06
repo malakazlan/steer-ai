@@ -530,14 +530,16 @@ class InputSinceAnswerPort(Protocol):
 
 class ForegroundPort(Protocol):
     """[V2.88] L4, [V2.136] Q2: whether the bound window (by its handle) is in front, read before
-    the ask is shown (`consent.GateSteps.foreground_at_ask`)."""
+    the ask is shown (`consent.GateSteps.foreground_at_ask`). [V2.138] (6): False when it
+    cannot read (fails closed)."""
 
     def __call__(self, hwnd: int, /) -> bool: ...
 
 
 class SameForegroundPort(Protocol):
     """[V2.92] W5, [V2.93] Q7: the last cheap check before a dispatch call: whether the
-    foreground window handle is still the bound one (`consent.GateSteps.same_foreground`)."""
+    foreground window handle is still the bound one (`consent.GateSteps.same_foreground`).
+    [V2.138] (6): False when it cannot read (fails closed)."""
 
     def __call__(self, hwnd: int, /) -> bool: ...
 

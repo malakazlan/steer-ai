@@ -48,30 +48,50 @@ class RecordFacts:
 
 
 class GateRecordLedger:
-    """`consent.GateLedger` over the v2 ledger, for one gate pass's record."""
+    """`consent.GateLedger` over the v2 ledger. One adapter serves one gate pass and its one
+    record ([V2.138] (2)); the runner reads its counts after the pass and sums them."""
 
     def __init__(self, ledger: Step4Ledger, facts: RecordFacts) -> None:
         self._ledger = ledger
         self._facts = facts
         self._acting: V2Record | None = None
+        self._dispatch_called = False
         self._void_failed = 0
-        self._void_failed_pass = False
+        self._void_refused = 0
 
     @property
     def void_failed(self) -> int:
         """[V2.135] Q9: how many voids the ledger refused (the record then stays open)."""
         return self._void_failed
 
-    def void_failed_since_last(self) -> bool:
-        """[V2.136] Q9: whether a void failed since the last call; reading clears it, so the
-        runner reads it after each gate pass (a refusal end with a failed void ends the task)."""
-        failed, self._void_failed_pass = self._void_failed_pass, False
-        return failed
+    @property
+    def void_refused(self) -> int:
+        """[V2.138] (1): how many voids this adapter refused because a dispatch call was
+        already made for the record (nothing written; the record stays acting)."""
+        return self._void_refused
+
+    @property
+    def void_failed_this_pass(self) -> bool:
+        """[V2.136] Q9, [V2.138] (1), (2): a void failed or was refused during this pass (the
+        record stays open; a refusal end then ends the task). Read-only: reading never clears
+        it."""
+        return self._void_failed > 0 or self._void_refused > 0
 
     @property
     def acting(self) -> V2Record | None:
-        """The record this adapter marked acting, until a void of it was written."""
+        """The record this adapter marked acting, until an outcome of it was written: a void,
+        a dispatch close, or a settle ([V2.138] (3)). None also before the acting mark."""
         return self._acting
+
+    def note_dispatch_call(self) -> None:
+        """[V2.138] (1): a dispatch call is being made for the record; from here on the
+        record is never voided (`DispatchClose` calls it before each call)."""
+        self._dispatch_called = True
+
+    def note_outcome_written(self) -> None:
+        """[V2.138] (3): an outcome of the record was written (a close or a settle): it is no
+        longer acting, so nothing settles or closes it again."""
+        self._acting = None
 
     def known(self, decision_id: str) -> bool:
         """[V2.97] (5): `record_for` holds a record for `decision_id`; `record_unknown` is
@@ -113,10 +133,14 @@ class GateRecordLedger:
         return True
 
     def void(self, decision: GateDecision) -> None:
-        """[V2.90] (3): closes the record `not_delivered`. [V2.135] Q9: a refused void is
-        counted and returns, so the gate's end stands (every void in `consent._gate_pass` is
-        followed by its return: nothing is dispatched after it); the record stays open, so the
-        next start refuses."""
+        """[V2.90] (3): closes the record `not_delivered`. [V2.135] Q9: a void the ledger
+        refused is counted (`void_failed`) and returns, so the gate's end stands (every void in
+        `consent._gate_pass` is followed by its return: nothing is dispatched after it); the
+        record stays open, so the next start refuses. [V2.138] (1): after a dispatch call the
+        act may have happened: nothing is written, counted `void_refused`."""
+        if self._dispatch_called:
+            self._void_refused += 1
+            return
         try:
             self._ledger.void(self._ledger.record_for(decision.decision_id))
         except WalError:
@@ -134,7 +158,14 @@ class DispatchClose:
     def __init__(self, ledger: Step4Ledger, gate: GateRecordLedger) -> None:
         self._ledger = ledger
         self._gate = gate
+        self._closed = False
+        self._settle_failed = 0
         self.events: list[DispatchEvent] = []
+
+    @property
+    def settle_failed(self) -> int:
+        """[V2.138] (4): settles the ledger refused on an exception (the record stays open)."""
+        return self._settle_failed
 
     def dispatch(
         self, call: Callable[[GateDecision], ActionResult]
@@ -142,6 +173,7 @@ class DispatchClose:
         """`call` with each delivery, or its raise, recorded; the raise goes up."""
 
         def recorded(decision: GateDecision) -> ActionResult:
+            self._gate.note_dispatch_call()
             try:
                 result = call(decision)
             except BaseException:
@@ -162,24 +194,39 @@ class DispatchClose:
 
     def close(self) -> str | None:
         """Writes `close_dispatch(events)` on the acting record and returns it; None writes
-        nothing (delivered: the record stays acting for the runner's single close). ValueError
-        when no dispatch call was made (that branch is the gate's void, never a close)."""
+        nothing (delivered: the record stays acting for the runner's single close). At most
+        once ([V2.138] (3)). ValueError on a second close, when no dispatch call was made (that
+        branch is the gate's void, never a close), or when the record is no longer acting."""
+        if self._closed:
+            raise ValueError("a dispatch close is written once")
         record = self._gate.acting
         if not self.events or record is None:
             raise ValueError("a close needs a dispatch call on an acting record")
+        self._closed = True
         outcome = close_dispatch(self.events)
         if outcome is not None:
             self._ledger.close_record(record, outcome)
+            self._gate.note_outcome_written()
         return outcome
 
     @contextmanager
     def settling(self) -> Iterator[None]:
         """[V2.92] W4, [V2.93] Q1: any exception once the record is acting settles it as the
-        kill does (`settle_on_kill`: acting closes `unknown`), then goes up."""
+        kill does (`settle_on_kill`: acting closes `unknown`), then goes up. [V2.138] (4): a
+        ledger error from the settle never replaces it: counted `settle_failed`, the record
+        stays open (the next start refuses)."""
         finished = False
         try:
             yield
             finished = True
         finally:
             if not finished and self._gate.acting is not None:
-                self._ledger.settle_on_kill()
+                self._settle()
+
+    def _settle(self) -> None:
+        try:
+            self._ledger.settle_on_kill()
+        except WalError:
+            self._settle_failed += 1
+            return
+        self._gate.note_outcome_written()

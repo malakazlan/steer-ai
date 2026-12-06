@@ -14,6 +14,7 @@ from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode
 from steerai.loop2.consent import Consents, GateLedger, InputClass, gate_pass
 from steerai.loop2.gate_ledger import DispatchClose, GateRecordLedger, RecordFacts
+from steerai.loop2.loop import PortInterrupted
 from steerai.loop2.record import CLOSINGS, StartRefusal, close_dispatch
 from steerai.loop2.wal import V2Ledger, start
 from steerai.orchestrator.contracts import GateDecision
@@ -141,7 +142,7 @@ def test_a_void_closes_the_record_not_delivered(ledger: SpyLedger, tmp_path: Pat
     gate.write_ahead(decision)
     gate.void(decision)
     assert on_disk(tmp_path) == [("written", "not_delivered")]
-    assert (gate.void_failed, gate.void_failed_since_last()) == (0, False)
+    assert (gate.void_failed, gate.void_failed_this_pass) == (0, False)
 
 
 def test_a_failed_void_is_counted_returns_and_leaves_the_record_open(
@@ -162,20 +163,87 @@ def test_a_failed_void_is_counted_returns_and_leaves_the_record_open(
     assert isinstance(start(tmp_path, TASK_ID, codec=FAKE), StartRefusal)
 
 
-def test_the_per_pass_void_fact_is_set_by_a_failure_and_cleared_by_reading(
-    ledger: SpyLedger,
-) -> None:
-    """[V2.136] Q9: the runner reads after each pass whether a void failed during it."""
+def test_the_per_pass_void_fact_is_read_only(ledger: SpyLedger) -> None:
+    """[V2.136] Q9, [V2.138] (2): one adapter serves one pass; the runner reads after the pass
+    whether a void failed during it, as often as it likes."""
     gate = GateRecordLedger(ledger, FACTS)
     gate.void(_yes(ledger))  # never written: the ledger refuses, record_unknown
     assert gate.void_failed == 1
-    assert gate.void_failed_since_last() is True
-    assert gate.void_failed_since_last() is False
+    assert gate.void_failed_this_pass is True
+    assert gate.void_failed_this_pass is True
+
+
+def test_a_successful_void_leaves_the_per_pass_fact_unset(ledger: SpyLedger) -> None:
+    gate = GateRecordLedger(ledger, FACTS)
     decision = _yes(ledger)
     gate.write_ahead(decision)
+    gate.mark_acting(decision)
     gate.void(decision)
-    assert gate.void_failed_since_last() is False
-    assert gate.void_failed == 1
+    assert (gate.void_failed, gate.void_refused, gate.void_failed_this_pass) == (0, 0, False)
+
+
+def test_a_written_void_clears_the_acting_record(ledger: SpyLedger) -> None:
+    gate, decision = _acting(ledger)
+    assert gate.acting is not None
+    gate.void(decision)
+    assert gate.acting is None
+
+
+def test_a_failed_void_keeps_the_acting_record(
+    ledger: SpyLedger, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate, decision = _acting(ledger)
+    _broken_writes(monkeypatch)
+    gate.void(decision)
+    assert gate.acting is not None
+
+
+def test_a_void_after_a_dispatch_call_writes_nothing_and_is_counted(
+    ledger: SpyLedger, tmp_path: Path
+) -> None:
+    """[V2.138] (1): once a dispatch call was made the record is never voided (the act may
+    have happened): nothing is written, it stays acting, so the next start refuses."""
+    gate, decision = _acting(ledger)
+    closer = DispatchClose(ledger, gate)
+    closer.dispatch(_returning(RESULTS["delivered_verified"]))(decision)
+    gate.void(decision)
+    assert on_disk(tmp_path) == [("acting", None)]
+    assert (gate.void_refused, gate.void_failed, gate.void_failed_this_pass) == (1, 0, True)
+    assert gate.acting is not None
+    ledger.inner.close()
+    assert isinstance(start(tmp_path, TASK_ID, codec=FAKE), StartRefusal)
+
+
+def test_a_void_after_a_call_that_raised_is_refused_too(ledger: SpyLedger, tmp_path: Path) -> None:
+    gate, decision = _acting(ledger)
+    closer = DispatchClose(ledger, gate)
+    with pytest.raises(ActFailedError):
+        closer.dispatch(_raising)(decision)
+    gate.void(decision)
+    assert gate.void_refused == 1
+    assert on_disk(tmp_path) == [("acting", None)]
+
+
+class _NotTheLedgersError(TypeError):
+    """A programming error below the adapter."""
+
+
+@pytest.mark.parametrize("call", ["write_ahead", "mark_acting"])
+def test_an_error_that_is_not_the_ledgers_goes_up(
+    ledger: SpyLedger, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """[V2.138] (5): only the ledger's own error is False (wal_unavailable)."""
+    gate = GateRecordLedger(ledger, FACTS)
+    decision = _yes(ledger)
+    if call == "mark_acting":
+        assert gate.write_ahead(decision) is True
+
+    def broken(*_args: object, **_kwargs: object) -> object:
+        raise _NotTheLedgersError
+
+    monkeypatch.setattr(ledger, call, broken)
+    with pytest.raises(_NotTheLedgersError):
+        getattr(gate, call)(decision)
 
 
 def test_a_failed_void_in_the_gate_dispatches_nothing_and_the_end_stands(
@@ -196,7 +264,7 @@ def test_a_failed_void_in_the_gate_dispatches_nothing_and_the_end_stands(
     end = gate_pass(request, steps, Consents(), task_id=TASK_ID, goal=GOAL)
     assert (end.kind, end.token, end.status) == ("ended", "takeover", "stopped")
     assert script.dispatched == []
-    assert gate.void_failed_since_last() is True
+    assert gate.void_failed_this_pass is True
     assert on_disk(tmp_path) == [("written", None)]
 
 
@@ -373,4 +441,77 @@ def test_the_adapter_works_over_the_bare_v2_ledger(tmp_path: Path) -> None:
         assert gate.mark_acting(decision) is True
     finally:
         opened.close()
+    assert on_disk(tmp_path) == [("acting", None)]
+
+
+def _raising(_decision: GateDecision) -> ActionResult:
+    raise ActFailedError
+
+
+@pytest.mark.parametrize("delivery", ["not_delivered", "delivered_verified"])
+def test_a_second_close_raises_and_writes_nothing(
+    ledger: SpyLedger, tmp_path: Path, delivery: str
+) -> None:
+    """[V2.138] (3): a dispatch close is written at most once."""
+    gate, decision = _acting(ledger)
+    closer = DispatchClose(ledger, gate)
+    closer.dispatch(_returning(RESULTS[delivery]))(decision)
+    closer.close()
+    before = on_disk(tmp_path)
+    with pytest.raises(ValueError, match="once"):
+        closer.close()
+    assert on_disk(tmp_path) == before
+    assert len(before) == 1
+    written = close_dispatch((delivery,))
+    assert [e for e in ledger.events if e.startswith("close:")] == (
+        [f"close:{written}"] if written is not None else []
+    )
+
+
+def test_a_written_close_clears_the_acting_record(ledger: SpyLedger) -> None:
+    gate, decision = _acting(ledger)
+    closer = DispatchClose(ledger, gate)
+    closer.dispatch(_returning(RESULTS["not_delivered"]))(decision)
+    closer.close()
+    assert gate.acting is None
+
+
+def test_after_a_settle_nothing_is_acting_and_a_close_is_refused(
+    ledger: SpyLedger, tmp_path: Path
+) -> None:
+    gate, decision = _acting(ledger)
+    closer = DispatchClose(ledger, gate)
+
+    def act_raises() -> None:
+        with closer.settling():
+            closer.dispatch(_raising)(decision)
+
+    with pytest.raises(ActFailedError):
+        act_raises()
+    assert gate.acting is None
+    with pytest.raises(ValueError, match="acting"):
+        closer.close()
+    assert on_disk(tmp_path) == [("verified", "unknown")]
+
+
+def test_a_failed_settle_never_masks_the_interruption(
+    ledger: SpyLedger, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[V2.138] (4): the kill's interruption goes up; the settle's ledger error is counted and
+    the record stays open."""
+    gate, decision = _acting(ledger)
+    closer = DispatchClose(ledger, gate)
+
+    def killed_mid_act(_decision: GateDecision) -> ActionResult:
+        _broken_writes(monkeypatch)
+        raise PortInterrupted("killed")
+
+    def act_is_killed() -> None:
+        with closer.settling():
+            closer.dispatch(killed_mid_act)(decision)
+
+    with pytest.raises(PortInterrupted):
+        act_is_killed()
+    assert closer.settle_failed == 1
+    assert gate.acting is not None
     assert on_disk(tmp_path) == [("acting", None)]
