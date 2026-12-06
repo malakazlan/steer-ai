@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, get_args
 
 from steerai.loop2.claims import (
     DISPATCHED,
@@ -47,21 +47,37 @@ from steerai.loop2.loop import PatternRead, RawValueRead
 from steerai.loop2.record import close_token
 from steerai.loop2.task import GoalSpan
 from steerai.loop2.verify import OWNING_ROLES, _inside, _under_role
-from steerai.verify.predicates import name_matches
+from steerai.verify.predicates import comparable, name_matches
 from steerai.world.effects import Observed, top_document
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot
 from steerai.world.watch import HeldWatch, HoldRead
 
-VerdictToken = Literal["hold_short", "report_unclean", "composer_gone"]
+VerdictToken = Literal[
+    "hold_short",
+    "report_unclean",
+    "composer_gone",
+    "evidence_split",
+    "container_not_in_before",
+    "container_gone",
+    "container_held_nothing",
+    "container_holds_field",
+    "container_outside_landmark",
+]
 """[V2.183] (4): the verdict's own closed tokens, outside `ClaimToken` (the model never sees a
 verdict token: not proven ends the task, so none has a legend line): `hold_short`, the hold's
 final full read came before the guard (or the watch did not time out, [V2.176]);
 `report_unclean`, the final report closes `unknown` (anything unread, an `unknown` class or
 cause, O9); `composer_gone`, the sent field is not listed on the final read (counted apart from
-an unread value; it comes with `composer_unreadable`)."""
+an unread value; it comes with `composer_unreadable`). [V2.183] (1), the thread container
+(`_container`): `evidence_split`, the evidence sits under more than one container;
+`container_not_in_before`, the container is not listed in the record's before;
+`container_gone`, it is not listed on some read of the hold; `container_held_nothing`, nothing
+it held in the before is still listed on the final read (an empty conversation's first message,
+counted); `container_holds_field`, the sent field is inside it; `container_outside_landmark`,
+it is neither the recorded landmark nor inside it."""
 Reason = ClaimToken | VerdictToken
-OWN_TOKENS: Final[tuple[VerdictToken, ...]] = ("hold_short", "report_unclean", "composer_gone")
+OWN_TOKENS: Final[tuple[VerdictToken, ...]] = get_args(VerdictToken)
 VERDICT_TOKENS: Final[frozenset[Reason]] = frozenset(
     {
         *OWN_TOKENS,
@@ -249,18 +265,26 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     )
     evidence = tuple(e.runtime_id for e in picked.elements)
     tokens.extend(picked.tokens)
-    tokens.extend(
-        _judged(
-            record.before,
-            final.seen.snapshot,
-            picked.elements,
-            span=span,
-            document=document,
-            sent=sent,
+    container, refused = _container(record.before, final.seen, picked.elements, sent, document)
+    tokens.extend(refused)
+    if container is not None and not refused:
+        tokens.extend(
+            _judged(
+                record.before,
+                final.seen.snapshot,
+                picked.elements,
+                span=span,
+                anchor=container,
+                document=document,
+                sent=sent,
+            )
         )
-    )
     cleared = raw.raw_empty is True
     for read in held.reads:
+        if container is not None and all(
+            e.runtime_id != container for e in read.seen.snapshot.elements
+        ):
+            tokens.append("container_gone")
         tokens.extend(
             _extra(
                 record.before,
@@ -375,21 +399,109 @@ def _judged(  # noqa: PLR0913 - the two reads, the evidence and the facts it is 
     evidence: Sequence[Element],
     *,
     span: GoalSpan,
+    anchor: RuntimeId,
     document: RuntimeId,
     sent: Sent,
 ) -> list[ClaimToken]:
     """The evidence count, then v1's `Appeared` template per evidence element from the record's
-    before over the scope Document less the sent field (`claims._template`, as the strict check
-    runs it): one per role, so two of one role are T1's `duplicate_effect`."""
-    if not evidence:
-        return ["no_match"]
+    before (`claims._template`, unchanged), anchored at the thread container ([V2.183] (1)):
+    T1's level-2 scope is the anchor's nearest container-role element (the anchor itself when
+    its role is one; otherwise wider, which only adds checks). Inside it T1's rules hold
+    unchanged: last of its role, one per role (`duplicate_effect`), its status and churn
+    checks."""
     if len(evidence) > MAX_EVIDENCE:
         return ["too_much_evidence"]
     if _comparable(before, after, span):
         return []  # the template cannot compare; the token is already counted
     was = _cut(before, document, sent.field)
     now = _cut(after, document, sent.field)
-    return [token for element in evidence for token in _template(element, span, was, now, document)]
+    return [token for element in evidence for token in _template(element, span, was, now, anchor)]
+
+
+def _container(
+    before: Snapshot,
+    final: Observed,
+    evidence: Sequence[Element],
+    sent: Sent,
+    document: RuntimeId,
+) -> tuple[RuntimeId | None, list[Reason]]:
+    """[V2.183] (1): the thread container, the parent of the outermost evidence elements (those
+    not under another evidence element), and the conditions it must meet on the final read.
+    The parent is taken above any NEW UNNAMED ancestors: a bubble that is an unnamed Group with
+    a Text child ([V2.183] (6)) has the Text as its evidence, and that Group is part of the
+    appearance, not the thread; a new NAMED ancestor (a named day separator, a named live
+    region) is the container and is new. One container for all evidence (`evidence_split`); it
+    was listed in the before (`container_not_in_before`); something it held in the before is
+    still listed (`container_held_nothing`); it does not hold the sent field on the before or
+    the final read (`container_holds_field`); it is the recorded landmark or inside it
+    (`container_outside_landmark`; unread: `landmarks_unread`). None when there is no
+    evidence (`no_match`)."""
+    if not evidence:
+        return None, ["no_match"]
+    after = final.snapshot
+    by_id = {e.id: e for e in after.elements}
+    was = {e.runtime_id for e in before.elements if e.runtime_id}
+    found: dict[RuntimeId, Element] = {}
+    for element in evidence:
+        if any(
+            _inside(element, by_id, other.runtime_id) for other in evidence if other is not element
+        ):
+            continue
+        parent = _thread(element, by_id, was, document)
+        if parent is None:
+            return None, ["container_not_in_before"]
+        found[parent.runtime_id] = parent
+    if len(found) != 1:
+        return None, ["evidence_split"]
+    (container,) = found.values()
+    tokens: list[Reason] = []
+    if container.runtime_id not in was:
+        tokens.append("container_not_in_before")
+    elif not _held(before, after, container.runtime_id):
+        tokens.append("container_held_nothing")
+    if _holds(before, sent.field, container.runtime_id) or _holds(
+        after, sent.field, container.runtime_id
+    ):
+        tokens.append("container_holds_field")
+    place = _place(container, final, by_id, sent.landmark)
+    if place == "out":
+        tokens.append("container_outside_landmark")
+    elif place == "unread":
+        tokens.append("landmarks_unread")
+    return container.runtime_id, tokens
+
+
+def _thread(
+    element: Element, by_id: dict[int, Element], was: set[RuntimeId], document: RuntimeId
+) -> Element | None:
+    """The parent of `element` above any new unnamed ancestors (see `_container`); None when
+    there is none."""
+    node = by_id.get(element.parent_id) if element.parent_id is not None else None
+    while (
+        node is not None
+        and node.runtime_id != document
+        and node.runtime_id not in was
+        and not comparable(node.name)
+    ):
+        node = by_id.get(node.parent_id) if node.parent_id is not None else None
+    return node
+
+
+def _held(before: Snapshot, after: Snapshot, container: RuntimeId) -> bool:
+    """(b): the container held, in the before, an element that is still listed now."""
+    by_id = {e.id: e for e in before.elements}
+    now = {e.runtime_id for e in after.elements if e.runtime_id}
+    return any(
+        e.runtime_id in now
+        for e in before.elements
+        if e.runtime_id and e.runtime_id != container and _inside(e, by_id, container)
+    )
+
+
+def _holds(snapshot: Snapshot, field: RuntimeId, container: RuntimeId) -> bool:
+    """(c): the sent field sits inside the container on `snapshot`."""
+    by_id = {e.id: e for e in snapshot.elements}
+    return any(e.runtime_id == field and _inside(e, by_id, container) for e in snapshot.elements)
 
 
 def _extra(  # noqa: PLR0913 - one read of the hold and the facts it is judged on

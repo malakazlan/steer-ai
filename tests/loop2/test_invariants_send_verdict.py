@@ -226,6 +226,7 @@ def judge(
     patterns: Mapping[tuple[int, ...], PatternRead | None] | None = None,
     raw: RawValueRead = EMPTIED,
     span: GoalSpan = SPAN,
+    acted: tuple[int, ...] | None = SEND,
 ) -> SendVerdict:
     return send_verdict(
         record,
@@ -257,14 +258,25 @@ def test_the_chat_fixture_proves_with_the_composer_below_the_thread(
     assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 31),))
 
 
-@pytest.mark.parametrize("direct", [False, True], ids=["own_container", "in_the_landmark"])
-def test_a_visible_composer_label_below_the_thread_ends_scope_shifted(direct: bool) -> None:
-    """[V2.172] (7), reachability finding 1 (STOP): T1's `Appeared` runs over the whole scope
-    Document (less the sent field's own subtree), and a Text that survives AFTER the new
-    bubble in tree order (a composer label below the thread) makes `_out_of_order` true
-    (verify/t1.py:502, `shifted` at 410, rule at 416). Pinned until it is ruled again."""
-    before = build(page(label=True, direct=direct))
-    after = build(page(BUBBLE, label=True, hint=HINT_BACK, direct=direct), taken_at=5.0)
+@pytest.mark.parametrize("acted", [SEND, FIELD], ids=["click_send", "enter_send"])
+def test_the_planned_fixture_with_a_visible_label_proves(acted: tuple[int, ...]) -> None:
+    """[V2.183] (1): the planned fixture, a thread of earlier bubbles and the composer BELOW it
+    with a visible label and a send button in one landmark, proves: the template is anchored at
+    the thread container, so the label after the bubble is outside its scope."""
+    before = build(page(label=True))
+    after = build(page(BUBBLE, label=True, hint=HINT_BACK), taken_at=5.0)
+    record = dataclasses.replace(RECORD, before=before)
+    hold = held(("full", full(after), GUARD_MS), before=before, acted=acted)
+    result = judge(hold, record=record, acted=acted)
+    assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 31),))
+
+
+def test_a_flat_thread_with_a_label_after_the_bubble_ends_scope_shifted() -> None:
+    """[V2.183] (1): inside the container T1's rules hold unchanged: a Text that survives after
+    the bubble in the thread container itself (a flat layout) is still `scope_shifted`."""
+    seen = (("seen", "Text", "Seen by all", (7, 15), "thread"),)
+    before = build([*NAV, *THREAD, *seen, *page()[len(NAV) + len(THREAD) :]])
+    after = build([*NAV, *THREAD, *BUBBLE, *seen, *page(hint=HINT_BACK)[len(NAV) + len(THREAD) :]])
     record = dataclasses.replace(RECORD, before=before)
     result = judge(held(("full", full(after), GUARD_MS), before=before), record=record)
     assert not result.proven
@@ -489,15 +501,13 @@ def test_the_bubble_container_and_its_text_node_prove_together() -> None:
     assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 30), (7, 31)))
 
 
-def test_a_named_bubble_group_above_the_composers_group_ends_scope_shifted() -> None:
-    """Reachability finding 1, Group form (STOP): the composer's own container is a Group that
-    survives after the new bubble Group in tree order (verify/t1.py:502)."""
+def test_the_group_and_text_pair_prove_with_a_group_composer_container() -> None:
+    """[V2.183] (1): the composer's own container is a Group after the bubble Group in tree
+    order, outside the thread container, so the Group's template is not shifted."""
     named = (("b3", "Group", "ok thanks", (7, 30), "thread"), BUBBLE[1])
     after = build(page(named, hint=HINT_BACK), taken_at=5.0)
     result = judge(hold_on(after), patterns=clear((7, 30), (7, 31)))
-    assert result == SendVerdict(
-        proven=False, tokens=("scope_shifted",), evidence=((7, 30), (7, 31))
-    )
+    assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 30), (7, 31)))
 
 
 def test_two_new_equal_named_elements_of_one_role_are_a_duplicate_effect() -> None:
@@ -561,6 +571,116 @@ def test_pick_evidence_is_the_final_reads_qualifying_elements() -> None:
 
 def test_the_allow_list_is_text_group_and_list_item() -> None:
     assert frozenset({"Text", "Group", "ListItem"}) == EVIDENCE_ROLES
+
+
+# ---- [V2.183] (1): the thread container -------------------------------------------------------
+
+
+def judge_on(
+    before: Snapshot,
+    after: Snapshot,
+    *,
+    patterns: Mapping[tuple[int, ...], PatternRead | None] | None = None,
+) -> SendVerdict:
+    """The verdict on a one-read hold from `before` (the record's before too) to `after`."""
+    record = dataclasses.replace(RECORD, before=before)
+    hold = held(("full", full(after), GUARD_MS), before=before)
+    return judge(hold, record=record, patterns=patterns)
+
+
+@pytest.mark.parametrize(
+    ("live", "token"),
+    [("", "container_holds_field"), ("Notifications", "container_not_in_before")],
+    ids=["unnamed_up_to_the_landmark", "named_new_region"],
+)
+def test_a_new_live_region_holding_only_an_equal_text_is_not_proven(live: str, token: str) -> None:
+    """A new region (not a thread) holding only an equal-named Text: an unnamed new wrapper is
+    part of the appearance, so the container is the landmark, which holds the composer; a
+    named one is the container itself, and it is new."""
+    region = (
+        ("live", "Group", live, (7, 90), "main"),
+        ("lt", "Text", "ok thanks", (7, 91), "live"),
+    )
+    result = judge_on(
+        BEFORE, build(page(region, hint=HINT_BACK), taken_at=5.0), patterns=clear((7, 91))
+    )
+    assert not result.proven
+    assert token in result.tokens
+
+
+@pytest.mark.parametrize("kept", [False, True], ids=["empty_before", "its_rows_gone"])
+def test_a_container_that_held_nothing_still_there_is_not_proven(kept: bool) -> None:
+    """(b): a thread, not an empty region: the first message of an empty conversation is not
+    proven (counted); nor is a container whose earlier rows are all gone."""
+    row = (("r0", "Text", "older", (7, 94), "box"),) if kept else ()
+    box = (("box", "List", "Replies", (7, 92), "main"), *row)
+    before = build(page(box))
+    after = build(page(box[:1], (("rt", "Text", "ok thanks", (7, 95), "box"),), hint=HINT_BACK))
+    result = judge_on(before, after, patterns=clear((7, 95)))
+    assert not result.proven
+    assert "container_held_nothing" in result.tokens
+
+
+def test_evidence_under_two_containers_is_not_proven() -> None:
+    pinned = (("pin", "List", "Pinned", (7, 93), "main"), ("p0", "Text", "older", (7, 96), "pin"))
+    before = build(page(pinned))
+    named = (("b3", "Group", "ok thanks", (7, 30), "thread"),)
+    copy = (("pt", "Text", "ok thanks", (7, 97), "pin"),)
+    after = build(page(pinned, copy, named, hint=HINT_BACK), taken_at=5.0)
+    result = judge_on(before, after, patterns=clear((7, 30), (7, 97)))
+    assert not result.proven
+    assert "evidence_split" in result.tokens
+
+
+def test_a_container_that_holds_the_composer_is_not_proven() -> None:
+    """(c): bubbles flat in the landmark beside the composer: the container is the landmark."""
+    flat = (("b3", "Group", "", (7, 30), "main"), ("t3", "Text", "ok thanks", (7, 31), "b3"))
+    result = judge_on(BEFORE, build(page(flat, hint=HINT_BACK), taken_at=5.0))
+    assert not result.proven
+    assert "container_holds_field" in result.tokens
+
+
+@pytest.mark.parametrize(
+    ("day", "label", "token"),
+    [
+        ("Today", (), "container_not_in_before"),
+        ("", (("dl", "Text", "Today", (7, 99), "day"),), "extra_effect"),
+    ],
+    ids=["named_separator", "unnamed_separator_with_its_label"],
+)
+def test_a_new_day_separator_around_the_bubble_is_not_proven(
+    day: str, label: tuple[Row, ...], token: str
+) -> None:
+    wrapped = (
+        ("day", "Group", day, (7, 98), "thread"),
+        *label,
+        ("b3", "Group", "", (7, 30), "day"),
+        ("t3", "Text", "ok thanks", (7, 31), "b3"),
+    )
+    result = judge_on(BEFORE, build(page(wrapped, hint=HINT_BACK), taken_at=5.0))
+    assert not result.proven
+    assert token in result.tokens
+
+
+def test_a_thread_container_gone_on_a_mid_hold_read_is_not_proven() -> None:
+    rows = [(k, r, n, (7, 100) if rid == (7, 3) else rid, p) for k, r, n, rid, p in page(BUBBLE)]
+    mid = build(rows, taken_at=1.0)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)))
+    assert not result.proven
+    assert "container_gone" in result.tokens
+
+
+def test_a_container_outside_the_recorded_landmark_is_not_proven() -> None:
+    """(d): a bubble the landmark map places in the landmark, rendered under the Document (a
+    portal): its container, the Document, is not inside the landmark."""
+    portal = (("b3", "Group", "", (7, 30), "doc"), BUBBLE[1])
+    after = build([*page(hint=HINT_BACK), *portal], taken_at=5.0)
+    marks = landmarks_of(after)
+    marks[(7, 31)] = Landmark(kind="main", runtime_id=MAIN)
+    result = judge(held(("full", full(after, landmarks=marks), GUARD_MS)))
+    assert result.evidence == ((7, 31),)
+    assert not result.proven
+    assert "container_outside_landmark" in result.tokens
 
 
 # ---- [V2.172] (1): every read of the hold ---------------------------------------------------
