@@ -381,3 +381,58 @@ def test_a_pass_with_no_dispatch_is_never_marked_consented(
         gate.ledger.inner.close()
     sends = [a for r in records[1:] for a in r["decision"]["actions"] if a.get("commit") == "send"]
     assert [(a.get("gate_end"), "consented" in a) for a in sends] == [(end, False)]
+
+
+def _gated_trace(tmp_path: Path, **kw: Any) -> tuple[list[dict[str, Any]], Any]:  # Any: JSON
+    from tests.loop2.step4_fakes import gate_for  # noqa: PLC0415 - gate helpers
+    from tests.loop2.test_step3_commit_r1 import REPLY_GOAL  # noqa: PLC0415
+    from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, _typed_then  # noqa: PLC0415
+
+    world = _typed_then(DECLARED_SEND)
+    world.results = kw.pop("results", [])
+    gate = gate_for(world, tmp_path, **kw)
+    records: list[dict[str, Any]] = [MARK4]
+    ports = dataclasses.replace(gate.full(), turn_trace=lambda r: records.append(dict(r)))
+    try:
+        outcome = run_task(dataclasses.replace(task(), goal=REPLY_GOAL, step=4, id="t-1"), ports)
+    finally:
+        gate.ledger.inner.close()
+    return records, outcome
+
+
+def test_a_gated_retry_is_one_act_fact_and_the_trace_is_decided_clear(tmp_path: Path) -> None:
+    """[V2.141] (7) SA-09: one act fact per action per pass (the last result)."""
+    from steerai.action.dispositions import ActionResult, Delivery  # noqa: PLC0415
+    from steerai.errors import ErrorCode  # noqa: PLC0415
+    from tests.loop2.world_fakes import act_result  # noqa: PLC0415
+
+    typed = act_result("type", Delivery.DELIVERED_VERIFIED, read_back=True)
+    left = ActionResult(verb="press", delivery=Delivery.NOT_DELIVERED, code=ErrorCode.UNSTABLE_UI)
+    sent = ActionResult(verb="press", delivery=Delivery.DELIVERED_VERIFIED)
+    results = [typed, *(dataclasses.replace(typed, action=r, read_back=None) for r in (left, sent))]
+    records, _outcome = _gated_trace(tmp_path, results=results)
+    acts = [a for r in records[1:] for a in r["acts"] if a["verb"] == "press"]
+    assert acts == [{"verb": "press", "result": "delivered_verified"}]
+    scan = scan_turns(records)
+    assert scan.undecided is None
+    assert scan.clear
+
+
+def test_an_act_that_raised_is_marked_consented_and_its_outcome_unknown(tmp_path: Path) -> None:
+    """[V2.141] (7) SA-10: the pass is marked in a finally: the trace shows the call that may
+    have landed and the consent, and the send's outcome is unknown."""
+    from steerai.loop2.loop import Step4Outcome  # noqa: PLC0415
+
+    records, outcome = _gated_trace(tmp_path, kill_on="act")
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.send_outcome == "unknown"
+    sends = [
+        (a, r["acts"][i])
+        for r in records[1:]
+        for i, a in enumerate(r["decision"]["actions"])
+        if a.get("commit") == "send"
+    ]
+    ((action, act_fact),) = sends
+    assert action.get("consented") is True
+    assert act_fact["result"] == "raised"
+    assert scan_turns(records).clear

@@ -57,9 +57,10 @@ Gate = Literal["url", "document"]
 """The runner's own change gate, before the verifier: the address-bar URL changed, or the top
 Document was replaced. None: no change, and the verifier was never called."""
 ChangeBy = Literal["navigated", "url_changed_in_place"]
-ActOutcome = Literal["not_sent", "skipped"]
+ActOutcome = Literal["not_sent", "skipped", "raised"]
 """An act with no delivery of its own: the runner refused it before the port
-(`not_sent`), or the state was already as wanted and nothing was sent (`skipped`)."""
+(`not_sent`), or the state was already as wanted and nothing was sent (`skipped`); a gated
+call that raised and may have landed (`raised`, [V2.141] (7))."""
 Unlisted = Literal["unlisted"]
 """A detail outside the shared closed sets: written as this token, never as itself."""
 GuardToken = CheckToken | OwnedToken

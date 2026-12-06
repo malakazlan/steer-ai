@@ -2836,14 +2836,15 @@ class _Run:
         self.step4.send_outcome = "dispatched_not_confirmed"
         raise _End("blocked", Reason("send_unverified"))
 
-    def _mark_pass(self, end: GateEnd, *, consented: bool) -> None:
+    def _mark_pass(self, end: GateEnd | None, *, consented: bool) -> None:
         """Packet c2b O23, [V2.135] Q11: the turn trace marks the gated action with closed facts
-        only: its route, how the pass ended, and `consented` when a dispatch call was made
-        after a yes (the scanner's exemption); no id, name or text."""
+        only: its route, how the pass ended (none when it raised), and `consented` when a
+        dispatch call was made after a yes (the scanner's exemption); no id, name or text."""
         facts = self.turn.facts.setdefault(self.turn.at, {})
         route: AskRoute = "declared_send"  # the one route asked in 4c.4c2b
         facts["ask_route"] = route
-        facts["gate_end"] = end.token if end.token is not None else "dispatched"
+        if end is not None:
+            facts["gate_end"] = end.token if end.token is not None else "dispatched"
         if consented:
             facts["consented"] = True
 
@@ -3255,17 +3256,22 @@ class _Run:
         ledger = GateRecordLedger(step4.ledger, facts)  # [V2.138] (2): one adapter per pass
         pass_ = _GatePass(gate, request, ledger, DispatchClose(step4.ledger, ledger), observed)
         acts: list[ActResult] = []
-        dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gated=acts).action)
+        dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gate_calls=acts).action)
         steps = self._gate_steps(pass_, observed, dispatch)
         try:
             with pass_.close.settling():
+                end: GateEnd | None = None
                 try:
                     end = gate_pass(
                         request, steps, self.consents, task_id=self.task.id, goal=self.task.goal
                     )
                 except SteerError as exc:
                     raise self._gate_error(exc) from exc
-                self._mark_pass(end, consented=bool(acts))
+                finally:  # [V2.141] (7) SA-10: marked whatever ends the pass
+                    called = bool(pass_.close.events)  # a dispatch call was made, or raised
+                    self._mark_pass(end, consented=called)
+                    if end is None and called:
+                        self.step4.send_outcome = "unknown"  # a call may have landed
                 act = self._gate_end(end, pass_, acts)
                 if act is None:
                     return None
@@ -3450,23 +3456,36 @@ class _Run:
             return
         turns[-1] = replace(turns[-1], acted=turns[-1].acted | {target})
 
-    def _act(self, sent: Dispatch, *, gated: list[ActResult] | None = None) -> ActResult:
+    def _act(self, sent: Dispatch, *, gate_calls: list[ActResult] | None = None) -> ActResult:
         """[V2.25] (c): one local retry when nothing was sent, under the same decision, unless
-        the person stopped the task in between (RT-15). Packet c2b O13: a gated send (`gated`
-        collects each call's result) never retries here: the gate's own retry is the only one,
-        on the same `Dispatch`, one entry in `dispatched` per pass."""
-        if not gated:  # before the call: an act that raises may still have landed
+        the person stopped the task in between (RT-15). Packet c2b O13: a call of a gate pass
+        (`gate_calls` collects the pass's results) never retries here: the gate's own retry is
+        the only one, on the same `Dispatch`, one entry in `dispatched` per pass. [V2.141] (7):
+        the pass has one act fact, its last call's (`raised` when that call raised)."""
+        repeat = bool(gate_calls)  # a later call of the same gate pass
+        if not repeat:  # before the call: an act that raises may still have landed
             self.dispatched.append(sent)
             self._mark_acted(sent.action.target)
-        act = self.ports.act(sent)
-        if gated is not None:
-            gated.append(act)
+        try:
+            act = self.ports.act(sent)
+        except BaseException:
+            if gate_calls is not None:
+                self._act_fact(ActFact(sent.action.verb, "raised"), replace=repeat)
+            raise
+        if gate_calls is not None:
+            gate_calls.append(act)
         elif may_retry(risk=sent.risk, verified=False, report=None, act=act.action):
             self._check_interrupt()
             act = self.ports.act(sent)
         result = "skipped" if act.action.skipped else act.delivery.value
-        self.turn.acts.append(ActFact(sent.action.verb, result))  # [V2.67] D
+        self._act_fact(ActFact(sent.action.verb, result), replace=repeat)  # [V2.67] D
         return act
+
+    def _act_fact(self, fact: ActFact, *, replace: bool) -> None:
+        if replace:
+            self.turn.acts[-1] = fact
+        else:
+            self.turn.acts.append(fact)
 
     def _remember_type(
         self, sent: Dispatch, element: Element, observed: Observed, *, verified: bool
