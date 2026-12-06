@@ -1007,9 +1007,19 @@ def _run_state(run: _Run) -> object:
     return _state(kept)
 
 
-@pytest.mark.parametrize("changed", [False, True], ids=["passes", "refuses"])
+QUIET_CASES: dict[str, tuple[str, Any, list[str]]] = {  # Any: a world hook
+    "enter_passes": ("enter", None, []),
+    "enter_composer_differs": ("enter", _changed, ["composer_differs"]),
+    "enter_focus_off_counted": ("enter", _focus_off, ["screen_changed_during_ask"]),
+    "click_passes": ("click", None, []),
+}
+"""A recompute that passes and ones that refuse; the focus case counts an unbound send and the
+click-send counts its submit parent when classified, so a restore that is missing shows."""
+
+
+@pytest.mark.parametrize("case", sorted(QUIET_CASES))
 def test_a_recompute_leaves_the_runs_state_as_it_was(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     real = _Run._recompute
     results: list[object] = []
@@ -1022,8 +1032,8 @@ def test_a_recompute_leaves_the_runs_state_as_it_was(
         return got
 
     monkeypatch.setattr(_Run, "_recompute", pinned)
-    gate = _enter(tmp_path, during_goal=_changed if changed else None)
+    how, hook, want = QUIET_CASES[case]
+    gate = (_enter if how == "enter" else _click)(tmp_path, during_goal=hook)
     _go(gate)
     assert results
-    refused = [r for r in results if isinstance(r, str)]
-    assert refused == (["composer_differs"] if changed else [])
+    assert [r for r in results if isinstance(r, str)] == want
