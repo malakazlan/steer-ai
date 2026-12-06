@@ -493,6 +493,10 @@ class _Typed:
     """§7.1 ([V2.20]): the field's nearest landmark when the text was typed, from the landmark
     map read then (`no_landmark`: it had none; None: the map or its entry was not read); the
     send record carries it (`Sent.landmark`, packet note after #522)."""
+    text: str | None = None
+    """The text the type sent, in memory only (never logged): what a caution Enter of this
+    field shows, a span's or generated ([V2.159] (1) and the lead's ruling on #550's
+    mismatch 3)."""
 
 
 @dataclass(frozen=True)
@@ -2486,8 +2490,9 @@ class _Run:
         return None
 
     def _own_query(self, element: Element) -> _Pending | None:
-        """[V2.159] (1): the Enter's own field's pending-text record, when Steer typed it by a
-        param and read the type back (its text is then the param's span, never the page's)."""
+        """[V2.159] (1): the Enter's own field's pending-text record, when Steer typed it and read
+        the type back (its text is then what Steer sent there, a span or generated text, never
+        the page's)."""
         held = next(
             (
                 p
@@ -2496,7 +2501,7 @@ class _Run:
             ),
             None,
         )
-        if held is None or held.typed.span is None or held.typed.typed is None:
+        if held is None or held.typed.text is None or held.typed.typed is None:
             return None
         return held
 
@@ -2817,11 +2822,13 @@ class _Run:
             raise AssertionError("a gated action has a target and a route")
         send = route == "declared_send"
         text = next(iter(self._subgoal(action.subgoal).params.values())).text if send else None
+        text_from: Literal["request", "agent"] | None = None if text is None else "request"
         if route == "query_caution_enter":  # [V2.159] (1): what the Enter submits
             held = self._own_query(element)
-            if held is None or held.typed.span is None:
+            if held is None or held.typed.text is None:
                 raise AssertionError("a caution Enter is bound to Steer's own text")
-            text = held.typed.span.text
+            text = held.typed.text
+            text_from = "request" if held.typed.span is not None else "agent"
         return GateRequest(
             action_key=self._step4_ports().ledger.key_for(action, element, text=None),
             verb=action.verb,
@@ -2830,7 +2837,7 @@ class _Run:
             role=element.role,
             name=element.name,
             text=text,
-            text_from=None if text is None else "request",
+            text_from=text_from,
             window=observed.snapshot.title,
             submits_pending=send,
             reasons=(*classified.reasons, *ROUTE_REASONS[route]),
@@ -3910,6 +3917,7 @@ class _Run:
             words=text_words,
             span=span,
             landmark=_landmark_at(observed, element.runtime_id),
+            text=sent.text,
         )
         self.typed = [t for t in self.typed if t.field != typed.field]
         self.typed.append(typed)

@@ -830,3 +830,22 @@ def test_a_choose_refused_after_expand_and_collapse_stays_unsettled(tmp_path: Pa
     assert _r2(gate.world) == ["choose"]
     assert _closed(tmp_path) == ["delivery_uncertain"]
     assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+def test_a_caution_enter_after_generated_text_is_asked_with_that_text_shown(
+    tmp_path: Path,
+) -> None:
+    """The lead's ruling on #550 mismatch 3: Steer's own typed text for the field, from its
+    verified type, generated or not; generated text is shown with text_from agent and the
+    ask carries `generated_text`, as a send's does."""
+    world = _caution_enter(RESULTS)
+    world.decisions[0] = Decision(
+        subgoals=SEARCH,
+        actions=[act("type", target=FIELD.id, text="cheap red shoes", subgoal="s2")],
+    )
+    gate, _outcome = _go(world, tmp_path, answers=["no"])
+    (ask,) = gate.asks
+    assert (ask.params["text"], ask.params["text_from"]) == ("cheap red shoes", "agent")
+    assert "generated_text" in ask.reasons
+    (row,) = gate.rows
+    assert (row.text, row.text_from) == ("cheap red shoes", "agent")
