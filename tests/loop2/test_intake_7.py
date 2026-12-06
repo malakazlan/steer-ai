@@ -170,6 +170,7 @@ def _rule(
     page_first: bool = False,
     dup: bool = True,
     zero: bool = True,
+    zero_first_only: bool = False,
     named: bool = True,
     selected_fh: bool = True,
     selected_any: bool = False,
@@ -184,7 +185,8 @@ def _rule(
         if kind in kinds:
             return False, reason
     subs = [o.subgoal for o in doc.outcomes]
-    if (zero and 0 in subs) or (dup and len(set(subs)) != len(subs)):
+    zeros = subs[:1] if zero_first_only else subs
+    if (zero and 0 in zeros) or (dup and len(set(subs)) != len(subs)):
         return False, "request_asks_more"
     things = list(doc.outcomes)
     things = things[:1] if loop == "first" else things[-1:] if loop == "last" else things
@@ -210,6 +212,7 @@ RULE_MUTANTS: dict[str, dict[str, Any]] = {
     "page_before_unclear": {"page_first": True},
     "duplicate_subgoal_check_removed": {"dup": False},
     "subgoal_zero_check_removed": {"zero": False},
+    "subgoal_zero_checked_on_the_first_thing_only": {"zero_first_only": True},
     "named_unnamed_condition_dropped": {"named": False},
     "selected_no_longer_closes_field_holds": {"selected_fh": False},
     "non_selected_state_closed_by_selected_line": {"selected_any": True},
