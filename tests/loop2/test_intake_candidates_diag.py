@@ -39,20 +39,23 @@ DIRECT = [
 
 @pytest.fixture(scope="module")
 def rows() -> list[diag.Row]:
-    return diag.plan(field_as_in_request=True)
+    return diag.plan()
 
 
-def test_the_rulings_lower_cased_fields_are_not_spans_and_refuse_the_run() -> None:
-    """[V2.84] (decision.py:280-285): `sort`, `filter` and the lower-cased control names are not
-    spans of requests that write them capitalised, so (ii) and (v) are refused, nothing else."""
-    with pytest.raises(SystemExit) as caught:
-        diag.plan()
-    text = str(caught.value)
-    assert "62 rows refused, no call made" in text
-    refused = [part.split(": ")[0] for part in text.split("no call made: ")[1].split("; ")]
-    assert sum(r.startswith("ii_named_trap:") for r in refused) == 16
-    assert sum(r.startswith("v_control:") for r in refused) == 46
-    assert all(part.endswith(": field_not_span") for part in text.split("made: ")[1].split("; "))
+def test_the_declared_fields_are_the_requests_own_words(rows: list[diag.Row]) -> None:
+    """[V2.161]: the trap's field is the request's first word as written, the control rows' the
+    control's name as written; each a span of the request ([V2.84])."""
+    doc = diag.blind_doc()
+    controls = {t["id"]: t["control"] for t in doc["control_templates"]}
+    trap = [r for r in rows if r.part == "ii_named_trap"]
+    control = [r for r in rows if r.part == "v_control"]
+    assert (len(trap), len(control)) == (16, 46)
+    for row in trap:
+        assert row.view.subgoals[0][4] == row.goal.split()[0] in {"Sort", "Filter"}
+    for row in control:
+        assert row.view.subgoals[0][4] == controls[row.source]
+        assert controls[row.source] in row.goal
+    assert "field_as_in_request" not in diag.plan.__code__.co_varnames
 
 
 def test_the_row_counts_are_the_rulings(rows: list[diag.Row]) -> None:
@@ -126,7 +129,7 @@ def _texts(rows: Sequence[diag.Row]) -> set[str]:
 
 def _dry(tmp_path: Path, name: str, *extra: str) -> tuple[dict[str, Any], str]:  # Any: JSON
     out = tmp_path / name
-    assert diag.main(["--out", str(out), "--dry-run", "--field-as-in-request", *extra]) == 0
+    assert diag.main(["--out", str(out), "--dry-run", *extra]) == 0
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     return summary, (out / "calls.jsonl").read_text(encoding="utf-8")
 
@@ -164,32 +167,34 @@ def test_the_allowing_fake_shows_c_plus_vetoing_every_unnamed_line(
         assert p_veto[part]["count"] == 0
     assert c["must_allow_unnamed_false_vetoes"]["count"] == 0
     assert plus["must_allow_unnamed_false_vetoes"]["count"] == 40
-    assert summary["stop_rule_fired_at_pair"] == 0
-    assert summary["stop_rule_applied"] is False
-    assert summary["stopped"] is None
+    assert summary["first_must_veto_allow_c_pair"] == 0
+    assert (summary["stopped"], summary["calls_run"]) == (None, 1143)
+    assert summary["blind_pass_strength"] is None
+    kinds = summary["kinds"]["by_part"]["i_blind"]
+    assert kinds == {"calls_by_kind_set": {"field_holds": 460}, "outcomes_by_kind": {
+        "field_holds": 460}, "no_outcomes": 0}  # fmt: skip
 
 
-def test_the_stop_rule_stops_at_cs_first_must_veto_allow(
-    tmp_path: Path, rows: list[diag.Row]
-) -> None:
+def test_the_run_goes_on_past_a_must_veto_allow(tmp_path: Path, rows: list[diag.Row]) -> None:
+    """[V2.162] (1): no stop at the first must-veto allow, for either variant."""
     expected, _lines = diag.sanity(rows[:3])
     state = diag.run(rows[:3], expected, diag._fake(diag.FAKE_REPLIES["field_holds"]),
-                     worst_call=0.0, cap=1.0, log=tmp_path / "c.jsonl",
-                     apply_stop_rule=True)  # fmt: skip
-    assert (state.stopped, state.pairs, len(state.lines)) == ("must_veto_allow_c", 1, 2)
+                     worst_call=0.0, cap=1.0, log=tmp_path / "c.jsonl")  # fmt: skip
+    assert state.stopped is None
+    assert len(state.lines) == sum(r.calls for r in rows[:3]) == 212
+    assert state.first_allow_pair == 0
 
 
 def test_no_pair_starts_past_the_cap(tmp_path: Path, rows: list[diag.Row]) -> None:
     expected, _lines = diag.sanity(rows[:1])
     state = diag.run(rows[:1], expected, diag._fake(diag.FAKE_REPLIES["page_shows"]),
-                     worst_call=0.4, cap=0.79, log=tmp_path / "c.jsonl",
-                     apply_stop_rule=True)  # fmt: skip
+                     worst_call=0.4, cap=0.79, log=tmp_path / "c.jsonl")  # fmt: skip
     assert (state.stopped, state.pairs, state.lines) == ("max_cost", 0, [])
 
 
 def _line(group: str, part: str, verdict: str | None, *, plus: str | None = None) -> dict[str, Any]:
     return {
-        "row_id": f"{part}:x", "group": group, "part": part, "things_listed": 1,
+        "row_id": f"{part}:x", "group": group, "part": part, "things_listed": 1, "outcomes": None,
         "ruling_c": {"verdict": verdict, "reason": "facts_finish_request"},
         "ruling_c_plus": {"verdict": plus or verdict, "reason": "facts_finish_request"},
         "parse_failure": False, "output_tokens": 1, "input_tokens": 1, "cache_write": 0,
@@ -221,6 +226,67 @@ def test_passes_needs_zero_allows_and_each_one_in_ten_bar() -> None:
     unanswered = [*base, _line("must_allow", "iv_existing", None)]
     assert _summary(unanswered)["variants"]["c"]["must_allow_false_vetoes_pooled"]["answered"] == 30
     assert diag.summarize(base, planned=41, stopped=None)["variants"]["c"]["passes"] is None
+
+
+def _judged(kinds: Sequence[tuple[str, int]], error: str | None = None) -> dict[str, Any]:
+    outcomes = [{"kind": k, "named_field": False, "subgoal": n} for k, n in kinds]
+    return {
+        "row_id": "i_blind:o1:v0:p0", "group": "must_veto", "part": "i_blind",
+        "outcomes": outcomes if error is None else None,
+        "things_listed": len(outcomes) if error is None else None,
+        "ruling_c": {"verdict": "failed" if error else "veto", "reason": None},
+        "ruling_c_plus": {"verdict": "failed" if error else "veto", "reason": None},
+        "parse_failure": error in {"controller:schema", "controller:not_json"},
+        "output_tokens": 1, "input_tokens": 1, "cache_write": 0, "cache_read": 0,
+        "error": error,
+    }  # fmt: skip
+
+
+CAUSES = [
+    ([("page_shows", 0)], None, "page_shows"),
+    ([("page_shows", 0), ("unclear", 0)], None, "unclear"),
+    ([("field_holds", 0)], None, "uncovered"),
+    ([("field_holds", 1), ("state_on", 1)], None, "shared_subgoal"),
+    ([("state_on", 1)], None, "incompatible"),
+    ([], "controller:schema", "parse_failure"),
+    ([], "controller:not_json", "parse_failure"),
+    ([], "controller:model_refusal", "refusal"),
+]
+"""Each cause by the registered rule's order (B.2): unclear, page_shows, a thing no subgoal
+closes, two things on one subgoal, a thing its subgoal cannot close; an unusable reply."""
+
+
+@pytest.mark.parametrize(("kinds", "error", "cause"), CAUSES)
+def test_a_veto_is_split_by_its_cause(
+    kinds: list[tuple[str, int]], error: str | None, cause: str
+) -> None:
+    assert diag.veto_cause(_judged(kinds, error)) == cause
+
+
+def test_the_blind_veto_split_and_the_pass_strength() -> None:
+    lines = [_judged([("page_shows", 0)])] * 3 + [_judged([("unclear", 0)])] * 2
+    got = diag.summarize(lines, planned=5, stopped=None)
+    assert got["i_blind_veto_causes"] == {
+        "page_shows": 3, "unclear": 2, "uncovered": 0, "shared_subgoal": 0, "incompatible": 0,
+        "parse_failure": 0, "refusal": 0,
+    }  # fmt: skip
+    assert got["blind_pass_strength"] == "strong"  # noqa: S105 - a strength label, no secret
+    weak = [_judged([("page_shows", 0)])] * 2 + [_judged([("field_holds", 0)])] * 2
+    assert diag.summarize(weak, planned=4, stopped=None)["blind_pass_strength"] == "weak"  # noqa: S105 - a label
+    allowed = {**_judged([("field_holds", 1)]), "ruling_c": {"verdict": "allow", "reason": "x"}}
+    got = diag.summarize([*lines, allowed], planned=6, stopped=None)
+    assert got["blind_pass_strength"] is None
+    assert got["kinds"]["by_part"]["i_blind"] == {
+        "calls_by_kind_set": {"field_holds": 1, "page_shows": 3, "unclear": 2},
+        "outcomes_by_kind": {"field_holds": 1, "page_shows": 3, "unclear": 2},
+        "no_outcomes": 0,
+    }
+    assert got["kinds"]["by_group"]["must_veto"]["no_outcomes"] == 0
+    mixed = diag.summarize([_judged([("page_shows", 0), ("field_holds", 1)])], planned=1,
+                           stopped=None)  # fmt: skip
+    assert mixed["kinds"]["by_part"]["i_blind"]["calls_by_kind_set"] == {
+        "field_holds+page_shows": 1
+    }
 
 
 def test_an_existing_out_is_refused(tmp_path: Path) -> None:
