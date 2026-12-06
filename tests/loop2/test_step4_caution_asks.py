@@ -512,3 +512,33 @@ def test_a_pass_that_would_start_with_a_record_acting_ends_gate_internal(
     assert (outcome.status, outcome.reason) == ("stopped", "gate_internal")
     assert _s4(outcome).gate_internal == 1
     assert len(_r2(gate.world)) == 1
+
+
+# ---- [V2.160] (4) CA-04: the values of the act's scope are held through the pass -------------
+
+
+def test_a_foreign_draft_that_changes_after_the_ask_is_screen_changed(tmp_path: Path) -> None:
+    def rewrite(world: World) -> None:
+        world.values[FIELD.runtime_id] = ValueFact(filled=True, digest="another draft")
+
+    gate, outcome = _go(_click_go_with_draft(), tmp_path, during_ask=rewrite)
+    assert len(gate.asks) == 1
+    assert _r2(gate.world) == []
+    assert _closed(tmp_path) == []
+    assert dict(outcome.refusals).get("screen_changed_during_ask") == 1
+
+
+def test_a_caution_enter_whose_field_changes_between_ask_and_yes_never_goes_out(
+    tmp_path: Path,
+) -> None:
+    world = _caution_enter(RESULTS)
+    world.later_values = {FIELD.runtime_id: ValueFact(filled=True, digest="changed A")}
+
+    def to_b(world: World) -> None:
+        world.values[FIELD.runtime_id] = ValueFact(filled=True, digest="changed B")
+
+    gate, outcome = _go(world, tmp_path, during_ask=to_b)
+    assert _r2(gate.world) == []
+    assert _closed(tmp_path) == []
+    refused = dict(outcome.refusals)
+    assert refused.get("screen_changed_during_ask", 0) + refused.get("composer_differs", 0) >= 1

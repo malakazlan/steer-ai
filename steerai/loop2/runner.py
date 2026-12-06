@@ -618,6 +618,10 @@ class _GatePass:
     reads: list[tuple[Observed, Element]] = field(default_factory=list)
     """[V2.141] (2): each recompute's fresh read and the target found on it, when it passed;
     the last one (after the yes) is the record's and the watch's before."""
+    scope: tuple[tuple[RuntimeId, str], ...] = ()
+    """[V2.160] (4) CA-04, a caution pass: the value digest (or `secure`, `unread`) of each
+    field in the act's scope on the read the request was built on; closed facts, never shown
+    and never the request's text. Every recompute must read the same."""
 
 
 class _End(Exception):  # noqa: N818 - a control-flow signal, not an error
@@ -2755,6 +2759,21 @@ class _Run:
             automation_id=element.automation_id,
         )
 
+    def _scope_values(
+        self, target: Element, observed: Observed
+    ) -> tuple[tuple[RuntimeId, str], ...]:
+        """[V2.160] (4) CA-04: the act's own field (an Enter's) and every field in its [V2.22]
+        scope, each with its value digest, or `secure` (never read) or `unread`, by RuntimeId."""
+        fields = [target] if target.role in ENTER_FIELDS else []
+        out: list[tuple[RuntimeId, str]] = []
+        for held in (*fields, *scope_fields(observed, target)):
+            if held.secure or held.id in observed.snapshot.unread_secure:
+                out.append((held.runtime_id, "secure"))
+                continue
+            value = self._read_value(held, observed)
+            out.append((held.runtime_id, "unread" if value is None else value.digest))
+        return tuple(sorted(out))
+
     def _gate_steps(
         self,
         pass_: _GatePass,
@@ -2792,7 +2811,7 @@ class _Run:
             return None if fresh == pass_.request else "screen_changed_during_ask"
         return fresh
 
-    def _recompute(self, pass_: _GatePass) -> GateRequest | RefusalToken:
+    def _recompute(self, pass_: _GatePass) -> GateRequest | RefusalToken:  # noqa: PLR0911 - one per rule
         """[V2.135] Q3, [V2.136] Q2, packet c2b O12: a fresh observe in the bound window, both it
         and the read the request was built on with the address read ([V2.145] (1), counted
         `url_unread`), and not stale against that read ([V2.141] (1)); the same RuntimeId once,
@@ -2829,6 +2848,8 @@ class _Run:
             return "composer_differs" if "composer_differs" in kept else "composer_unreadable"
         if refused or again is None or not ready or again.route != first.route:
             return "screen_changed_during_ask"  # [V2.160] (3): a raise gone is no route
+        if first.route != "declared_send" and self._scope_values(found[0], fresh) != pass_.scope:
+            return "screen_changed_during_ask"  # [V2.160] (4): a draft changed under the ask
         pass_.reads.append((fresh, found[0]))
         pass_.ledger.rebase(fresh.snapshot)  # [V2.141] (2): the record's before
         return self._gate_request(again, fresh)
@@ -3444,7 +3465,9 @@ class _Run:
         )
         ledger = GateRecordLedger(step4.ledger, facts)  # [V2.138] (2): one adapter per pass
         self.record_open = lambda: ledger.acting is not None
-        pass_ = _GatePass(gate, request, ledger, DispatchClose(step4.ledger, ledger), observed)
+        scope = () if route == "declared_send" else self._scope_values(element, observed)
+        close = DispatchClose(step4.ledger, ledger)
+        pass_ = _GatePass(gate, request, ledger, close, observed, scope=scope)
         acts: list[ActResult] = []
         dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gate_calls=acts).action)
         steps = self._gate_steps(pass_, observed, dispatch)

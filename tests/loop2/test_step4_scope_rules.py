@@ -407,9 +407,7 @@ def test_an_unnamed_click_whose_own_chain_breaks_scans_the_top_document(tmp_path
 
 
 @pytest.mark.parametrize("target", [GO, ICON], ids=["named", "unnamed"])
-def test_an_activation_on_an_incomplete_read_is_held_not_ready(
-    tmp_path: Path, target: Any
-) -> None:
+def test_an_activation_on_an_incomplete_read_is_held_not_ready(tmp_path: Path, target: Any) -> None:
     """CA-02: the draft field may be missing from a read that is not complete: never judged
     'no draft'; refused before_not_ready (world, no strike), counted apart."""
     screen = dataclasses.replace(_page(BOX, ICON), young=True)
