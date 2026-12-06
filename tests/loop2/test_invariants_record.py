@@ -347,10 +347,16 @@ def test_an_earlier_unsettled_record_refuses_the_start_after_a_released_one() ->
 
 
 def test_a_done_key_is_not_unsettled() -> None:
-    """[V2.93] Q4: the scan is over key status; a done key is not unsettled."""
-    assert (
-        start_refusal([(record("k-1"), "unknown"), (record("k-1"), "delivered_verified")]) is None
-    )
+    """[V2.93] Q4: the scan is over key status; a done commit key is not unsettled."""
+    done = [(record("k-1", kind="commit"), "unknown"),
+            (record("k-1", kind="commit"), "delivered_verified")]  # fmt: skip
+    assert start_refusal(done) is None
+
+
+def test_a_settled_caution_record_never_masks_an_unsettled_one() -> None:
+    """[V2.160] (8) CA-09: each caution record is judged on its own."""
+    both = [(record("k-1"), "unknown"), (record("k-1"), "delivered_verified")]
+    assert start_refusal(both) is not None
 
 
 # ---- closing a record and admitting a key ([V2.17] items 4 to 6; [V2.92] W15) -----------------

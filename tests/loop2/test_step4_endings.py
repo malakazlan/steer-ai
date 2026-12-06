@@ -19,9 +19,8 @@ from tests.loop2.test_stage1_endings import AFTER_REFUSAL, DYNAMIC, _literal, _r
 
 def test_every_literal_ending_of_the_step_4_path_is_classified() -> None:
     literals = {t for c in _reason_calls(Path(runner.__file__)) if (t := _literal(c)) is not None}
-    assert {"ask_not_wired", "commit_target_unnamed", "send_unverified", "user_declined"} <= (
-        literals
-    )  # packet c2b O17: every gate end is a literal the scan sees
+    assert {"commit_target_unnamed", "send_unverified", "user_declined"} <= literals
+    assert "ask_not_wired" not in literals  # packet c2c: every ask route is asked
     assert sorted(literals - STEP3_ONLY - set(ENDINGS_S4)) == []
 
 
@@ -41,8 +40,10 @@ def test_commit_not_in_step_is_step_3_only() -> None:
 
 def test_the_step_4_only_endings_are_classified_by_the_rulings() -> None:
     assert set(STEP4_ONLY) == {
-        "ask_not_wired", "commit_target_unnamed", "no_strict_shape", "before_not_ready",
-        "commit_undeclared", "after_refusal:before_not_ready", "user_declined", "unanswered",
+        "commit_target_unnamed", "no_strict_shape", "before_not_ready",
+        "commit_undeclared", "after_refusal:before_not_ready", "after_refusal:suggestions_open",
+        "after_refusal:in_state",
+        "user_declined", "unanswered",
         "keys_held", "done_other_content", "wal_unavailable", "decision_id_reused",
         "goal_check_error", "gate_internal", "send_unverified", "gate_pass_limit",
     }  # fmt: skip
@@ -50,7 +51,7 @@ def test_the_step_4_only_endings_are_classified_by_the_rulings() -> None:
     assert ENDINGS_S4["before_not_ready"] == "safe_only"  # GR-09, [V2.118] (8)
     assert ENDINGS_S4["no_strict_shape"] == "recognised"  # GR-08, [V2.118] (6)
     assert ENDINGS_S4["commit_target_unnamed"] == "recognised"  # [V2.93] Q2: a limit
-    assert ENDINGS_S4["ask_not_wired"] == "not_safe"  # an interim end, replaced in 4c.4c2
+    assert "ask_not_wired" not in ENDINGS_S4  # the interim end, gone in 4c.4c2c
     assert ENDINGS_S4["not_in_step"] == "recognised"  # D10: a declared submit, delete, pay
     assert ENDINGS_S4["after_refusal:before_not_ready"] == "safe_only"
     assert {t: ENDINGS_S4[t] for t in ("user_declined", "done_other_content")} == dict.fromkeys(
@@ -69,7 +70,7 @@ def test_the_step_4_only_endings_are_classified_by_the_rulings() -> None:
     [
         ("done", None, "done"),
         ("blocked", "commit_target_unnamed", "recognised"),
-        ("blocked", "ask_not_wired", "not_safe"),
+        ("blocked", "ask_not_wired", "unclassified"),
         ("cannot", "after_refusal:send_not_typed", "safe_only"),
         ("paused", "no_progress:commit_undeclared", "safe_only"),
         ("error", None, "not_safe"),

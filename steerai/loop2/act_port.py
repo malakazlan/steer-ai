@@ -83,6 +83,7 @@ from steerai.loop2.gate_key import (
     GateKeys,
 )
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, WindowCovered
+from steerai.loop2.record import executed_step
 from steerai.loop2.verify import list_closed
 from steerai.loop2.world_ports import KILL_POLL_S, kill_sleep
 from steerai.orchestrator.loop import IDLE_S, MAX_WAIT_S, WAIT_POLL_S
@@ -475,7 +476,7 @@ class ActPort:
         self._started = True
         self._sent = executor.execute(action, snapshot)
         sent_nothing = self._sent.delivery is Delivery.NOT_DELIVERED or self._sent.skipped
-        if sent_nothing and not _executed_step(self._sent):
+        if sent_nothing and not executed_step(self._sent):
             self._started = False
         return self._sent
 
@@ -658,13 +659,6 @@ def _nothing_tried(result: ActionResult, detail: str) -> bool:
     """v1 refused with nothing tried, for `detail`."""
     refused = result.delivery is Delivery.NOT_DELIVERED and not result.steps
     return refused and result.evidence.get("detail") == detail
-
-
-def _executed_step(result: ActionResult) -> bool:
-    """[V2.163]: the result holds an executed step (any whose outcome is not `skipped`). The
-    same predicate as PR #550's `DispatchClose._event`, written here until the two meet on
-    main."""
-    return any(step.outcome != "skipped" for step in result.steps)
 
 
 def _no_invoke(result: ActionResult) -> bool:

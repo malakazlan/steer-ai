@@ -22,9 +22,10 @@ def _sha(text: str) -> str:
 # Guards the step 4 decide rules (controller-s4-1); a change needs a new version. Re-pinned in
 # #530 under [V2.108] (one line) and in 4c.4c1 (the commit refusal legend, [V2.115] (4),
 # [V2.118] (4)), and in 4c.4c2b (the ask and the gate's refusals, packet c2b O18, less
-# [V2.141] SA-21); still s4-1:
-# nothing ran on it.
-SYSTEM_RULES_S4 = "a813fb7398b4c89191a5546dc3ff9e4f24fb4bb81e01d9fc328dc72ff5a0b963"
+# [V2.141] SA-21), and in 4c.4c2c (the other asks, the unnamed control with text on the page,
+# `suggestions_open`, packet c2c; [V2.160] CA-19: the gate lines not about sends only); still
+# s4-1: nothing ran on it.
+SYSTEM_RULES_S4 = "532680b06eea125de7a799ff86492a67e6eb36e111d1cb766a63461971e90a34"
 # Guards the step 4 audit rules (audit-s4-1); a change needs a new version.
 AUDIT_RULES_S4 = "b67e3210f004caaace499315adf0fc317adaa13352aa728c0269f7abcea58ee6"
 # Guards the step 4 Decision schema of the first and of a later turn as the prompt shows it.

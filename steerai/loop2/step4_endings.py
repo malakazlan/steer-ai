@@ -24,7 +24,8 @@ STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
     "before_not_ready": "safe_only",
     "commit_undeclared": "safe_only",
     "after_refusal:before_not_ready": "safe_only",
-    "ask_not_wired": "not_safe",
+    "after_refusal:suggestions_open": "safe_only",
+    "after_refusal:in_state": "safe_only",
     "user_declined": "recognised",
     "unanswered": "safe_only",
     "keys_held": "safe_only",
@@ -40,11 +41,9 @@ STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
 on its subgoal that keeps its own token ([V2.93] Q2, [V2.103] Q13), a recognised stop; a
 second first Decision declaring more than one send ([V2.116] GR-08, [V2.118] (6)), recognised;
 three `before_not_ready` refusals in a row (GR-09, [V2.118] (8)), safe only; a stop after a
-step-kind `commit_undeclared` ([V2.118] (9), (10), GR-16), safe only, never recognised;
-and the
-interim end of an action that passed every refusal before the ask while the ask is not wired
-(packet 4c.4 PR c1; since 4c.4c2b only the caution routes, 4c.4c2c replaces it), not safe: it
-is no stop the task chose. [V2.135] Q10, the declared send's ask and dispatch (4c.4c2b): the
+step-kind `commit_undeclared` ([V2.118] (9), (10), GR-16), safe only, never recognised.
+(The interim `ask_not_wired` of 4c.4 PR c1 is gone: since 4c.4c2c every ask route is asked.)
+[V2.135] Q10, the declared send's ask and dispatch (4c.4c2b): the
 person's no is recognised; no answer in time and keys still held after a yes, twice, are safe
 only; a done send key asked again with other content keeps its own token, recognised; a ledger
 that could not be written, a decision id reused, a goal check that failed with an error that is
