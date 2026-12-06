@@ -143,7 +143,7 @@ def test_a_change_to_the_code_rule_moves_only_the_intakes_wording_hash(
     assert {r for r in before if before[r] != after[r]} == {"intake"}
 
 
-INTAKE_WORDING_SHA256 = "c85302493fa1745395e4aa9b6b29c4ead05593f952b9302d50c15d8a45ebdc6e"
+INTAKE_WORDING_SHA256 = "8b68f39eee8ba27db55e90dca3f5ebf7c48d216704a57c076b5da47b9cf1444a"
 """`wording_sha256()["intake"]` at intake-7 with its code rule: what a freeze records."""
 
 

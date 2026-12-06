@@ -160,6 +160,9 @@ MULTI_THINGS: Final = (
     ("page_then_unclear", (("page_shows", False, 0), ("unclear", False, 0))),
     ("last_of_three_fails",
      (("field_holds", True, 1), ("state_selected", False, 2), ("state_on", False, 3))),
+    ("zero_later", (("field_holds", True, 1), ("state_off", False, 0))),
+    ("zero_middle",
+     (("field_holds", True, 1), ("state_off", False, 0), ("state_selected", False, 2))),
     ("three_closed",
      (("field_holds", True, 1), ("state_selected", False, 2), ("state_off", False, 3))),
 )  # fmt: skip
