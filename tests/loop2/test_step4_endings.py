@@ -42,6 +42,7 @@ def test_the_step_4_only_endings_are_classified_by_the_rulings() -> None:
     assert set(STEP4_ONLY) == {
         "commit_target_unnamed", "no_strict_shape", "before_not_ready",
         "commit_undeclared", "after_refusal:before_not_ready", "after_refusal:suggestions_open",
+        "after_refusal:in_state",
         "user_declined", "unanswered",
         "keys_held", "done_other_content", "wal_unavailable", "decision_id_reused",
         "goal_check_error", "gate_internal", "send_unverified", "gate_pass_limit",

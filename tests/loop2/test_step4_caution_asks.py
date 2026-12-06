@@ -55,9 +55,12 @@ pytestmark = pytest.mark.usefixtures("r2_spy")
 _ = r2_spy  # the fixture, imported for `usefixtures`
 
 SEARCH = [SubgoalDoc(id="s2", desc="search", params={"text": "red shoes"}, closes="page")]
-DELETE_BOX = element(53, "CheckBox", "Delete my account", (9, 53), 1)
-DELETE_TOO = element(56, "CheckBox", "Delete my photos", (9, 56), 1)
-DELETE_FILTER = element(62, "ComboBox", "Delete filter", (9, 62), 1)
+DELETE_BOX = element(53, "CheckBox", "Unsubscribe me", (9, 53), 1)
+DELETE_TOO = element(56, "CheckBox", "Block user", (9, 56), 1)
+DELETE_FILTER = element(62, "ComboBox", "Unsubscribe from", (9, 62), 1)
+"""Deny-named controls of v1's R2 tier (only that tier reaches the state-verb ask)."""
+ACCOUNT_BOX = element(59, "CheckBox", "Delete my account", (9, 59), 1)
+"""A deny-named control of v1's R3 tier."""
 CHECK = act("check", target=DELETE_BOX.id, subgoal="s2")
 CHOOSE = act("choose", target=DELETE_FILTER.id, option="All", subgoal="s2")
 ENTER = act("press", key="Enter", subgoal="s2")
@@ -154,7 +157,7 @@ def test_the_state_verb_ask_shows_no_text_and_no_commit_and_its_route_reason(
     assert "state_verb_deny" in ask.reasons
     assert "recipient_unchecked" not in ask.reasons
     assert (ask.verb, ask.target_role, ask.target_name) == ("check", "CheckBox", DELETE_BOX.name)
-    assert ask.risk == "R3"  # v1's deny tier for an account deletion
+    assert ask.risk == "R2"
     (row,) = gate.rows
     assert (row.text, row.text_from, row.commit) == (None, None, "none")
 
@@ -694,3 +697,46 @@ def test_the_state_verb_count_is_of_asks_made(tmp_path: Path) -> None:
     assert gate.asks == []
     assert (outcome.status, outcome.reason) == ("blocked", "gate_pass_limit")
     assert _s4(outcome).state_verb_deny == 0
+
+
+# ---- [V2.160] (9) CA-15, (10) CA-17, (11) CA-22: which state verbs reach the ask --------------
+
+
+def test_a_state_verb_of_the_r3_deny_tier_is_not_in_step(tmp_path: Path) -> None:
+    world = _state(act("check", target=ACCOUNT_BOX.id, subgoal="s2"), screen=_page(ACCOUNT_BOX))
+    gate, outcome = _go(world, tmp_path)
+    assert gate.asks == []
+    assert _r2(gate.world) == []
+    assert dict(outcome.refusals) == {"not_in_step": 1}
+
+
+def test_a_state_verb_whose_target_already_reads_the_wanted_state_is_in_state(
+    tmp_path: Path,
+) -> None:
+    world = _state(CHECK)
+    world.states[(DELETE_BOX.runtime_id, "on")] = True
+    gate, outcome = _go(world, tmp_path)
+    assert gate.asks == []
+    assert _r2(gate.world) == []
+    assert dict(outcome.refusals) == {"in_state": 1}
+
+
+def test_the_state_wanted_table_is_the_act_ports() -> None:
+    from steerai.loop2.act_port import WANTED  # noqa: PLC0415 - one pin
+    from steerai.loop2.runner import STATE_WANTED  # noqa: PLC0415
+
+    assert STATE_WANTED == WANTED
+
+
+@pytest.mark.parametrize(
+    ("verb", "why"),
+    [("press", "query_caution"), ("click", "foreign_draft"), ("check", "deny_pattern")],
+)
+def test_every_caution_route_requires_commit_none(verb: str, why: str) -> None:
+    from steerai.loop2.loop import RiskVerdict  # noqa: PLC0415 - one test
+    from steerai.loop2.runner import _ask_route  # noqa: PLC0415
+
+    verdict = RiskVerdict("R2", why=why)  # type: ignore[arg-type]  # each why is a RiskWhy
+    kw: dict[str, Any] = {"key": "Enter"} if verb == "press" else {"target": 1}
+    assert _ask_route(act(verb, commit="submit", **kw), verdict) is None
+    assert _ask_route(act(verb, **kw), verdict) is not None

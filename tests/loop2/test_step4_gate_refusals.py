@@ -379,7 +379,8 @@ def test_step_3_keeps_not_in_step_for_an_undeclared_act_on_send_text() -> None:
 # ---- [V2.113] (e), [V2.115] (2): deny raises by verb, no text pending; GR-19 count ----------
 
 DELETE_CHAT = element(52, "Button", "Delete chat", (9, 52), 1)
-DELETE_BOX = element(53, "CheckBox", "Delete my account", (9, 53), 1)
+DELETE_BOX = element(53, "CheckBox", "Unsubscribe me", (9, 53), 1)
+"""A deny-named check box of v1's R2 tier ([V2.160] (10): R3 is not in step 4)."""
 
 
 def _with(*extra: Any) -> Observed:  # Any: elements
@@ -807,7 +808,7 @@ def test_a_run_of_commit_undeclared_refusals_ends_no_progress_safe_only() -> Non
     assert step4_ending(outcome.status, outcome.reason) == "safe_only"
 
 
-DELETE_FILTER = element(62, "ComboBox", "Delete filter", (9, 62), 1)
+DELETE_FILTER = element(62, "ComboBox", "Unsubscribe from", (9, 62), 1)
 DELETE_MENU = element(63, "Button", "Delete options", (9, 63), 1)
 DELETE_FIELD = element(64, "Edit", "Delete note", (9, 64), 1)
 

@@ -295,6 +295,7 @@ REFUSAL_KIND: Final[Mapping[str, RefusalKind]] = {
     "commit_target_unnamed": "step",
     "done_other_content": "step",
     "suggestions_open": "world",
+    "in_state": "world",
     "ask_empty": "model",
     "ask_with_actions": "model",
     "ask_with_stop": "model",
@@ -413,6 +414,15 @@ with a foreign draft in its scope (GR-03) reach the ask at step 4; every other w
 (parent_unread on any verb, an Enter on another role, an undeclared submit of a non-query field
 or form) is refused `commit_undeclared` before any ask."""
 STATE_DENY_VERBS: Final = frozenset({"check", "uncheck", "select", "choose", "expand", "collapse"})
+STATE_WANTED: Final[Mapping[str, str]] = {
+    "check": "on",
+    "uncheck": "off",
+    "select": "selected",
+    "expand": "expanded",
+    "collapse": "collapsed",
+}
+"""[V2.160] (9) CA-15: the live state each state verb sets (`act_port.WANTED`, pinned equal by
+a test; the runner does not import the act port)."""
 ROUTE_REASONS: Final[Mapping[AskRoute, tuple[str, ...]]] = {
     "declared_send": (),
     "state_verb_deny": ("state_verb_deny",),
@@ -2452,6 +2462,8 @@ class _Run:
         route = _ask_route(action, verdict)
         if route is None:
             return "commit_undeclared"
+        if route == "state_verb_deny" and verdict.deny == "R3":
+            return "not_in_step"  # [V2.160] (10) CA-17: delete, pay, account control
         if route == "query_caution_enter":
             return self._caution_bound(element, observed)
         return None
@@ -2657,6 +2669,12 @@ class _Run:
         if element is not None and unnamed(element.name):  # GR-11: the one predicate
             self.step4.unnamed_targets += 1
             self._refuse(UNNAMED_TARGET, subgoal=action.subgoal, handle=self._handle_of(element))
+            return False
+        wanted = STATE_WANTED.get(action.verb)
+        if element is None or wanted is None or action.commit != "none":
+            return True
+        if self.ports.read_state(element, wanted) is True:  # [V2.160] (9) CA-15
+            self._refuse("in_state", subgoal=action.subgoal, handle=self._handle_of(element))
             return False
         return True
 
@@ -4247,6 +4265,8 @@ def _ask_route(action: ActionDoc, verdict: RiskVerdict) -> AskRoute | None:
     route = None if verdict.why is None else ASK_ROUTES[verdict.why]
     if (route == "declared_send") != (action.commit == "send"):
         return None
+    if route != "declared_send" and action.commit != "none":
+        return None  # [V2.160] (11) CA-22: every caution route commits nothing
     if route == "state_verb_deny":
         stated = action.verb in STATE_DENY_VERBS and action.commit == "none"
         if not stated or verdict.submit or verdict.submit_parent is not None:
