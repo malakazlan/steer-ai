@@ -3307,6 +3307,7 @@ class _Run:
                 before = _with_value(read, self._read_value(found, read))
                 return self._after_act(sent, found, read, key, before=before, act=act, gated=pass_)
         finally:
+            step4.gate_key.disarm()  # [V2.154] (1): whatever the close or the settle did
             self._count_pass(pass_)
 
     def _after_act(  # noqa: PLR0913 - the dispatch, its facts and what the act returned

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -18,8 +19,8 @@ from steerai.loop2.gate_key import (
     GATE_UNBOUND,
     INTERRUPTED_BEFORE_SEND,
 )
-from steerai.loop2.loop import ActResult, Dispatch, TaskOutcome
-from steerai.loop2.wal import V2Ledger
+from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, TaskOutcome
+from steerai.loop2.wal import V2Ledger, WalError
 from tests.loop2.step4_fakes import Gate, r2_spy
 from tests.loop2.test_step4_send_ask import (
     _closed,
@@ -142,3 +143,36 @@ def test_a_port_error_before_the_send_is_a_world_refusal_and_releases(tmp_path: 
     assert dict(outcome.refusals) == {"not_delivered": 1}
     assert outcome.reason != "send_unverified"
     _released(gate, tmp_path)
+
+
+# ---- [V2.154] (1), AG-16: the key is disarmed whatever the close or the settle did ----------
+
+
+def _wal_error(*_args: object, **_kwargs: object) -> NoReturn:
+    raise WalError("wal_unavailable", "the disk is gone")
+
+
+def test_a_failed_close_then_a_failed_settle_leave_no_key_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The delivered send's effect close fails, then the settle fails: the record stays open,
+    and still nothing can act under it."""
+    gate = _enter(tmp_path)
+    monkeypatch.setattr(gate.ledger, "close_record", _wal_error)
+    monkeypatch.setattr(gate.ledger, "settle_on_kill", _wal_error)
+    outcome = runner.run_task(_task(), gate.full())
+    assert (outcome.status, outcome.reason) == ("blocked", "wal_unavailable")
+    assert _s4(outcome).settle_failed == 1
+    assert gate.armed.armed is False
+
+
+def test_a_raise_before_the_call_with_a_failed_settle_leaves_no_key_armed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The last check raises after the acting mark (the key armed, not taken) and the settle
+    fails: an untaken key would let a later R2 act through."""
+    gate = _enter(tmp_path, inputs=[None, PortInterrupted("killed", sent=False)])
+    monkeypatch.setattr(gate.ledger, "settle_on_kill", _wal_error)
+    runner.run_task(_task(), gate.full())
+    assert _sends(gate.world) == []
+    assert gate.armed.armed is False

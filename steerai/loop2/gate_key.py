@@ -57,6 +57,11 @@ class GateKeys:
         self._takes = 0
         self._retry = False
 
+    @property
+    def armed(self) -> bool:
+        """A key is armed (it may be taken already): from `arm` until `disarm`."""
+        return self._record is not None
+
     def arm(self, record: V2Record) -> None:
         """Binds a fresh key to `record`, which the adapter has just marked `acting`; any
         earlier key is gone. ValueError for a record in another phase."""
