@@ -848,7 +848,7 @@ def test_a_skipped_result_on_the_gated_path_is_not_delivered(tmp_path: Path) -> 
     skipped = ActionResult(
         verb="press",
         delivery=Delivery.NOT_DELIVERED,
-        steps=(Step(ALREADY_IN_STATE, "semantic", "skipped"),),
+        steps=[Step(ALREADY_IN_STATE, "semantic", "skipped")],
     )
     assert skipped.skipped
     gate = _enter(tmp_path)
@@ -857,3 +857,16 @@ def test_a_skipped_result_on_the_gated_path_is_not_delivered(tmp_path: Path) -> 
     assert dict(outcome.refusals) == {"not_delivered": 1}
     gate.ledger.inner.close()
     assert _closed(tmp_path) == ["not_delivered"]
+
+
+# ---- [V2.141] (4) SA-07: an exception after the write-ahead voids the written record ----------
+
+
+def test_an_interruption_after_the_write_ahead_voids_the_written_record(tmp_path: Path) -> None:
+    gate = _enter(tmp_path, inputs=[PortInterrupted("killed", sent=False)])
+    outcome = _go(gate)
+    assert _end(outcome) == ("stopped", "killed")
+    assert _sends(gate.world) == []
+    gate.ledger.inner.close()
+    assert _closed(tmp_path) == ["not_delivered"]
+    assert isinstance(_restart(tmp_path), V2Ledger)

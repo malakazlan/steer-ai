@@ -143,7 +143,7 @@ class Gate:
     answers: list[Answer] = field(default_factory=lambda: ["yes"])
     goal: list[GoalChecked | BaseException] = field(default_factory=list)
     keys: list[bool] = field(default_factory=list)
-    inputs: list[InputClass | None] = field(default_factory=list)
+    inputs: list[InputClass | BaseException | None] = field(default_factory=list)
     fronts: list[bool] = field(default_factory=list)
     same: list[bool] = field(default_factory=list)
     raised: list[bool] = field(default_factory=list)
@@ -196,7 +196,11 @@ class Gate:
         return self.keys.pop(0) if self.keys else True
 
     def _input(self) -> InputClass | None:
-        return self.inputs.pop(0) if self.inputs else None
+        got = self.inputs.pop(0) if self.inputs else None
+        if isinstance(got, BaseException):
+            self.killed = True
+            raise got
+        return got
 
     def _front(self, hwnd: int) -> bool:  # noqa: ARG002 - the port's shape; scripted
         return self.fronts.pop(0) if self.fronts else True

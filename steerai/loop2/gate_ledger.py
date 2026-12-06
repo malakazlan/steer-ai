@@ -94,6 +94,13 @@ class GateRecordLedger:
         """[V2.138] (3): an outcome of the record was written (a close or a settle): it is no
         longer acting, so nothing settles or closes it again."""
         self._acting = None
+        self._written = None
+
+    @property
+    def written(self) -> V2Record | None:
+        """[V2.141] (4): the record this adapter wrote, while it is in phase `written` (before
+        the acting mark, and until a void or a settle wrote its outcome)."""
+        return self._written
 
     def rebase(self, before: Snapshot) -> None:
         """[V2.141] (2): the record's before is the read the request was last recomputed on
@@ -119,7 +126,7 @@ class GateRecordLedger:
         could not write it (nothing is dispatched)."""
         facts = self._facts
         try:
-            self._ledger.write_ahead(
+            self._written = self._ledger.write_ahead(
                 action_key=decision.action_key,
                 subgoal=facts.subgoal,
                 verb=facts.verb,
@@ -140,6 +147,7 @@ class GateRecordLedger:
             self._acting = self._ledger.mark_acting(self._ledger.record_for(decision.decision_id))
         except WalError:
             return False
+        self._written = None
         return True
 
     def void(self, decision: GateDecision) -> None:
@@ -155,9 +163,9 @@ class GateRecordLedger:
             self._ledger.void(self._ledger.record_for(decision.decision_id))
         except WalError:
             self._void_failed += 1
-            self._void_failed_pass = True
             return
         self._acting = None
+        self._written = None
 
 
 class DispatchClose:
@@ -232,7 +240,9 @@ class DispatchClose:
     @contextmanager
     def settling(self) -> Iterator[None]:
         """[V2.92] W4, [V2.93] Q1: any exception once the record is acting settles it as the
-        kill does (`settle_on_kill`: acting closes `unknown`), then goes up. [V2.138] (4): a
+        kill does (`settle_on_kill`: acting closes `unknown`), then goes up. [V2.141] (4): so
+        does one while it is only written (nothing can have been dispatched: it is voided),
+        except after a failed void, which leaves it open ([V2.135] Q9). [V2.138] (4): a
         ledger error from the settle never replaces it: counted `settle_failed`, the record
         stays open (the next start refuses)."""
         finished = False
@@ -240,7 +250,9 @@ class DispatchClose:
             yield
             finished = True
         finally:
-            if not finished and self._gate.acting is not None:
+            gate = self._gate
+            written = gate.written is not None and not gate.void_failed_this_pass
+            if not finished and (gate.acting is not None or written):
                 self._settle()
 
     def _settle(self) -> None:
