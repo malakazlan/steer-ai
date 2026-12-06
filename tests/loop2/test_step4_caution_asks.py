@@ -665,3 +665,32 @@ def test_a_sends_done_record_still_settles_its_key(tmp_path: Path) -> None:
     """A send's rule is unchanged: done wins on its key ([V2.93] Q3)."""
     _two_records(tmp_path, "commit", ("delivered_verified", "unknown"))
     assert isinstance(_restart(tmp_path), V2Ledger)
+
+
+# ---- [V2.159] (5): the pass cap counts passes with no dispatch call ---------------------------
+
+R2_BOXES = [
+    element(100 + n, "CheckBox", name, (9, 100 + n), 1)
+    for n, name in enumerate(("Unsubscribe me", "Block user", "Report spam", "Unsubscribe all"))
+]
+"""Four check boxes of v1's R2 deny tier."""
+
+
+def test_four_consented_caution_acts_in_one_task_all_dispatch(tmp_path: Path) -> None:
+    checks = [act("check", target=b.id, subgoal="s2") for b in R2_BOXES]
+    world = _state(*checks, screen=_page(*R2_BOXES))
+    gate, outcome = _go(world, tmp_path, answers=["yes"] * 4)
+    assert _r2(gate.world) == ["check"] * 4
+    assert _s4(outcome).asks == 4
+    assert _s4(outcome).state_verb_deny == 4
+    assert outcome.reason != "gate_pass_limit"
+
+
+def test_the_state_verb_count_is_of_asks_made(tmp_path: Path) -> None:
+    """Three refused recomputes end at the cap; no ask was made, so none is counted."""
+    world = _state(*[act("check", target=R2_BOXES[0].id, subgoal="s2")] * 4,
+                   screen=dataclasses.replace(_page(*R2_BOXES), url=None))  # fmt: skip
+    gate, outcome = _go(world, tmp_path)
+    assert gate.asks == []
+    assert (outcome.status, outcome.reason) == ("blocked", "gate_pass_limit")
+    assert _s4(outcome).state_verb_deny == 0

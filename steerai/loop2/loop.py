@@ -849,7 +849,7 @@ class Step4Outcome(TaskOutcome):
     set its tier (`RiskWhy`), in the order first seen."""
     state_verb_deny: int = 0
     """[V2.113] (e), [V2.116] GR-19: state-verb actions with a deny-word raise and no commit
-    declared that passed every refusal toward the ask (asked in 4c.4c2, counted now)."""
+    declared that were asked (4c.4c2c: counted when the ask was shown)."""
     send_types: tuple[tuple[str, int], ...] = ()
     """[V2.129] (2), [V2.130] (2): the send's own typing into a send-class-raised target, by
     result (`allowed`, or why it stayed `commit_undeclared`: `runner.SendTypeWhy`)."""

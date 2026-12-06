@@ -433,9 +433,10 @@ GATE_ENDS: Final[Mapping[str, Reason]] = {
 literal, so the step 4 ending table is checked against it). `killed` is not here: the runner
 reads the switch again and ends with its token ([V2.135] Q18)."""
 GATE_PASS_LIMIT: Final = 3
-"""[V2.141] (5): gate passes per task, asked or not; the pass that would be the fourth ends
-`blocked/gate_pass_limit` (a title with a live counter can make every recompute differ, and
-each pass may cost a goal call). Unmeasured."""
+"""[V2.141] (5), [V2.159] (5): gate passes per task that end with no dispatch call, asked or
+not; the pass that would be the fourth such ends `blocked/gate_pass_limit` (a title with a live
+counter can make every recompute differ, and each pass may cost a goal call). Passes that
+dispatch are bounded by the action budget. Unmeasured."""
 NO_STRIKE_GATE: Final = frozenset({
     "screen_changed_during_ask", "not_foreground", "keys_held", "composer_differs",
     "composer_unreadable", "done_other_content",
@@ -569,6 +570,9 @@ class _Step4Counts:
     foreign_drafts: dict[DraftCause, int] = field(default_factory=dict)
     unnamed_drafts: int = 0
     caution_closes: dict[str, int] = field(default_factory=dict)
+    idle_passes: int = 0
+    """[V2.159] (5): gate passes that ended with no dispatch call (what `GATE_PASS_LIMIT`
+    caps)."""
 
 
 @dataclass(frozen=True)
@@ -2448,8 +2452,6 @@ class _Run:
         route = _ask_route(action, verdict)
         if route is None:
             return "commit_undeclared"
-        if route == "state_verb_deny":
-            self.step4.state_verb_deny += 1  # asked in 4c.4c2
         if route == "query_caution_enter":
             return self._caution_bound(element, observed)
         return None
@@ -3497,7 +3499,7 @@ class _Run:
         route = gate.route
         if element is None or route is None:
             raise AssertionError("a gated action has a target and a route")
-        if self.step4.gate_passes >= GATE_PASS_LIMIT:  # [V2.141] (5)
+        if self.step4.idle_passes >= GATE_PASS_LIMIT:  # [V2.141] (5), [V2.159] (5)
             raise _End("blocked", Reason("gate_pass_limit"))
         if self.record_open():  # c2c invariant; [V2.159] (2): never a crash
             self.step4.gate_internal += 1
@@ -3521,6 +3523,7 @@ class _Run:
         acts: list[ActResult] = []
         dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gate_calls=acts).action)
         steps = self._gate_steps(pass_, observed, dispatch)
+        asks = self.step4.asks
         try:
             with pass_.close.settling():
                 end: GateEnd | None = None
@@ -3543,6 +3546,9 @@ class _Run:
                 return self._after_act(sent, found, read, key, before=before, act=act, gated=pass_)
         finally:
             self._count_pass(pass_)
+            self.step4.idle_passes += not pass_.close.events  # [V2.159] (5)
+            if route == "state_verb_deny" and self.step4.asks > asks:
+                self.step4.state_verb_deny += 1  # GR-19: counted when asked
 
     def _after_act(  # noqa: PLR0913 - the dispatch, its facts and what the act returned
         self,
