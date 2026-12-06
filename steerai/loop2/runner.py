@@ -78,6 +78,7 @@ from steerai.loop2.form import (
     scope_fields,
     under,
 )
+from steerai.loop2.gate_key import COVERED_BEFORE_SEND, INTERRUPTED_BEFORE_SEND
 from steerai.loop2.gate_ledger import DispatchClose, GateRecordLedger, RecordFacts
 from steerai.loop2.guards import (
     ActionKey,
@@ -2788,6 +2789,8 @@ class _Run:
             act = acts[-1]
             if closed is None or closed == "not_delivered":
                 self.step4.send_outcome = "not_dispatched" if closed else None
+                if closed:
+                    self._stopped_before_send(act)
                 return act
             self.step4.send_outcome = "unknown"
             detail = act.action.evidence.get("detail")
@@ -2806,6 +2809,18 @@ class _Run:
         if end.token is None or end.status is None:
             raise AssertionError("a gate end carries its token and status")
         raise _End(end.status, GATE_ENDS[end.token])
+
+    def _stopped_before_send(self, act: ActResult) -> None:
+        """[V2.141] SA-13: the act port gives a gated act stopped before any activating input
+        back as not delivered (its record is released, above); the task ends as the stop ends
+        an ungated act (`go`): a covered window `window_covered`, an interruption by the
+        switch's token, or `port_interrupted_unlatched` when the switch is not latched."""
+        detail = act.action.evidence.get("detail")
+        if detail == COVERED_BEFORE_SEND:
+            raise _End("stopped", Reason("window_covered"))
+        if detail == INTERRUPTED_BEFORE_SEND:
+            self._check_interrupt()
+            raise _End("stopped", Reason("port_interrupted_unlatched"))
 
     def _gate_refused(self, token: str | None, pass_: _GatePass) -> None:
         """Packet c2b O14, O16: a gate refusal with its kind; a done key split by the content
