@@ -279,6 +279,7 @@ STEP_4_METHODS = (
     (runner._Run, "_own_query"),
     (runner._Run, "_caution_bound"),
     (runner._Run, "_count_close"),
+    (runner._Run, "_list_left_open"),
     # 4c.4c2d: the act port's second layer (packet c2d O32, [V2.141] SA-13)
     (runner._Run, "_stopped_before_send"),
     (gate_key.GateKeys, "arm"),

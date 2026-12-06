@@ -878,3 +878,22 @@ def test_a_query_caution_enter_with_a_foreign_draft_in_its_scope_says_so(tmp_pat
     (ask,) = gate.asks
     assert "query_caution" in ask.reasons
     assert {"foreign_draft", "draft_filled"} <= set(ask.reasons)
+
+
+SEARCH_BOX = dataclasses.replace(FIELD, role="ComboBox")
+"""The search field as an editable combobox (most site search boxes)."""
+
+
+@pytest.mark.parametrize(("expanded", "asked"), [(True, 0), (None, 0), (False, 1)])
+def test_a_caution_enter_in_a_combobox_with_its_list_open_is_suggestions_open(
+    tmp_path: Path, expanded: bool | None, asked: int
+) -> None:
+    world = _caution_enter(RESULTS)
+    page = [SEARCH_BOX if e.id == FIELD.id else e for e in [*QUERY_PAGE, PASSWORD]]
+    world.screen = observed(page, focus=FIELD.runtime_id)
+    world.states[(FIELD.runtime_id, "expanded")] = expanded
+    gate, outcome = _go(world, tmp_path, answers=["no"])
+    assert len(gate.asks) == asked
+    assert _r2(gate.world) == []
+    if not asked:
+        assert dict(outcome.refusals) == {"suggestions_open": 1}

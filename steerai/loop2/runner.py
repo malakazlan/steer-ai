@@ -2713,6 +2713,8 @@ class _Run:
             self.step4.unnamed_targets += 1
             self._refuse(UNNAMED_TARGET, subgoal=action.subgoal, handle=self._handle_of(element))
             return False
+        if element is not None and self._list_left_open(action, element):
+            return False
         wanted = STATE_WANTED.get(action.verb)
         if element is None or wanted is None or action.commit != "none":
             return True
@@ -2812,6 +2814,18 @@ class _Run:
             if value is None or value.filled:
                 return True
         return False
+
+    def _list_left_open(self, action: ActionDoc, element: Element) -> bool:
+        """[V2.168] (3) CB-04: a caution Enter in a ComboBox whose suggestion list reads
+        expanded, or whose expanded state is unread, would submit the highlighted option while
+        the field still shows Steer's text: refused `suggestions_open`, counted. An Edit is not
+        judged."""
+        if action.commit != "none" or not _enters(action, element) or element.role != "ComboBox":
+            return False
+        if self.ports.read_state(element, "expanded") is False:
+            return False
+        self._refuse("suggestions_open", subgoal=action.subgoal, handle=self._handle_of(element))
+        return True
 
     def _list_open(self, target: Element, observed: Observed) -> bool:
         """[V2.125] FH-07, step 4: the live focus sits in another field whose suggestion list
