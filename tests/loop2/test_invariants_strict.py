@@ -375,6 +375,27 @@ def test_the_bubbles_own_text_node_equal_to_the_typed_text_is_exempt(name: str) 
     assert result.proof is not None
 
 
+@pytest.mark.parametrize("role", ["Button", "Hyperlink", "Edit", "Custom", "MenuItem"])
+def test_an_equal_named_descendant_of_a_role_off_the_allow_list_is_an_extra_effect(
+    role: str,
+) -> None:
+    """[V2.104], packet 4c.4d O2 finding 4: an equal-named element that does not qualify is an
+    extra effect, not neutral; inside the cited bubble only a role on the evidence allow-list
+    ([V2.171] Q-B: Text, Group, ListItem) is its own text node."""
+    inner = element(21, role, "ok thanks", (5, 21), 10)
+    result = check([*PAGE, BUBBLE, inner])
+    assert result.proof is None
+    assert "extra_effect" in result.tokens
+
+
+@pytest.mark.parametrize("role", ["Text", "Group"])
+def test_an_equal_named_descendant_of_an_allowed_role_stays_exempt(role: str) -> None:
+    """A ListItem inside this ListItem bubble is a second ListItem match: `duplicate_effect`."""
+    inner = element(21, role, "ok thanks", (5, 21), 10)
+    result = check([*PAGE, BUBBLE, inner])
+    assert result.tokens == ()
+
+
 def test_a_text_equal_to_the_typed_text_outside_the_cited_element_is_not_exempt() -> None:
     """SC-26: the exemption is the cited element's descendants only; an in-page dialog's 'OK'
     button when the typed text is 'ok' is something else that appeared."""
