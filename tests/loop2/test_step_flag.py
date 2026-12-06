@@ -350,6 +350,8 @@ STEP4 = Step4Ports(
     same_foreground=_never,
     read_editable=_never,
     gate_key=_NeverKey(),
+    read_patterns=_never,
+    read_raw_value=_never,
 )
 
 

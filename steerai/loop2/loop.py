@@ -565,6 +565,60 @@ class ArmKeyPort(Protocol):
 
 
 @dataclass(frozen=True)
+class PatternRead:
+    """[V2.171] Q-B, [V2.172] (3): one element's five interactive patterns, read live in one call
+    through the element's handle with its role, name and RuntimeId read in the same call, so the
+    caller can tell the element it asked about from one that took its place (a mismatch is
+    unread). Each pattern is tri-state: True available, False not available, None unread. How
+    the live port tells an unreadable property from an absent one is a UI Automation fact
+    verified at 4c.5 before it is relied on. Nothing reads it in 4c.4d1."""
+
+    role: str
+    name: str
+    runtime_id: tuple[int, ...]
+    invoke: bool | None
+    toggle: bool | None
+    selection: bool | None
+    """SelectionItem: the element can be selected (a selectable ListItem is not evidence)."""
+    expand: bool | None
+    value: bool | None
+
+
+class ReadPatternsPort(Protocol):
+    """[V2.171] Q-B, [V2.172] (3): the pattern read of one element as listed on the hold's final
+    full read, through that read's handle; None when unread as a whole (not resolved, or any
+    failure). Unread is never evidence. Live implementation: 4c.5."""
+
+    def __call__(self, element: Element, /) -> PatternRead | None: ...
+
+
+@dataclass(frozen=True)
+class RawValueRead:
+    """[V2.171] Q-G, [V2.172] (2): one live read of a field's value. `raw_empty`: the text has
+    length zero, with no fold (a newline or a space alone is not raw-empty, though its `fact`
+    reads not filled); `fact` is the keyed value fact of the same text, as `Ports.read_value`
+    gives it. Both None when unread. Nothing reads it in 4c.4d1."""
+
+    raw_empty: bool | None
+    fact: ValueFact | None
+
+    def __post_init__(self) -> None:
+        if (self.raw_empty is None) != (self.fact is None):
+            raise ValueError("raw_empty and fact come from one read: both read or both unread")
+        if self.raw_empty and self.fact is not None and self.fact.filled:
+            raise ValueError("a raw-empty field is never filled")
+
+
+class ReadRawValuePort(Protocol):
+    """[V2.172] (2): the one value read of the sent field after the hold's final full read,
+    through its live handle with the role and name re-check; unread when that fails (the
+    verdict then ends `composer_unreadable`). Never called on a secure or unread-secure field.
+    Live implementation: 4c.5."""
+
+    def __call__(self, element: Element, /) -> RawValueRead: ...
+
+
+@dataclass(frozen=True)
 class Step4Ports:
     """[V2.88], [V2.103] Q15: the ports only a step 4 task has, as the final protocol (packet
     v2-step4c4c2 O1); the live implementations are 4c.5's."""
@@ -582,6 +636,10 @@ class Step4Ports:
     gate_key: ArmKeyPort
     """Packet c2d O32: the arming side of the key the act port takes for an R2 or R3 act; the
     live builder (4c.5) passes the same `gate_key.GateKeys` to the act port."""
+    read_patterns: ReadPatternsPort
+    """[V2.171] Q-B: the strict verdict's pattern read of a candidate element (4c.4d2)."""
+    read_raw_value: ReadRawValuePort
+    """[V2.172] (2): the strict verdict's one value read of the sent field (4c.4d2)."""
 
 
 STEP_PORTS_MISMATCH: Final = "step_ports_mismatch"
