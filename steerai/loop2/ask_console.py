@@ -415,7 +415,7 @@ def _nothing() -> None:
     return None
 
 
-Reply = Literal["bound", "no", "help"]
+Reply = Literal["bound", "no", "code_needed", "help"]
 
 
 class AskConsole:
@@ -430,6 +430,15 @@ class AskConsole:
     `timeout_s` (`unanswered` when it runs out) and polling the kill (`killed`); `on_close`.
     `on_open` and `on_close` are called exactly once each around the wait, whatever ends it:
     the seam for the monitor's ask bracket (another PR).
+
+    The code ([V2.180] Q1, [V2.181] (1)): only `yes <code>` for the OPEN ask maps to
+    `yes:<decision id>`; a wrong code answers `no` at once (one guess); a bare `yes` gets one
+    line saying the code is needed and the wait goes on inside the same timeout; `no` answers
+    no; any other line gets one line of help. Recorded edge ([V2.181] notes): when the open
+    ask's code equals the code of the previous ask this console showed, a late answer to that
+    ask would map to this one, so the ask answers `no` at once, with nothing shown (the gate
+    may ask again under a new decision id). The code binds an answer to an ask; it does not
+    authenticate the person (a process of the same user hosting Steer can answer).
 
     What it writes may hold names and text (the person's own screen); what it returns is a
     closed token, and it logs nothing."""
@@ -456,6 +465,8 @@ class AskConsole:
         self._poll_s = poll_s
         self._on_open = on_open
         self._on_close = on_close
+        self._previous_code: str | None = None
+        """The code of the last ask this console showed, in this process."""
 
     def __call__(self, ask: Ask, /) -> str:
         if self._killed():
@@ -467,6 +478,9 @@ class AskConsole:
         except SteerError:
             return "unanswered"
         code = short_code(ask.decision_id)
+        if code == self._previous_code:
+            return "no"
+        self._previous_code = code
         if not self._write(block):
             return "unanswered"
         self._lines.drain()
@@ -496,7 +510,8 @@ class AskConsole:
                 return f"yes:{decision_id}"
             if reply == "no":
                 return "no"
-            self._write(f"{_PREFIX}type yes {code} to approve, or no to refuse\n")
+            needed = "the code is needed: " if reply == "code_needed" else ""
+            self._write(f"{_PREFIX}{needed}type yes {code} to approve, or no to refuse\n")
 
     def _write(self, text: str) -> bool:
         try:
@@ -512,10 +527,15 @@ class AskConsole:
 
 
 def _reply(line: str, code: str) -> Reply:
-    """One typed line against the open ask's code."""
-    words = line.split()
+    """One typed line against the open ask's code: `no` alone, in any case, is a no; `yes` and
+    the code (any case, any whitespace around or between) is the bound yes; `yes` with anything
+    else after it is a wrong code and a no at once (one guess); a bare `yes` needs the code;
+    any other line gets help. Only the open ask's code is ever compared."""
+    words = [word.lower() for word in line.split()]
     if words == ["no"]:
         return "no"
-    if words == ["yes", code]:
-        return "bound"
-    return "help"
+    if not words or words[0] != "yes":
+        return "help"
+    if len(words) == 1:
+        return "code_needed"
+    return "bound" if words == ["yes", code] else "no"

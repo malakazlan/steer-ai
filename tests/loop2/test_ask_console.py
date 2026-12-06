@@ -694,3 +694,85 @@ def test_the_console_never_grants(case: str) -> None:
     answer = rig.console(shown)
     assert _closed(answer)
     assert not answer.startswith("yes")
+
+
+# --- the code rule ([V2.180] Q1 as amended by [V2.181] (1)) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [f"yes {CODE}\n", f"YES {CODE.upper()}\n", f"  Yes {CODE.upper()}  \r\n", f"yes\t{CODE}\n"],
+)
+def test_yes_and_the_code_in_any_case_answers_the_bound_yes(line: str) -> None:
+    rig = Rig(typed=[(5.0, line)])
+    assert rig.console(SEND_ENTER) == f"yes:{DECISION}"
+
+
+@pytest.mark.parametrize(
+    "line", ["yes 3f2b\n", "yes 9b8a\n", "yes 3f2a9c0b1d4e\n", "yes 3f2\n", "yes 3f2a extra\n"]
+)
+def test_a_wrong_code_answers_no_at_once(line: str) -> None:
+    """One guess: the right code typed after a wrong one is never read."""
+    rig = Rig(typed=[(5.0, line), (6.0, f"yes {CODE}\n")])
+    assert rig.console(SEND_ENTER) == "no"
+    assert rig.world.now == 5.0
+
+
+def test_a_bare_yes_asks_for_the_code_and_keeps_waiting() -> None:
+    rig = Rig(typed=[(5.0, "yes\n"), (9.0, f"yes {CODE}\n")])
+    assert rig.console(SEND_ENTER) == f"yes:{DECISION}"
+    after = rig.screen.getvalue().removeprefix(render_ask(SEND_ENTER))
+    assert after == f"  the code is needed: type yes {CODE} to approve, or no to refuse\n"
+
+
+def test_a_bare_yes_does_not_restart_the_timeout() -> None:
+    rig = Rig(typed=[(100.0, "yes\n"), (100.5, "YES\n")])
+    assert rig.console(SEND_ENTER) == "unanswered"
+    assert ASK_TIMEOUT_S <= rig.world.now <= ASK_TIMEOUT_S + POLL_S
+
+
+@pytest.mark.parametrize("line", ["no\n", "NO\n", " No \n"])
+def test_a_bare_no_in_any_case_answers_no(line: str) -> None:
+    rig = Rig(typed=[(5.0, line)])
+    assert rig.console(SEND_ENTER) == "no"
+
+
+@pytest.mark.parametrize(
+    "line", ["\n", "y\n", "ok\n", f"yes:{DECISION}\n", f"yes{CODE}\n", f"{CODE}\n", "nope\n"]
+)
+def test_anything_else_gets_one_line_of_help_and_the_wait_goes_on(line: str) -> None:
+    rig = Rig(typed=[(5.0, line), (9.0, "no\n")])
+    assert rig.console(SEND_ENTER) == "no"
+    after = rig.screen.getvalue().removeprefix(render_ask(SEND_ENTER))
+    assert after == f"  type yes {CODE} to approve, or no to refuse\n"
+
+
+def test_the_previous_asks_code_answers_the_next_ask_no() -> None:
+    """A later ask whose code equals the previous one's answers no without waiting, since a
+    late answer to the earlier ask would map to it."""
+    rig = Rig(typed=[(5.0, "no\n")])
+    assert rig.console(SEND_ENTER) == "no"
+    shown = rig.screen.getvalue()
+    rig.type(rig.world.now + 1.0, f"yes {CODE}\n")
+    same_code = dataclasses.replace(SEND_ENTER, decision_id=CODE + "00000000")
+    assert rig.console(same_code) == "no"
+    assert rig.screen.getvalue() == shown
+    assert rig.world.events.count("open") == 1
+
+
+def test_the_code_of_the_previous_ask_typed_at_the_next_is_a_wrong_code() -> None:
+    """The mapping from code to id happens only for the open ask."""
+    rig = Rig(typed=[(5.0, "no\n")])
+    rig.console(SEND_ENTER)
+    second = dataclasses.replace(SEND_ENTER, decision_id="9b8a7c6d5e4f")
+    rig.type(rig.world.now + 1.0, f"yes {CODE}\n")
+    assert rig.console(second) == "no"
+
+
+@pytest.mark.parametrize("case", ["wrong_code", "bare_yes"])
+def test_the_console_never_grants_on_a_wrong_code_or_a_bare_yes(case: str) -> None:
+    line = "yes 0000\n" if case == "wrong_code" else "yes\n"
+    rig = Rig(typed=[(5.0, line)])
+    answer = rig.console(SEND_ENTER)
+    assert _closed(answer)
+    assert not answer.startswith("yes")
