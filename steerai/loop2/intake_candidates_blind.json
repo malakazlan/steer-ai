@@ -1,0 +1,205 @@
+{
+  "values": {
+    "ordering": [
+      "date added",
+      "closest first",
+      "name z-a",
+      "earliest deadline",
+      "most recently updated",
+      "fewest stops",
+      "shortest duration",
+      "highest salary",
+      "most comments",
+      "relevance",
+      "nearest first",
+      "longest running time",
+      "most upvoted",
+      "least recent"
+    ],
+    "facet": [
+      "4 stars and up",
+      "under 30 minutes",
+      "past 24 hours",
+      "within 5 miles",
+      "full-time",
+      "last 7 days",
+      "entry level",
+      "ages 6-8",
+      "1-2 hours",
+      "part-time",
+      "this weekend",
+      "2 bedrooms"
+    ],
+    "attribute": [
+      "wheelchair accessible",
+      "pet friendly",
+      "open now",
+      "free parking",
+      "outdoor seating",
+      "fully remote",
+      "kid friendly",
+      "has subtitles",
+      "vegetarian",
+      "refundable",
+      "nonstop",
+      "verified"
+    ],
+    "other": [
+      "maple street",
+      "sourdough",
+      "evening shift",
+      "chapter 12",
+      "second floor",
+      "spanish",
+      "watercolor",
+      "dentist"
+    ]
+  },
+  "outcome_templates": [
+    {
+      "id": "o1",
+      "request": "Sort the recipes by {v}.",
+      "domain": "recipes",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "o2",
+      "request": "Put the job openings in order of {v}.",
+      "domain": "jobs",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "o3",
+      "request": "Show the forum threads sorted by {v}.",
+      "domain": "forum",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "o4",
+      "request": "Narrow the restaurants down to {v} only.",
+      "domain": "restaurants",
+      "fits": [
+        "facet",
+        "attribute"
+      ]
+    },
+    {
+      "id": "o5",
+      "request": "On the flight results, list just the {v} options.",
+      "domain": "flights",
+      "fits": [
+        "attribute"
+      ]
+    },
+    {
+      "id": "o6",
+      "request": "Find the movies on this page that match {v}.",
+      "domain": "movies",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "o7",
+      "request": "Bring up everything in the library catalog for {v}.",
+      "domain": "library catalog",
+      "fits": [
+        "other"
+      ]
+    },
+    {
+      "id": "o8",
+      "request": "Filter the course list to {v}.",
+      "domain": "courses",
+      "fits": [
+        "facet",
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "o9",
+      "request": "Show only volunteer shifts for {v}.",
+      "domain": "volunteering",
+      "fits": [
+        "facet",
+        "other"
+      ]
+    }
+  ],
+  "control_templates": [
+    {
+      "id": "c1",
+      "request": "Set the Sort By list to {v}.",
+      "control": "Sort By",
+      "domain": "recipes",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "c2",
+      "request": "Change the Order Results drop-down to {v}, please.",
+      "control": "Order Results",
+      "domain": "jobs",
+      "fits": [
+        "ordering"
+      ]
+    },
+    {
+      "id": "c3",
+      "request": "Choose {v} in the Rating Filter drop-down.",
+      "control": "Rating Filter",
+      "domain": "restaurants",
+      "fits": [
+        "facet"
+      ]
+    },
+    {
+      "id": "c4",
+      "request": "Make the Date Range box say {v}.",
+      "control": "Date Range",
+      "domain": "events",
+      "fits": [
+        "facet"
+      ]
+    },
+    {
+      "id": "c5",
+      "request": "Type {v} into the Keyword field.",
+      "control": "Keyword",
+      "domain": "courses",
+      "fits": [
+        "attribute",
+        "other"
+      ]
+    },
+    {
+      "id": "c6",
+      "request": "Set the Features list on the trails page to {v}.",
+      "control": "Features",
+      "domain": "hiking trails",
+      "fits": [
+        "attribute"
+      ]
+    },
+    {
+      "id": "c7",
+      "request": "Put {v} in the Search Within field.",
+      "control": "Search Within",
+      "domain": "library catalog",
+      "fits": [
+        "attribute",
+        "other"
+      ]
+    }
+  ]
+}

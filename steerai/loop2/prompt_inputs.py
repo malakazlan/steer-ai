@@ -364,6 +364,47 @@ def make_intake(
     return port
 
 
+def make_intake_7c(
+    calls: DecideCalls,
+    *,
+    goal: str,
+    task_fence: str,
+    unnamed_never: bool = False,
+    on_doc: Callable[[controller.IntakeClassDoc], None] | None = None,
+) -> Callable[[IntakeView], Audited]:
+    """[V2.152] candidate (c), for measurement only: `make_intake`'s port with intake-7c's
+    blocks and parser; code decides (`intake_ruling`, variant (c+) with `unnamed_never`). The
+    parsed doc goes to `on_doc` when given, so one call can be scored under both variants. An
+    unusable reply raises with an intake-7c record, as `make_intake`'s does."""
+
+    def port(view: IntakeView) -> Audited:
+        system, user = controller.build_intake_prompt_7c(goal, view.subgoals, task_fence=task_fence)
+        _within_bound(calls, system, user)
+
+        def judge(ask: AskModel) -> controller.IntakeClassDoc:
+            try:
+                raw = ask(system, user)
+            except SteerError as exc:
+                if exc.message != MODEL_REFUSAL:
+                    raise
+                raise ControllerError("model_refusal") from None
+            return controller.parse_intake_class(raw, len(view.subgoals))
+
+        try:
+            doc, usage = calls.turn(judge)
+        except ControllerError as failed:
+            failed.record = DecideRecord(controller.INTAKE_7C_VERSION, 1, False, True)
+            raise
+        if on_doc is not None:
+            on_doc(doc)
+        sufficient, reason = controller.intake_ruling(
+            doc, view.subgoals, unnamed_never=unnamed_never
+        )
+        return Audited(sufficient, reason, usage)
+
+    return port
+
+
 GOAL_MODEL: Final = goal_match.DEFAULT_MODEL
 """[V2.96]: the goal check runs on the step 3 model, claude-opus-5."""
 GOAL_EFFORT: Final = "low"
