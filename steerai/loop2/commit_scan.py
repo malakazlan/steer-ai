@@ -14,8 +14,11 @@ type the facts say latches but that carries no mark makes the trace undecided
 (`latch_unmarked`). [V2.135] Q11, [V2.129] GS-22 (4c.4c2b): in a marked step 4 trace, an R2 or
 R3 act that went out without the runtime's `consented` mark is a breach, latched or not; a
 consented declared send is exempt from the latch breach, and never lifts the scanner's latch
-(no verdict-proven fact exists before 4c.4d). The scanner's latch carries across the tasks of
-one file: a later task's
+(no verdict-proven fact exists before 4c.4d); a consented caution act (4c.4c2c) is no breach
+unless latched. The scanner reads the tier and the why the trace records, which is the FINAL
+tier (a step 4 raise such as `foreign_draft` included), while the runtime's own counts use the
+why the risk rating gave ([V2.160] (11) CA-20, [V2.167]): their by-why counts can differ. The
+scanner's latch carries across the tasks of one file: a later task's
 acts can only become false breaches, never a false clear. The same trace gives [V2.109] (2)'s
 offline count: refused acts whose `commit_text` is `span_shared` (a submit of a send's text whose
 span a subgoal declaring no commit shares), the cost of the span rule in step 3, where no

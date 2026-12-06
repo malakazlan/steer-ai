@@ -462,8 +462,10 @@ NO_STRIKE_GATE: Final = frozenset({
 })  # fmt: skip
 """[V2.141] (5), [V2.145] (2): the gate refusals that add no strike, as `before_not_ready` adds
 none: the turn is neutral, so the no-progress repeat guard never sees it. `GATE_PASS_LIMIT`
-replaces the repeat guard for them: a hard bound of three passes, so at most three asks and
-three goal calls per task (`done_other_content` arises inside a pass and counts toward it)."""
+replaces the repeat guard for them: a hard bound of three passes that end with no dispatch
+call ([V2.159] (5)), so at most three asks and goal calls per task that end refused; passes that
+dispatch are bounded by the action budget (`done_other_content` arises inside a pass and counts
+toward the cap)."""
 SendOutcome = Literal["dispatched_not_confirmed", "unknown", "not_dispatched"]
 """[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send, until 4c.4d's verdict."""
 """[V2.113] (e), [V2.129] (1): the state verbs a deny raise is asked on, never refused."""
