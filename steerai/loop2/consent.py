@@ -302,6 +302,7 @@ def goal_row(
         name=element.name,
         text=text,
         text_from=text_from,
+        option=action.option,
     )
 
 
