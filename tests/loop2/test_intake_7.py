@@ -125,6 +125,54 @@ def test_the_user_block_is_byte_equal_to_intake_6s(lines: tuple[IntakeLine, ...]
     assert hashlib.sha256(user[0].encode("utf-8")).hexdigest() == sha
 
 
+def test_a_change_to_the_code_rule_moves_only_the_intakes_wording_hash(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """[V2.174] (3), IA-10: the code rule is part of the intake's wording, so a freeze records
+    it: a variant ruling that lets a page_shows thing pass moves the intake's hash alone."""
+    before = wording_pins.wording_sha256()
+    real = controller.intake_ruling
+
+    def variant(doc: IntakeClassDoc, lines: Any) -> Any:  # Any: the ruling's own types
+        if any(o.kind == "page_shows" for o in doc.outcomes):
+            return True, "facts_finish_request"
+        return real(doc, lines)
+
+    monkeypatch.setattr(controller, "intake_ruling", variant)
+    after = wording_pins.wording_sha256()
+    assert {r for r in before if before[r] != after[r]} == {"intake"}
+
+
+INTAKE_WORDING_SHA256 = "b91db1eaf51fb2bce94549788545f9c6933b3187eec49d8348f4ebff2ebf0910"
+"""`wording_sha256()["intake"]` at intake-7 with its code rule: what a freeze records."""
+
+
+def test_the_intakes_wording_hash_is_pinned() -> None:
+    assert wording_pins.wording_sha256()["intake"] == INTAKE_WORDING_SHA256
+
+
+def test_the_rule_table_covers_the_compatibility_grid_and_the_multi_thing_cases() -> None:
+    table = wording_pins.intake_rule_table()
+    assert table is not None
+    singles = [row for row in table if len(row["things"]) == 1 and row["things"][0][2] == 1]
+    assert len(singles) == len(get_args(OutcomeKind)) * 2 * len(LINE_TYPES)
+    multi = [row["case"] for row in table if row["case"] != "cell"]
+    assert set(multi) >= {"subgoal_zero", "two_on_one", "unclear_thing", "page_thing"}
+    assert json.dumps(table, sort_keys=True) == json.dumps(wording_pins.intake_rule_table(),
+                                                           sort_keys=True)  # fmt: skip
+
+
+def test_a_freeze_with_no_code_rule_still_hashes_its_intake(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A freeze before intake-7 has no `intake_ruling`: its intake entry has no rule digest, as
+    its own code computed it then (`chain_rerun.freeze_wording` runs this module on a freeze)."""
+    now = wording_pins.wording_sha256()
+    monkeypatch.delattr(controller, "intake_ruling")
+    assert wording_pins.intake_rule_table() is None
+    assert wording_pins.wording_sha256()["intake"] != now["intake"]
+
+
 def test_only_the_intakes_wording_hash_moved_from_the_last_freeze() -> None:
     """[V2.170]: the controller's and the audit's wording are those of the 6135c82 freeze."""
     pinned = chain_eval.PINNED_PRIOR_HASHES["6135c82f7c03b71e8378ea9c8042e6d7093bee33"]
