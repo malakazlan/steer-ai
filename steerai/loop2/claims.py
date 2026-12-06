@@ -235,6 +235,9 @@ class Sent:
     """§7.1 ([V2.20]): the field's nearest landmark when the content was typed, by RuntimeId;
     `no_landmark` when it had none; None when it was not read. The strict scope uses it whether
     or not the field is still listed (#522 re-review)."""
+    empty_digest: str | None = None
+    """[V2.102] SC-22, packet 4c.4d O7 (D11): the composer's digest (`composer_digest`) when it
+    was read empty just before the type; None when unread or filled. Carried, not yet read."""
 
 
 @dataclass(frozen=True)
