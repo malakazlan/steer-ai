@@ -584,7 +584,7 @@ class PatternRead:
     value: bool | None
 
 
-class ReadPatternsPort(Protocol):
+class ReadPatternFactsPort(Protocol):
     """[V2.171] Q-B, [V2.172] (3): the pattern read of one element as listed on the hold's final
     full read, through that read's handle; None when unread as a whole (not resolved, or any
     failure). Unread is never evidence. Live implementation: 4c.5."""
@@ -636,7 +636,7 @@ class Step4Ports:
     gate_key: ArmKeyPort
     """Packet c2d O32: the arming side of the key the act port takes for an R2 or R3 act; the
     live builder (4c.5) passes the same `gate_key.GateKeys` to the act port."""
-    read_patterns: ReadPatternsPort
+    read_pattern_facts: ReadPatternFactsPort
     """[V2.171] Q-B: the strict verdict's pattern read of a candidate element (4c.4d2)."""
     read_raw_value: ReadRawValuePort
     """[V2.172] (2): the strict verdict's one value read of the sent field (4c.4d2)."""

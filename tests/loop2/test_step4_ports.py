@@ -13,7 +13,7 @@ from steerai.loop2 import loop
 from steerai.loop2.loop import (
     PatternRead,
     RawValueRead,
-    ReadPatternsPort,
+    ReadPatternFactsPort,
     ReadRawValuePort,
     Step4Ledger,
     Step4Ports,
@@ -49,7 +49,7 @@ def test_step4_ports_are_the_final_protocol() -> None:
         "same_foreground",
         "read_editable",
         "gate_key",  # c2d O32: the arming side of the act port's key
-        "read_patterns",  # [V2.171] Q-B, [V2.172] (3): 4c.4d1, nothing calls it yet
+        "read_pattern_facts",  # [V2.171] Q-B, [V2.172] (3): 4c.4d1, nothing calls it yet
         "read_raw_value",  # [V2.172] (2): 4c.4d1, nothing calls it yet
     ]
 
@@ -64,7 +64,7 @@ def _call_shape(port: type) -> list[tuple[str, object, object]]:
 
 
 def test_the_pattern_read_takes_one_element_and_may_be_unread_as_a_whole() -> None:
-    assert _call_shape(ReadPatternsPort) == [
+    assert _call_shape(ReadPatternFactsPort) == [
         ("self", inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.empty),
         ("element", inspect.Parameter.POSITIONAL_ONLY, "Element"),
         ("return", None, "PatternRead | None"),
@@ -114,12 +114,12 @@ def test_a_raw_value_read_is_the_raw_empty_fact_and_the_value_fact_of_one_read()
 def test_the_fakes_answer_unread_unless_scripted(tmp_path: Path) -> None:
     gate = gate_for(World([]), root=tmp_path)
     ports = gate.ports()
-    assert ports.read_patterns(GO) is None
+    assert ports.read_pattern_facts(GO) is None
     assert ports.read_raw_value(FIELD) == RawValueRead(None, None)
     bubble = PatternRead("Text", "ok", GO.runtime_id, False, False, False, False, False)
     gate.patterns[GO.runtime_id] = bubble
     gate.raw_values[FIELD.runtime_id] = RawValueRead(True, ValueFact(filled=False, digest="e"))
-    assert ports.read_patterns(GO) is bubble
+    assert ports.read_pattern_facts(GO) is bubble
     assert ports.read_raw_value(FIELD).raw_empty is True
 
 
@@ -129,7 +129,7 @@ def test_nothing_calls_the_two_reads_yet() -> None:
 
     for module in (runner, claims):
         source = inspect.getsource(module)
-        assert "read_patterns" not in source
+        assert "read_pattern_facts" not in source
         assert "read_raw_value" not in source
 
 

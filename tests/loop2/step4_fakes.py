@@ -243,7 +243,7 @@ class Gate:
             same_foreground=self._same,
             read_editable=lambda element: self.editable.get(element.runtime_id),
             gate_key=self.armed,
-            read_patterns=lambda element: self.patterns.get(element.runtime_id),
+            read_pattern_facts=lambda element: self.patterns.get(element.runtime_id),
             read_raw_value=lambda element: self.raw_values.get(
                 element.runtime_id, RawValueRead(None, None)
             ),
