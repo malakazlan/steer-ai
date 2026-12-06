@@ -162,6 +162,82 @@ def test_the_rule_table_covers_the_compatibility_grid_and_the_multi_thing_cases(
                                                            sort_keys=True)  # fmt: skip
 
 
+def _rule(
+    doc: IntakeClassDoc,
+    lines: Any,  # Any: the ruling's own line type
+    *,
+    loop: str = "all",
+    page_first: bool = False,
+    dup: bool = True,
+    zero: bool = True,
+    named: bool = True,
+    selected_fh: bool = True,
+    selected_any: bool = False,
+    state_fh: bool = False,
+    unclear_reason: str = "unclear",
+) -> Any:  # Any: (bool, reason)
+    """`intake_ruling` rewritten with a switch per branch; the defaults are the rule itself (a
+    test checks the defaults give the same table), each switch one mutant of [V2.174]'s review."""
+    kinds = [o.kind for o in doc.outcomes]
+    checks = [("unclear", unclear_reason), ("page_shows", "request_asks_more")]
+    for kind, reason in reversed(checks) if page_first else checks:
+        if kind in kinds:
+            return False, reason
+    subs = [o.subgoal for o in doc.outcomes]
+    if (zero and 0 in subs) or (dup and len(set(subs)) != len(subs)):
+        return False, "request_asks_more"
+    things = list(doc.outcomes)
+    things = things[:1] if loop == "first" else things[-1:] if loop == "last" else things
+    for o in things:
+        _pos, closes, _params, wanted, field = lines[o.subgoal - 1]
+        if o.kind in {"field_holds", "state_selected"}:
+            value_closes = closes == "value" and not (
+                named and o.named_field and field == "unnamed"
+            )
+            state_closes = closes == "state" and (wanted == "selected" or state_fh)
+            ok = value_closes or (selected_fh and state_closes)
+        else:
+            wanted_ok = wanted == o.kind.removeprefix("state_")
+            ok = closes == "state" and (wanted_ok or (selected_any and wanted == "selected"))
+        if not ok:
+            return False, "request_asks_more"
+    return True, "facts_finish_request"
+
+
+RULE_MUTANTS: dict[str, dict[str, Any]] = {
+    "first_only_loop": {"loop": "first"},
+    "last_only_loop": {"loop": "last"},
+    "page_before_unclear": {"page_first": True},
+    "duplicate_subgoal_check_removed": {"dup": False},
+    "subgoal_zero_check_removed": {"zero": False},
+    "named_unnamed_condition_dropped": {"named": False},
+    "selected_no_longer_closes_field_holds": {"selected_fh": False},
+    "non_selected_state_closed_by_selected_line": {"selected_any": True},
+    "any_state_line_closes_field_holds": {"state_fh": True},
+    "unclear_returns_request_asks_more": {"unclear_reason": "request_asks_more"},
+}  # Any: the switches' values
+
+
+def _rule_digest(monkeypatch: pytest.MonkeyPatch, **switches: Any) -> str:  # Any: switches
+    monkeypatch.setattr(controller, "intake_ruling", lambda d, ln: _rule(d, ln, **switches))
+    return wording_pins._sha(wording_pins.intake_rule_table())
+
+
+def test_the_switchable_rule_with_no_switch_is_the_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = wording_pins._sha(wording_pins.intake_rule_table())
+    assert _rule_digest(monkeypatch) == real
+
+
+@pytest.mark.parametrize("mutant", list(RULE_MUTANTS))
+def test_every_rule_mutant_moves_the_rule_digest(
+    monkeypatch: pytest.MonkeyPatch, mutant: str
+) -> None:
+    """[V2.174] (3), principal re-review of #553: a change to any one branch of the code rule
+    moves the digest a freeze records."""
+    real = wording_pins._sha(wording_pins.intake_rule_table())
+    assert _rule_digest(monkeypatch, **RULE_MUTANTS[mutant]) != real
+
+
 def test_a_freeze_with_no_code_rule_still_hashes_its_intake(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
