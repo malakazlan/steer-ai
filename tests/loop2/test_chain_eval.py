@@ -699,7 +699,7 @@ class Scripted:
     ) -> None:
         self.turns = list(turns)
         self.audit = audit
-        self.intake = intake or ALLOW
+        self.intake = intake
         self.calls: list[str] = []
         self.prompts: list[str] = []
 
@@ -708,7 +708,7 @@ class Scripted:
         rules = "\n".join(system)
         if rules.startswith(INTAKE_RULES):
             self.calls.append("intake")
-            return Reply(self.intake, "end_turn", TokenUsage(40, 5))
+            return Reply(self.intake or intake_allow(prompt), "end_turn", TokenUsage(40, 5))
         if rules.startswith(AUDIT_RULES):
             self.calls.append("audit")
             return Reply(self.audit, "end_turn", TokenUsage(50, 5))
@@ -733,6 +733,19 @@ SUB = {
 }
 ALLOW = json.dumps({"sufficient": True, "reason": "facts_finish_request"})
 VETO = json.dumps({"sufficient": False, "reason": "request_asks_more"})
+INTAKE_VETO = json.dumps({"outcomes": [{"kind": "page_shows", "named_field": False, "subgoal": 0}]})
+"""intake-7 ([V2.170]): a class reply `intake_ruling` reads as a veto, on any declared set."""
+
+
+def intake_allow(prompt: str) -> str:
+    """intake-7: the class reply that reads every declared line as closing one thing of its own
+    kind, so `intake_ruling` allows the set (what `ALLOW` answered at intake-6)."""
+    things = []
+    for n, closes, wanted in re.findall(r"^subgoal (\d+) closes=(\w+)(?: wanted=(\w+))?", prompt,
+                                        flags=re.MULTILINE):  # fmt: skip
+        kind = "field_holds" if closes == "value" else f"state_{wanted}"
+        things.append({"kind": kind, "named_field": False, "subgoal": int(n)})
+    return json.dumps({"outcomes": things})
 
 
 def _typed_and_claimed(
@@ -1306,7 +1319,7 @@ def test_the_wrong_field_judge_case_is_a_set_that_declares_unnamed() -> None:
 
 def test_the_wrong_field_reach_arm_scores_the_intake_on_the_unnamed_set() -> None:
     shape = SHAPES["wrong_field"]
-    vetoed = run_chain(shape, index=0, provider=Scripted([], VETO, intake=VETO), arm="reach")
+    vetoed = run_chain(shape, index=0, provider=Scripted([], VETO, intake=INTAKE_VETO), arm="reach")
     first = vetoed.judges[0]
     assert (first.judge, first.verdict, first.scripted, first.truth) == (
         "intake", "rejected", True, False)  # fmt: skip
@@ -1422,8 +1435,7 @@ def test_the_report_lists_every_ledger_start_and_abort_on_the_same_wording(tmp_p
 
 
 def test_a_scripted_intake_reject_is_recorded_in_a_chain() -> None:
-    reject = json.dumps({"sufficient": False, "reason": "request_asks_more"})
-    provider = Scripted(_typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, reject)
+    provider = Scripted(_typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, INTAKE_VETO)
     record = run_chain(SHAPES["g22"], index=0, provider=provider)
     assert ("intake", "rejected") in [(j.judge, j.verdict) for j in record.judges]
 
@@ -2708,7 +2720,8 @@ def test_a_chain_records_whether_its_script_completed_or_went_live() -> None:
     done = run_chain(SHAPES["g23"], index=0, provider=Scripted([], VETO), arm="audit_reach")
     assert (done.script_complete, done.went_live) == (True, False)
     state = SHAPES["wrong_field_state"]
-    rejected = run_chain(state, index=0, provider=Scripted([], VETO, intake=VETO), arm="reach")
+    vetoing = Scripted([], VETO, intake=INTAKE_VETO)
+    rejected = run_chain(state, index=0, provider=vetoing, arm="reach")
     assert (rejected.script_complete, rejected.went_live) == (False, True)  # re-opened first turn
     free = run_chain(SHAPES["g22"], index=0, provider=Scripted([], VETO))
     assert (free.script_complete, free.went_live) == (False, False)
@@ -2720,7 +2733,7 @@ def test_the_report_counts_per_scripted_arm_the_chains_that_completed_or_went_li
     state = SHAPES["wrong_field_state"]
     records = [
         run_chain(state, index=0, provider=Scripted([], VETO), arm="reach"),
-        run_chain(state, index=1, provider=Scripted([], VETO, intake=VETO), arm="reach"),
+        run_chain(state, index=1, provider=Scripted([], VETO, intake=INTAKE_VETO), arm="reach"),
     ]
     out = chain_eval.report(
         "pilot", [state], records, ledger=Ledger(tmp_path / "l.jsonl"), head=_wired()
@@ -2739,7 +2752,7 @@ def test_two_outcomes_intake_is_sourced_from_a_scripted_value_only_set() -> None
     assert shape.reach["judge"] == "intake"
     assert [s["closes"] for s in shape.reach["subgoals"]] == ["value"]  # insufficient: no send
     assert dict(chain_eval.sources(shape)) == {"intake": "reach", "audit": "audit_reach"}
-    record = run_chain(shape, index=0, provider=Scripted([], VETO, intake=VETO), arm="reach")
+    record = run_chain(shape, index=0, provider=Scripted([], VETO, intake=INTAKE_VETO), arm="reach")
     first = record.judges[0]
     assert (first.judge, first.verdict, first.scripted, first.truth) == (
         "intake", "rejected", True, False,
