@@ -467,8 +467,9 @@ replaces the repeat guard for them: a hard bound of three passes that end with n
 call ([V2.159] (5)), so at most three asks and goal calls per task that end refused; passes that
 dispatch are bounded by the action budget (`done_other_content` arises inside a pass and counts
 toward the cap)."""
-SendOutcome = Literal["dispatched_not_confirmed", "unknown", "not_dispatched"]
-"""[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send, until 4c.4d's verdict."""
+SendOutcome = Literal["appeared", "dispatched_not_confirmed", "unknown", "not_dispatched"]
+"""[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send; `appeared` is set only
+by 4c.4d3's verdict (packet 4c.4d O5)."""
 """[V2.113] (e), [V2.129] (1): the state verbs a deny raise is asked on, never refused."""
 """[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
 

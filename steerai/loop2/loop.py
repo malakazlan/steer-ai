@@ -959,9 +959,12 @@ class Step4Outcome(TaskOutcome):
     settle_failed: int = 0
     """[V2.135] Q9, [V2.138] (1), (2), (4): the gate ledger adapter's and the dispatch close's
     refused writes, summed over the passes."""
-    send_outcome: Literal["dispatched_not_confirmed", "unknown", "not_dispatched"] | None = None
+    send_outcome: (
+        Literal["appeared", "dispatched_not_confirmed", "unknown", "not_dispatched"] | None
+    ) = None
     """[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send (None: no gated
-    send); until 4c.4d's verdict a delivered send is `dispatched_not_confirmed`."""
+    send); until 4c.4d3's verdict a delivered send is `dispatched_not_confirmed`, and nothing
+    sets `appeared` (a send proven by the verdict, packet 4c.4d O5)."""
     gate_passes: int = 0
     """[V2.141] (5): gate passes in the task, asked or not (capped by `GATE_PASS_LIMIT`)."""
     ledger_errors: int = 0
@@ -983,6 +986,20 @@ class Step4Outcome(TaskOutcome):
     port_details: tuple[tuple[str, int], ...] = ()
     """[V2.158] (7) AG-18: the act port's gated details (`gate_key.GATED_PORT_DETAILS`) on the
     gate passes' calls, per detail, in the order first seen."""
+    verdict_tokens: tuple[tuple[str, int], ...] = ()
+    """Packet 4c.4d O16, [V2.94] (1), [V2.101], [V2.171] Q-I: the strict send verdict's tokens,
+    each counted, in the order first seen; record-only (for the #514 probe), never history.
+    Set from 4c.4d3; empty before."""
+    text_left_in_field: int | Literal["unknown"] | None = None
+    """Packet 4c.4d O10, [V2.116] GR-27, [V2.118] (12): at a step 4 ending, the fields still
+    holding the send text Steer typed (`unknown` when unread); a count, never the text. None:
+    not counted (before 4c.4d3)."""
+    latch_lifted: bool = False
+    """Packet 4c.4d O11, [V2.118] (1): a proven send lifted the send-text latch (from 4c.4d3;
+    nothing lifts it before)."""
+    sends_after_send: int = 0
+    """[V2.171] Q-D, [V2.172] (4): later declared sends refused `done_already` after a declared
+    send whose record was not released (from 4c.4d3; none are refused before)."""
 
 
 def type_refusal(
