@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import Final, Literal
 
@@ -619,14 +619,27 @@ def _extra_effect(after: Snapshot, before: Snapshot, proved: _Proved) -> list[Cl
     a role, name or visibility change (SC-04); elements with no RuntimeId are counted by role,
     folded name and visibility on both sides of the scope Document, so an equal line before
     never hides a new one (SC-05). No word list."""
-    now = _scoped(after, proved.scope_document)
-    was = _scoped(before, proved.scope_document)
     by_id = {e.id: e for e in after.elements}
     own = {e.id for e in proved.cited}
+
+    def exempt(element: Element) -> bool:
+        return _exempt(element, by_id, own, proved)
+
+    return new_named(after, before, proved.scope_document, exempt)
+
+
+def new_named(
+    after: Snapshot, before: Snapshot, scope_document: RuntimeId, exempt: Callable[[Element], bool]
+) -> list[ClaimToken]:
+    """The whole-scope rule's one definition (`_extra_effect`, and the send verdict per read of
+    the hold): `extra_effect` when a named element of the scope Document on `after` that
+    `exempt` does not cover is new or changed since `before` (see `_extra_effect`)."""
+    now = _scoped(after, scope_document)
+    was = _scoped(before, scope_document)
     old = {(e.runtime_id, _look(e)) for e in was if e.runtime_id}
     unkeyed = Counter(_look(e) for e in was if not e.runtime_id)
     for element in now:
-        if not comparable(element.name) or _exempt(element, by_id, own, proved):
+        if not comparable(element.name) or exempt(element):
             continue
         if element.runtime_id:
             if (element.runtime_id, _look(element)) not in old:
