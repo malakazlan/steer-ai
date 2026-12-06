@@ -576,3 +576,51 @@ def test_the_request_equality_covers_the_option_and_the_key() -> None:
                        option="A")  # fmt: skip
     assert base != dataclasses.replace(base, option="B")
     assert base != dataclasses.replace(base, key="Enter")
+
+
+# ---- [V2.159] (1), [V2.160] (6) CA-06: a caution Enter shows and binds Steer's own text -------
+
+
+def test_a_caution_enter_shows_steers_typed_text_and_the_record_carries_its_digest(
+    tmp_path: Path,
+) -> None:
+    gate = gate_for(_caution_enter(RESULTS), tmp_path)
+    run_task(dataclasses.replace(task(), step=4, id=TASK_ID), gate.full())
+    (ask,) = gate.asks
+    assert (ask.params["text"], ask.params["text_from"]) == ("red shoes", "request")
+    (row,) = gate.rows
+    assert (row.text, row.text_from) == ("red shoes", "request")
+    (entry,) = gate.ledger.inner._state.entries
+    assert entry.record.kind == "caution"
+    assert entry.record.digest == gate.ledger.inner._digest("red shoes")
+    gate.ledger.inner.close()
+
+
+@pytest.mark.parametrize(
+    ("now", "token"),
+    [(ValueFact(filled=True, digest="autocompleted"), "composer_differs"),
+     (None, "composer_unreadable")],
+    ids=["changed", "unread"],
+)  # fmt: skip
+def test_a_caution_enter_on_a_field_not_holding_steers_text_is_refused_before_the_ask(
+    tmp_path: Path, now: ValueFact | None, token: str
+) -> None:
+    world = _caution_enter(RESULTS)
+    world.later_values = {FIELD.runtime_id: now}
+    gate, outcome = _go(world, tmp_path)
+    assert gate.asks == []
+    assert _r2(gate.world) == []
+    assert dict(outcome.refusals) == {token: 1}
+
+
+def test_a_caution_enter_whose_field_is_rewritten_after_the_yes_is_composer_differs(
+    tmp_path: Path,
+) -> None:
+    def rewrite(world: World) -> None:
+        world.values[FIELD.runtime_id] = ValueFact(filled=True, digest="autocompleted")
+
+    gate, outcome = _go(_caution_enter(RESULTS), tmp_path, during_ask=rewrite)
+    assert len(gate.asks) == 1
+    assert _r2(gate.world) == []
+    assert _closed(tmp_path) == []
+    assert dict(outcome.refusals) == {"composer_differs": 1}

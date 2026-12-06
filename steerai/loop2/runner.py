@@ -2448,7 +2448,36 @@ class _Run:
             return "commit_undeclared"
         if route == "state_verb_deny":
             self.step4.state_verb_deny += 1  # asked in 4c.4c2
+        if route == "query_caution_enter":
+            return self._caution_bound(element, observed)
         return None
+
+    def _own_query(self, element: Element) -> _Pending | None:
+        """[V2.159] (1): the Enter's own field's pending-text record, when Steer typed it by a
+        param and read the type back (its text is then the param's span, never the page's)."""
+        held = next(
+            (
+                p
+                for p in self.pending
+                if p.element is not None and p.element.runtime_id == element.runtime_id
+            ),
+            None,
+        )
+        if held is None or held.typed.span is None or held.typed.typed is None:
+            return None
+        return held
+
+    def _caution_bound(self, element: Element, observed: Observed) -> CommitToken | None:
+        """[V2.159] (1), [V2.160] (6) CA-06: a caution Enter is asked only while its field holds
+        exactly what Steer typed there: no such verified type by param, or the field unread now,
+        is `composer_unreadable`; another value now is `composer_differs` (as for a send)."""
+        held = self._own_query(element)
+        if held is None:
+            return "composer_unreadable"
+        now = self._read_value(element, observed)
+        if now is None:
+            return "composer_unreadable"
+        return None if now == held.typed.typed else "composer_differs"
 
     def send_record(self, subgoal: Subgoal) -> Sent | None:
         """[V2.88] L3, [V2.90] (1): the pending-text record of the send's content, as the send
@@ -2744,6 +2773,11 @@ class _Run:
             raise AssertionError("a gated action has a target and a route")
         send = route == "declared_send"
         text = next(iter(self._subgoal(action.subgoal).params.values())).text if send else None
+        if route == "query_caution_enter":  # [V2.159] (1): what the Enter submits
+            held = self._own_query(element)
+            if held is None or held.typed.span is None:
+                raise AssertionError("a caution Enter is bound to Steer's own text")
+            text = held.typed.span.text
         return GateRequest(
             action_key=self._step4_ports().ledger.key_for(action, element, text=None),
             verb=action.verb,
@@ -2752,7 +2786,7 @@ class _Run:
             role=element.role,
             name=element.name,
             text=text,
-            text_from="request" if send else None,
+            text_from=None if text is None else "request",
             window=observed.snapshot.title,
             submits_pending=send,
             reasons=(*classified.reasons, *ROUTE_REASONS[route]),
