@@ -426,3 +426,29 @@ def test_a_type_on_an_incomplete_read_is_not_held(tmp_path: Path) -> None:
     _gate, outcome = _go(world, tmp_path)
     assert _sent(world) == ["type"]
     assert dict(_s4(outcome).foreign_drafts) == {}
+
+
+# ---- [V2.160] (7) CA-08: an Enter that submits a form with a foreign draft is asked -----------
+
+OTHER_FIELD = element(95, "Edit", "Promo code", (9, 95), 1)
+
+
+def test_an_enter_with_a_foreign_draft_in_its_form_is_asked_foreign_draft(tmp_path: Path) -> None:
+    world = _world(act("press", key="Enter", subgoal="s2"),
+                   screen=observed([*QUERY_PAGE, OTHER_FIELD], focus=FIELD.runtime_id),
+                   typed=True)  # fmt: skip
+    world.values[OTHER_FIELD.runtime_id] = DRAFT
+    gate, outcome = _go(world, tmp_path, answers=["no"])
+    assert _sent(world) == ["type"]
+    (ask,) = gate.asks
+    assert "foreign_draft" in ask.reasons
+    assert dict(_s4(outcome).foreign_drafts) == {"filled": 1}
+
+
+def test_a_query_enter_with_empty_fields_beside_it_is_not_asked(tmp_path: Path) -> None:
+    world = _world(act("press", key="Enter", subgoal="s2"),
+                   screen=observed([*QUERY_PAGE, OTHER_FIELD], focus=FIELD.runtime_id),
+                   typed=True)  # fmt: skip
+    gate, _outcome = _go(world, tmp_path)
+    assert _sent(world) == ["type", "press"]
+    assert gate.asks == []

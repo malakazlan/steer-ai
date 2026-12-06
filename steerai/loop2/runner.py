@@ -2666,20 +2666,23 @@ class _Run:
     ) -> RiskVerdict:
         """Step 4, after `action_risk` (step 3 never runs it), raise-only. GR-03 ([V2.118] (11)):
         an activation (a click on a non-field, an Enter on an acting role, a Space; never a
-        field or a state-set role, as the [V2.22] submit rule) below R2 whose submit scope
+        field or a state-set role, as the [V2.22] submit rule), or an Enter on a field (it
+        submits its form, [V2.160] (7)), below R2 whose submit scope
         holds a foreign draft, an unread value or a secure field (`_foreign_in_scope`) is R2,
         `foreign_draft`, asked and counted. SL-03/SL-04 ([V2.122], [V2.135] Q12): an unnamed
         one is R2 while any field of its scope Document holds text, Steer's included, or is
         unread or secure (`_text_in_document`); it has no key, so `_before_ask` refuses it
         `commit_target_unnamed`, never asked, counted apart."""
-        if RISKS.index(verdict.risk) >= _R2 or element.role in NOT_A_SUBMIT:
+        kind = action_class(action, element.role)
+        if RISKS.index(verdict.risk) >= _R2:
             return verdict
-        if action_class(action, element.role) != "activation":
+        activation = kind == "activation" and element.role not in NOT_A_SUBMIT
+        if not activation and kind != "enter_field":  # [V2.160] (7): an Enter submits its form
             return verdict
         cause: DraftCause | None
         if not _complete(observed):
             cause = "not_ready"  # [V2.160] (2): a field may be missing from this read
-        elif unnamed(element.name):
+        elif activation and unnamed(element.name):
             if not self._text_in_document(element, observed):
                 return verdict
             self.step4.unnamed_drafts += 1
