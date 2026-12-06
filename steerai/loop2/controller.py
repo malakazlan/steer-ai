@@ -280,12 +280,15 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "longer holds, or could not be read as, the text you typed; nothing was sent. "
         "refused:before_not_ready: the page was still loading; try again once it settles. "
         "refused:commit_target_unnamed: the element has no name, so it cannot be used for a "
-        "send. A declared send is asked of the person first; a no ends the task. "
-        "refused:done_already: that send was already made; never send it again. "
+        "send, nor clicked while a field on the page holds text. A declared send, and some "
+        "other actions code rates as risky, are asked of the person first; a no ends the task. "
+        "refused:suggestions_open: a suggestion list is open in the focused field and a focus "
+        "elsewhere could pick from it; close the list first. "
+        "refused:done_already: that action was already made; never make it again. "
         "refused:done_other_content: that control already sent other text; stop with blocked. "
         "refused:screen_changed_during_ask, refused:not_foreground, refused:keys_held: the "
         "page or the window changed, or a key was still held, while the person was asked; "
-        "nothing was sent; declare the send again to be asked again.\n",
+        "nothing was done; try the action again to be asked again.\n",
     ),
 )
 """The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present
@@ -298,7 +301,9 @@ loop guard's `claims_ended` and the strict tier's results, once the runner impor
 [V2.108] (still controller-s4-1, nothing ran on it): type the text of a send last (while it is
 pending only a type, a focus, a scroll or a wait goes out). 4c.4c1 (still controller-s4-1): the
 commit refusal's model faults, once the runner calls `consent.commit_refusal`. 4c.4c2b (still
-controller-s4-1, nothing ran on it): the ask, and the gate's refusals the model can see."""
+controller-s4-1, nothing ran on it): the ask, and the gate's refusals the model can see.
+4c.4c2c (still controller-s4-1, nothing ran on it): the other asks, the unnamed control with
+text on the page, and `suggestions_open`."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
 
 

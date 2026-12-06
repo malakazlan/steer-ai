@@ -470,7 +470,7 @@ class Step4Ledger(Protocol):
 
     def key_for(self, action: ActionDoc, element: Element, *, text: str | None) -> str: ...
 
-    def admit(self, key: str, risk: Risk) -> Admission: ...
+    def admit(self, key: str, risk: Risk, *, kind: Kind) -> Admission: ...
 
     def done_kind(
         self, key: str, *, content: str | None
@@ -865,7 +865,7 @@ class Step4Outcome(TaskOutcome):
     set its tier (`RiskWhy`), in the order first seen."""
     state_verb_deny: int = 0
     """[V2.113] (e), [V2.116] GR-19: state-verb actions with a deny-word raise and no commit
-    declared that passed every refusal toward the ask (asked in 4c.4c2, counted now)."""
+    declared that were asked (4c.4c2c: counted when the ask was shown)."""
     send_types: tuple[tuple[str, int], ...] = ()
     """[V2.129] (2), [V2.130] (2): the send's own typing into a send-class-raised target, by
     result (`allowed`, or why it stayed `commit_undeclared`: `runner.SendTypeWhy`)."""
@@ -911,6 +911,17 @@ class Step4Outcome(TaskOutcome):
     url_unread: int = 0
     """[V2.145] (1): gate recomputes refused because the address was not read on the request's
     read or the fresh one (a navigation would be invisible)."""
+    foreign_drafts: tuple[tuple[str, int], ...] = ()
+    """[V2.118] (11) GR-03, packet c2c O26, [V2.160] (2), (11): activations raised to R2
+    (`foreign_draft`), by sub-cause: `secure`, `filled`, `unread` (a field in a named
+    activation's [V2.22] submit scope), `not_ready` (decided on a read that is not complete,
+    named or unnamed; then refused `before_not_ready`)."""
+    caution_closes: tuple[tuple[str, int], ...] = ()
+    """[V2.159] (6): every caution record's close, by outcome (the dispatch close's and the
+    post-check's), in the order first seen; one unsettled record refuses every later start."""
+    unnamed_drafts: int = 0
+    """[V2.122] SL-03/SL-04, [V2.135] Q12: unnamed activations raised to R2 while a field of
+    their scope Document held text (refused `commit_target_unnamed`, never asked)."""
     port_details: tuple[tuple[str, int], ...] = ()
     """[V2.158] (7) AG-18: the act port's gated details (`gate_key.GATED_PORT_DETAILS`) on the
     gate passes' calls, per detail, in the order first seen."""
@@ -1056,11 +1067,14 @@ RiskWhy = Literal[
     "submit_rule",
     "commit_text",
     "query_caution",
+    "foreign_draft",
 ]
 """[V2.67] D: the rule of `action_risk` that set the final tier (the first to reach it, in
 rule order): the declared commit, the state verbs' R1 floor, v1's deny, control, consent
 and billing patterns (`gate.deny_tier_of`, one tier for its four classes), a parent the
-snapshot does not hold, a type into a secure field, an Enter, or the submit rule."""
+snapshot does not hold, a type into a secure field, an Enter, or the submit rule. Step 4
+only, raised by the runner after `action_risk` (packet c2c O26, O27): `foreign_draft`, an
+activation with text Steer did not type, or a field of unknown fill state, in its scope."""
 ParentKind = Literal["document", "main", "narrower"]
 PARENT_KINDS: Final[tuple[ParentKind, ...]] = get_args(ParentKind)
 Held = Literal["held", "changed", "unread"]
@@ -1090,6 +1104,9 @@ class RiskVerdict:
     deny: Risk = "R0"
     """[V2.17] item 1: the tier v1's deny, control, consent and billing patterns alone raise the
     action to (`gate.deny_tier_of`); the step 4 commit refusal reads it (`commit_refusal`)."""
+    group_unread: bool = False
+    """[V2.168] (1) CB-01: the target's parent, which names its group, is not in the read: its
+    deny tier is not proven (the group name could carry a word of a higher tier)."""
     commit_text: CommitText | None = None
     """[V2.106], [V2.108]: the action declares no commit, was rated below R2 by every other rule,
     and may submit a field's pending text that is a commit's (`query.commit_text`): raised to
@@ -1160,10 +1177,12 @@ def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, k
     tally.raise_to(COMMIT_RISK[action.commit], "commit_declared")
     tally.raise_to("R1" if scoping in STATE_FLOOR else "R0", "state_floor")
     deny: Risk = "R0"
+    group_unread = False
     if action.verb not in NO_DENY_VERBS:
         deny = _deny(action, element, observed, scoping)
         tally.raise_to(deny, "deny_pattern")
-        if _parent_unread(element, observed):
+        group_unread = _parent_unread(element, observed)
+        if group_unread:
             tally.raise_to("R2", "parent_unread")  # its group name cannot be read
     if action.verb == "type" and element.secure:
         tally.raise_to("R3", "secure_type")
@@ -1195,6 +1214,7 @@ def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, k
         why=tally.why,
         deny=deny,
         commit_text=flagged,
+        group_unread=group_unread,
     )
 
 

@@ -167,7 +167,7 @@ TAUGHT_S4: Final[Mapping[str, str]] = {
     "declared under a subgoal not declared as that send, a send declared on anything but a "
     "click or an Enter",
     "send_not_typed": "refused:send_not_typed: the field does not hold that param as you typed",
-    "done_already": "refused:done_already: that send was already made; never send it again.",
+    "done_already": "refused:done_already: that action was already made; never make it again.",
 }
 """4c.4c1: the commit refusal's step 4 model faults, taught by the step 4 rules only (the runner
 calls `consent.commit_refusal` at step 4 alone)."""

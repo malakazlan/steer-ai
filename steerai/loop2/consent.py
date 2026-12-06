@@ -286,6 +286,8 @@ class GoalRow:
     name: str
     text: str | None
     text_from: TextFrom | None
+    option: str | None = None
+    """[V2.160] (5) CA-05: a choose's option, so the check judges what is chosen."""
 
 
 def goal_row(
@@ -300,6 +302,7 @@ def goal_row(
         name=element.name,
         text=text,
         text_from=text_from,
+        option=action.option,
     )
 
 
@@ -327,6 +330,8 @@ def goal_prompt(goal: str, row: GoalRow, *, tag: str) -> tuple[str, str]:
     if row.text is not None:
         fields["text"] = _cap(row.text, GOAL_TEXT_CAP)
         fields["text_from"] = row.text_from or "agent"
+    if row.option is not None:
+        fields["option"] = _cap(row.option, GOAL_NAME_CAP)
     user = (
         f"request: {json.dumps(' '.join(goal.split()), ensure_ascii=False)}\n\n"
         f"<steps-{tag}>\n"
@@ -384,6 +389,10 @@ class GateRequest:
     automation_id: str = ""
     """[V2.135] Q4: the target's automation id, shown on the ask (a page string: display and
     identity only; the action key already covers it)."""
+    option: str | None = None
+    key: str | None = None
+    """[V2.160] (5) CA-05: a choose's option and a press's key, shown on the ask (display; the
+    action key already covers both), so the person never consents without seeing what."""
 
 
 class GateLedger(Protocol):
@@ -533,6 +542,10 @@ def _ask(  # noqa: PLR0913 - the ask's facts, keyword-only
     if request.text is not None:
         params["text"] = request.text
         params["text_from"] = request.text_from or "agent"
+    if request.option is not None:
+        params["option"] = request.option
+    if request.key is not None:
+        params["key"] = request.key
     if request.commit != "none":
         params["commit"] = request.commit
         params["request"] = goal
@@ -658,6 +671,7 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
         name=request.name,
         text=request.text,
         text_from=request.text_from,
+        option=request.option,
     )
     goal_tokens = goal_check_reasons(steps.goal_check(row))
     refused = steps.checks()  # [V2.136] Q2: again, on the page as it is after the goal check

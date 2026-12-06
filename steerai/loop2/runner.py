@@ -48,6 +48,7 @@ from steerai.loop2.consent import (
     GoalRow,
     InputClass,
     RefusalToken,
+    TextFrom,
     answers,
     commit_refusal,
     effective_commit,
@@ -128,6 +129,7 @@ from steerai.loop2.loop import (
     AUDIT_NO_CALL,
     COMMIT_RISK,
     INTAKE_COUNTS,
+    NOT_A_SUBMIT,
     PARENT_KINDS,
     READ_BACK_VERBS,
     URL_READS,
@@ -161,6 +163,7 @@ from steerai.loop2.loop import (
     UrlRead,
     WatchKind,
     WindowCovered,
+    action_class,
     action_risk,
     calls_made,
     deny_facts,
@@ -191,7 +194,7 @@ from steerai.loop2.query import (
     spans_shared,
     top_document_replaced,
 )
-from steerai.loop2.record import UNNAMED_TARGET, close_token, unnamed
+from steerai.loop2.record import UNNAMED_TARGET, close_caution, close_token, unnamed
 from steerai.loop2.send_class import (
     carries_send_word,
     money_reading,
@@ -300,6 +303,8 @@ REFUSAL_KIND: Final[Mapping[str, RefusalKind]] = {
     "before_not_ready": "world",
     "commit_target_unnamed": "step",
     "done_other_content": "step",
+    "suggestions_open": "world",
+    "in_state": "world",
     "ask_empty": "model",
     "ask_with_actions": "model",
     "ask_with_stop": "model",
@@ -379,6 +384,8 @@ SendTypeWhy = Literal[
     "not_send_subgoal",
 ]
 """[V2.130] (2): why the send's own typing into a send-class-raised target stayed refused."""
+DraftCause = Literal["secure", "filled", "unread", "not_ready"]
+"""[V2.160] (11) CA-12: why an activation was raised to `foreign_draft`."""
 SendConflict = Literal["outside_send_class", "money", "no_send_word", "control_in_scope"]
 """[V2.116] GR-07, [V2.129] (3), [V2.130] (7), (8): why a declared send's target conflicts
 (`Step4Outcome.send_conflicts`)."""
@@ -407,13 +414,32 @@ ASK_ROUTES: Final[Mapping[RiskWhy, AskRoute | None]] = {
     "enter_other": None,
     "submit_rule": None,
     "commit_text": None,
+    "foreign_draft": "foreign_draft",
 }
-"""[V2.116] GR-12, [V2.118] (7), [V2.129] (1): keyed by the rule that set an action's R2 tier,
-every `RiskWhy` a row, no default. Only the declared send, the query caution of an Enter on a
-query-class field, and a deny raise on a state verb that submits nothing reach the ask at step
-4; every other why (parent_unread on any verb, an Enter on another role, an undeclared submit of
-a non-query field or form) is refused `commit_undeclared` before any ask."""
+"""[V2.116] GR-12, [V2.118] (7), (11), [V2.129] (1): keyed by the rule that set an action's R2
+tier, every `RiskWhy` a row, no default. Only the declared send, the query caution of an Enter
+on a query-class field, a deny raise on a state verb that submits nothing, and an activation
+with a foreign draft in its scope (GR-03) reach the ask at step 4; every other why
+(parent_unread on any verb, an Enter on another role, an undeclared submit of a non-query field
+or form) is refused `commit_undeclared` before any ask."""
 STATE_DENY_VERBS: Final = frozenset({"check", "uncheck", "select", "choose", "expand", "collapse"})
+STATE_WANTED: Final[Mapping[str, str]] = {
+    "check": "on",
+    "uncheck": "off",
+    "select": "selected",
+    "expand": "expanded",
+    "collapse": "collapsed",
+}
+"""[V2.160] (9) CA-15: the live state each state verb sets (`act_port.WANTED`, pinned equal by
+a test; the runner does not import the act port)."""
+ROUTE_REASONS: Final[Mapping[AskRoute, tuple[str, ...]]] = {
+    "declared_send": (),
+    "state_verb_deny": ("state_verb_deny",),
+    "query_caution_enter": ("query_caution",),
+    "foreign_draft": ("foreign_draft",),
+}
+"""[V2.135] Q1, packet c2c: the closed reason a route adds to its request (the declared send adds
+none: its ask carries `recipient_unchecked`); the 4c.5 console renders each token."""
 GATE_ENDS: Final[Mapping[str, Reason]] = {
     "user_declined": Reason("user_declined"),
     "unanswered": Reason("unanswered"),
@@ -426,17 +452,20 @@ GATE_ENDS: Final[Mapping[str, Reason]] = {
 literal, so the step 4 ending table is checked against it). `killed` is not here: the runner
 reads the switch again and ends with its token ([V2.135] Q18)."""
 GATE_PASS_LIMIT: Final = 3
-"""[V2.141] (5): gate passes per task, asked or not; the pass that would be the fourth ends
-`blocked/gate_pass_limit` (a title with a live counter can make every recompute differ, and
-each pass may cost a goal call). Unmeasured."""
+"""[V2.141] (5), [V2.159] (5): gate passes per task that end with no dispatch call, asked or
+not; the pass that would be the fourth such ends `blocked/gate_pass_limit` (a title with a live
+counter can make every recompute differ, and each pass may cost a goal call). Passes that
+dispatch are bounded by the action budget. Unmeasured."""
 NO_STRIKE_GATE: Final = frozenset({
     "screen_changed_during_ask", "not_foreground", "keys_held", "composer_differs",
     "composer_unreadable", "done_other_content",
 })  # fmt: skip
 """[V2.141] (5), [V2.145] (2): the gate refusals that add no strike, as `before_not_ready` adds
 none: the turn is neutral, so the no-progress repeat guard never sees it. `GATE_PASS_LIMIT`
-replaces the repeat guard for them: a hard bound of three passes, so at most three asks and
-three goal calls per task (`done_other_content` arises inside a pass and counts toward it)."""
+replaces the repeat guard for them: a hard bound of three passes that end with no dispatch
+call ([V2.159] (5)), so at most three asks and goal calls per task that end refused; passes that
+dispatch are bounded by the action budget (`done_other_content` arises inside a pass and counts
+toward the cap)."""
 SendOutcome = Literal["dispatched_not_confirmed", "unknown", "not_dispatched"]
 """[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send, until 4c.4d's verdict."""
 """[V2.113] (e), [V2.129] (1): the state verbs a deny raise is asked on, never refused."""
@@ -467,6 +496,10 @@ class _Typed:
     """§7.1 ([V2.20]): the field's nearest landmark when the text was typed, from the landmark
     map read then (`no_landmark`: it had none; None: the map or its entry was not read); the
     send record carries it (`Sent.landmark`, packet note after #522)."""
+    text: str | None = None
+    """The text the type sent, in memory only (never logged): what a caution Enter of this
+    field shows, a span's or generated ([V2.159] (1) and the lead's ruling on #550's
+    mismatch 3)."""
 
 
 @dataclass(frozen=True)
@@ -559,6 +592,12 @@ class _Step4Counts:
     gate_passes: int = 0
     ledger_errors: int = 0
     url_unread: int = 0
+    foreign_drafts: dict[DraftCause, int] = field(default_factory=dict)
+    unnamed_drafts: int = 0
+    caution_closes: dict[str, int] = field(default_factory=dict)
+    idle_passes: int = 0
+    """[V2.159] (5): gate passes that ended with no dispatch call (what `GATE_PASS_LIMIT`
+    caps)."""
     port_details: dict[str, int] = field(default_factory=dict)
 
 
@@ -588,6 +627,21 @@ class _Classified:
     own_text: bool
     reasons: tuple[str, ...] = ()
     """The verdict's ask reasons, sorted: what a gated send's request shows ([V2.135] Q1)."""
+    route: AskRoute | None = None
+    """Step 4, at R2 or above: the `ASK_ROUTES` route it reaches the ask by (None: below R2,
+    or refused before the ask)."""
+    drafts: tuple[str, ...] = ()
+    """[V2.168] (2), (5): `foreign_draft` and one closed sub-cause token per cause present
+    (`draft_filled`, `draft_unread`, `draft_secure`) when the act's scope holds a foreign
+    draft, whichever raise made it R2; the ask shows them (rendering is 4c.5)."""
+    shown: tuple[str, TextFrom] | None = None
+    """[V2.168] (2), [V2.168] (6) CB-10: the text a caution Enter on a field Steer typed into
+    submits, from that field's verified type (a span: `request`; generated: `agent`), held
+    here so the request builder never looks it up again."""
+    own_send: bool = False
+    """[V2.130] (2) (e), [V2.134] note: the send's own typing let into its field; the field is
+    taken (`_Run.own_send_field`) once this type was dispatched and not reported not
+    delivered ([V2.160] (11) CA-21), never at classification."""
 
 
 @dataclass(frozen=True)
@@ -604,6 +658,10 @@ class _GatePass:
     reads: list[tuple[Observed, Element]] = field(default_factory=list)
     """[V2.141] (2): each recompute's fresh read and the target found on it, when it passed;
     the last one (after the yes) is the record's and the watch's before."""
+    scope: tuple[tuple[RuntimeId, str], ...] = ()
+    """[V2.160] (4) CA-04, a caution pass: the value digest (or `secure`, `unread`) of each
+    field in the act's scope on the read the request was built on; closed facts, never shown
+    and never the request's text. Every recompute must read the same."""
 
 
 class _End(Exception):  # noqa: N818 - a control-flow signal, not an error
@@ -928,6 +986,9 @@ class _Run:
         self.consents = Consents()
         """[V2.15] Q6: the task's yes answers, one per ask, each spent once (step 4)."""
         self._muted: list[str] | None = None
+        self.record_open: Callable[[], bool] = lambda: False
+        """Packet c2c: whether the last gate pass's record is still acting: no pass starts while
+        it is (a caution record closes after its post-check, before the next pass)."""
         """Packet c2b O12: while a gated send is classified again (`_quiet`), its refusals are
         collected here instead of recorded."""
 
@@ -1043,6 +1104,9 @@ class _Run:
             gate_passes=self.step4.gate_passes,
             ledger_errors=self.step4.ledger_errors,
             url_unread=self.step4.url_unread,
+            foreign_drafts=tuple(self.step4.foreign_drafts.items()),
+            unnamed_drafts=self.step4.unnamed_drafts,
+            caution_closes=tuple(self.step4.caution_closes.items()),
             port_details=tuple(self.step4.port_details.items()),
         )
 
@@ -2013,7 +2077,8 @@ class _Run:
             observed = after
             self._auto_proofs(observed, "after_action")
             nxt = actions[index + 1] if index + 1 < len(actions) else None
-            if nxt is None or not self._continues(sent, nxt, listed, observed):
+            gated = RISKS.index(self.dispatched[-1].risk) >= _R2  # c2c: decided before the ask
+            if nxt is None or gated or not self._continues(sent, nxt, listed, observed):
                 return observed
         return observed
 
@@ -2058,10 +2123,10 @@ class _Run:
     ) -> tuple[Observed, tuple[ActResult, EffectReport]] | None:
         """Packet 4c.4 C2: the only caller of the dispatch, and it takes only a classified
         action. At R2 or above step 3 ends `commit_not_in_step` before any write-ahead; at step
-        4 the last refusals before the ask run (`_before_ask`), then a declared send goes to the
-        dispatch with its classification, which runs the gate pass (4c.4c2b, packet c2b O5); the
-        caution routes still end `ask_not_wired` (4c.4c2c). [V2.88] L7: the step 4 path never
-        ends `commit_not_in_step`."""
+        4 the last refusals before the ask run (`_before_ask`), then the action goes to the
+        dispatch with its classification, which runs the gate pass: the declared send (4c.4c2b,
+        packet c2b O5) and the caution routes (4c.4c2c, O24, O25). [V2.88] L7: the step 4 path
+        never ends `commit_not_in_step`."""
         action, element = classified.action, classified.element
         risk, submit, trigger = classified.risk, classified.submit, classified.trigger
         gated = RISKS.index(risk) >= _R2
@@ -2070,8 +2135,8 @@ class _Run:
                 raise _End("blocked", Reason("commit_not_in_step"))
             if not self._before_ask(action, element, observed):
                 return None
-            if action.commit != "send":  # the caution routes are asked in 4c.4c2c
-                raise _End("blocked", Reason("ask_not_wired"))
+            if classified.route is None:  # `_after_commit_refusal` refused every other why
+                raise AssertionError("an R2 action reaches the dispatch only by an ask route")
         own_text = classified.own_text
         text = self._text(action)
         digest = None if action.text is None else self.ports.fact_of(action.text).digest
@@ -2101,14 +2166,17 @@ class _Run:
             name="" if element is None else element.name,
             risk=risk,
             provenance=_provenance(action),
-            submit=submit or gated,  # O21: a declared send's watch holds the full submit hold
+            submit=submit or (gated and action.commit == "send"),  # O21: the full submit hold
             trigger=trigger,
             own_text=own_text,
             text=text,
         )
-        return self._dispatch(sent, element, observed, key, classified if gated else None)
+        result = self._dispatch(sent, element, observed, key, classified if gated else None)
+        if classified.own_send and element is not None and result is not None:
+            self.own_send_field = element.runtime_id  # [V2.160] (11) CA-21: once delivered
+        return result
 
-    def _verb_checks(
+    def _verb_checks(  # noqa: PLR0911 - one return per verb rule, in order
         self, action: ActionDoc, element: Element | None, listed: Observed, observed: Observed
     ) -> bool | None:
         """The verb's own rules before the risk path. None: refused, or the world moved (the
@@ -2125,6 +2193,10 @@ class _Run:
             # [V2.51] (1): a model fault; keyboard focus on a non-field is a step 5 question
             handle = self._handle_of(element)
             self._refuse("focus_needs_field", subgoal=action.subgoal, handle=handle)
+            return None
+        if action.verb == "focus" and self.task.step == 4 and self._list_open(element, observed):
+            handle = self._handle_of(element)
+            self._refuse("suggestions_open", subgoal=action.subgoal, handle=handle)
             return None
         if action.verb == "press" and action.key == "Backspace":
             return True if self._own_text(element, observed) else None
@@ -2309,15 +2381,23 @@ class _Run:
             commits=self._commits(),
         )
         own = action.verb in ("type", "focus") and RISKS.index(verdict.risk) >= _R2
+        own_send = False
         if self.task.step == 4 and own:
-            verdict = self._own_send_type(action, element, observed, verdict, pending)
+            rated = self._own_send_type(action, element, observed, verdict, pending)
+            own_send = action.verb == "type" and rated is not verdict
+            verdict = rated
+        # the send-text guards read the tier `action_risk` gave: a foreign draft never lifts them
+        guard = verdict.commit_text or self._send_guard(action, element, verdict.risk)
+        rated = verdict  # [V2.160] (11) CA-20: the counts use the why the rating gave
+        drafts: tuple[str, ...] = ()
+        if self.task.step == 4:
+            verdict, drafts = self._draft_raise(action, element, observed, verdict)
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
         self._note_subgoal(action)
         if verdict.submit:  # [V2.109] (1): only where it applies
             self.turn.facts.setdefault(self.turn.at, {})["submit"] = True
         if verdict.submit_parent is not None:  # [V2.25]: counted where it fires, once an action
             self.submit_parents[verdict.submit_parent] += 1
-        guard = verdict.commit_text or self._send_guard(action, element, verdict.risk)
         if guard is not None:
             self.turn.facts.setdefault(self.turn.at, {})["commit_text"] = guard
         if self.task.step == 4:
@@ -2333,7 +2413,10 @@ class _Run:
                 pending=self.send_record(subgoal),
                 submits_pending=guard is not None,
             )
-            if self._step4_refused(action, element, observed, verdict, guard=guard, token=token):
+            refused = self._step4_refused(
+                action, element, observed, verdict, guard=guard, token=token, rated=rated
+            )
+            if refused:
                 return None
         if verdict.refusal is not None:  # after the commit refusal (step 4 runs it first)
             self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
@@ -2344,6 +2427,12 @@ class _Run:
             self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
             self._refuse("not_in_step", subgoal=action.subgoal, handle=self._handle_of(element))
             return None
+        high = self.task.step == 4 and RISKS.index(verdict.risk) >= _R2
+        route = _ask_route(action, verdict) if high else None
+        held = self._own_query(element) if route not in (None, "declared_send") else None
+        shown: tuple[str, TextFrom] | None = None
+        if held is not None and held.typed.text is not None and _enters(action, element):
+            shown = (held.typed.text, "request" if held.typed.span is not None else "agent")
         return _Classified(  # #350: one classification
             action,
             element,
@@ -2352,6 +2441,10 @@ class _Run:
             trigger=verdict.trigger,
             own_text=own_text,
             reasons=tuple(sorted(verdict.reasons)),
+            route=route,
+            own_send=own_send,
+            drafts=drafts if high else (),
+            shown=shown,
         )
 
     def _step4_refused(  # noqa: PLR0913 - the action, its facts and the commit refusal's token
@@ -2363,6 +2456,7 @@ class _Run:
         *,
         guard: CommitGuard | None,
         token: CommitToken | None,
+        rated: RiskVerdict,
     ) -> bool:
         """Step 4, after `commit_refusal` gave `token`: a declared send while latched under any
         subgoal but the frozen send subgoal is a latch refusal, counted as one ([V2.129] (11),
@@ -2373,8 +2467,8 @@ class _Run:
             token = "commit_undeclared"  # noqa: S105 - a refusal token
         if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
             self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
-            if guard == "latched" and RISKS.index(verdict.risk) >= _R2:
-                why = str(verdict.why)  # GR-13 by its rule ([V2.118] (1))
+            if guard == "latched" and RISKS.index(rated.risk) >= _R2:
+                why = str(rated.why)  # GR-13 by its rule ([V2.118] (1))
                 self.step4.latched_high[why] = self.step4.latched_high.get(why, 0) + 1
         if token is None and action.commit == "send" and not self._ready(action, observed):
             return True
@@ -2408,9 +2502,43 @@ class _Run:
         route = _ask_route(action, verdict)
         if route is None:
             return "commit_undeclared"
-        if route == "state_verb_deny":
-            self.step4.state_verb_deny += 1  # asked in 4c.4c2
+        if route == "state_verb_deny" and verdict.deny == "R3":
+            return "not_in_step"  # [V2.160] (10) CA-17: delete, pay, account control
+        typed_here = any(
+            p.element is not None and p.element.runtime_id == element.runtime_id
+            for p in self.pending
+        )
+        if route == "query_caution_enter" or (_enters(action, element) and typed_here):
+            return self._caution_bound(element, observed)  # [V2.168] (2) CB-02
         return None
+
+    def _own_query(self, element: Element) -> _Pending | None:
+        """[V2.159] (1): the Enter's own field's pending-text record, when Steer typed it and read
+        the type back (its text is then what Steer sent there, a span or generated text, never
+        the page's)."""
+        held = next(
+            (
+                p
+                for p in self.pending
+                if p.element is not None and p.element.runtime_id == element.runtime_id
+            ),
+            None,
+        )
+        if held is None or held.typed.text is None or held.typed.typed is None:
+            return None
+        return held
+
+    def _caution_bound(self, element: Element, observed: Observed) -> CommitToken | None:
+        """[V2.159] (1), [V2.160] (6) CA-06: a caution Enter is asked only while its field holds
+        exactly what Steer typed there: no such verified type by param, or the field unread now,
+        is `composer_unreadable`; another value now is `composer_differs` (as for a send)."""
+        held = self._own_query(element)
+        if held is None:
+            return "composer_unreadable"
+        now = self._read_value(element, observed)
+        if now is None:
+            return "composer_unreadable"
+        return None if now == held.typed.typed else "composer_differs"
 
     def send_record(self, subgoal: Subgoal) -> Sent | None:
         """[V2.88] L3, [V2.90] (1): the pending-text record of the send's content, as the send
@@ -2494,7 +2622,7 @@ class _Run:
             if not _narrow(observed, field, element):
                 return "wide_scope"
             scope = element
-        if self._other_text_in_scope(scope, field.runtime_id, observed):
+        if self._other_text_in_scope(scope, field.runtime_id, observed, self._editable):
             return "other_field"
         if self._text_untracked(content, field, scope, observed):
             return "text_untracked"
@@ -2537,12 +2665,21 @@ class _Run:
                 return "money"
         return None
 
-    def _other_text_in_scope(self, target: Element, field: RuntimeId, observed: Observed) -> bool:
-        """GR-04, [V2.129] (5), [V2.130] (5): a field other than the send's own in the
-        target's [V2.22] scope, of any field role (an Edit, a ComboBox, a Document other than
-        the top page Document), that holds text, whose value or secure flag was not read, or a
-        Document whose editability was not read (this branch reads none: it refuses): it would
-        go out with the send. A missing fact reads as in scope (`scope_fields`' rule)."""
+    def _other_text_in_scope(
+        self,
+        target: Element,
+        field: RuntimeId,
+        observed: Observed,
+        editable: Callable[[Element], bool | None] | None = None,
+    ) -> bool:
+        """GR-04, [V2.129] (5), [V2.130] (5), [V2.133] (1): a field other than the send's own in
+        the target's [V2.22] scope, of any field role (an Edit, a ComboBox, a Document other
+        than the top page Document), that holds text, whose value or secure flag was not read,
+        or a Document whose editability was not read: it would go out with the send. A
+        Document is a field only when `editable` reads it so (judged then like an Edit); one
+        read not editable is no field; with no reader (the send-shape probe's walk) every
+        Document reads unread and refuses. A missing fact reads as in scope (`scope_fields`'
+        rule)."""
         top = top_document(observed.snapshot)
         for held in observed.snapshot.elements:
             if held.role not in FIELD_ROLES or held.runtime_id in (field, target.runtime_id):
@@ -2554,7 +2691,11 @@ class _Run:
             if beside(observed, held.runtime_id, target) is False:
                 continue
             if held.role == "Document":
-                return True  # [V2.130] (5): editability unread
+                known = None if editable is None else editable(held)
+                if known is None:
+                    return True  # [V2.130] (5): editability unread
+                if not known:
+                    continue  # [V2.133] (1): a Document that cannot be edited is no field
             if held.secure or held.id in observed.snapshot.unread_secure:
                 return True
             value = self._read_value(held, observed)
@@ -2574,7 +2715,134 @@ class _Run:
             self.step4.unnamed_targets += 1
             self._refuse(UNNAMED_TARGET, subgoal=action.subgoal, handle=self._handle_of(element))
             return False
+        if element is not None and self._list_left_open(action, element):
+            return False
+        wanted = STATE_WANTED.get(action.verb)
+        if element is None or wanted is None or action.commit != "none":
+            return True
+        if self.ports.read_state(element, wanted) is True:  # [V2.160] (9) CA-15
+            self._refuse("in_state", subgoal=action.subgoal, handle=self._handle_of(element))
+            return False
         return True
+
+    def _editable(self, element: Element) -> bool | None:
+        """[V2.133] (1): the element's editability, read live (`Step4Ports.read_editable`);
+        None when unread (it then refuses, never guesses)."""
+        return self._step4_ports().read_editable(element)
+
+    def _draft_raise(
+        self, action: ActionDoc, element: Element, observed: Observed, verdict: RiskVerdict
+    ) -> tuple[RiskVerdict, tuple[str, ...]]:
+        """Step 4, after `action_risk` (step 3 never runs it), raise-only. GR-03 ([V2.118] (11)):
+        an activation (a click on a non-field, an Enter on an acting role, a Space; never a
+        field or a state-set role, as the [V2.22] submit rule), or an Enter on a field (it
+        submits its form, [V2.160] (7)), below R2 whose submit scope
+        holds a foreign draft, an unread value or a secure field (`_foreign_in_scope`) is R2,
+        `foreign_draft`, asked and counted. SL-03/SL-04 ([V2.122], [V2.135] Q12): an unnamed
+        one is R2 while any field of its scope Document holds text, Steer's included, or is
+        unread or secure (`_text_in_document`); it has no key, so `_before_ask` refuses it
+        `commit_target_unnamed`, never asked, counted apart. [V2.168] (2), (5): the causes
+        found are also given back as the ask's closed reasons, and an act already at R2 gets
+        them too (the person is told that someone else's text goes with it)."""
+        kind = action_class(action, element.role)
+        activation = kind == "activation" and element.role not in NOT_A_SUBMIT
+        if not activation and kind != "enter_field":  # [V2.160] (7): an Enter submits its form
+            return verdict, ()
+        if RISKS.index(verdict.risk) >= _R2:
+            found = self._foreign_in_scope(element, observed) if _complete(observed) else ()
+            return verdict, _draft_reasons(found)
+        causes: tuple[DraftCause, ...]
+        if not _complete(observed):
+            causes = ("not_ready",)  # [V2.160] (2): a field may be missing from this read
+        elif activation and unnamed(element.name):
+            if not self._text_in_document(element, observed):
+                return verdict, ()
+            self.step4.unnamed_drafts += 1
+            causes = ()
+        else:
+            causes = self._foreign_in_scope(element, observed)
+            if not causes:
+                return verdict, ()
+        for cause in causes:
+            self.step4.foreign_drafts[cause] = self.step4.foreign_drafts.get(cause, 0) + 1
+        raised = dataclasses.replace(verdict, risk="R2", why="foreign_draft")
+        return raised, _draft_reasons(causes)
+
+    def _foreign_in_scope(self, target: Element, observed: Observed) -> tuple[DraftCause, ...]:
+        """GR-03: a field in the activation's [V2.22] scope (`scope_fields`, a missing fact
+        reads as in it) that is secure or its secure flag unread (its fill state is unknown),
+        or whose value reads filled or unread, other than one of Steer's pending fields still
+        holding exactly what Steer typed (the submit rule judges those). Every cause present, in
+        a fixed order ([V2.168] (5))."""
+        mine = {
+            p.element.runtime_id
+            for p in self.pending
+            if p.element is not None and p.value is not None and p.value == p.typed.typed
+        }
+        found: set[DraftCause] = set()
+        for held in scope_fields(observed, target):
+            if held.secure or held.id in observed.snapshot.unread_secure:
+                found.add("secure")
+                continue
+            if held.runtime_id in mine:
+                continue
+            value = self._read_value(held, observed)
+            if value is None:
+                found.add("unread")
+            elif value.filled:
+                found.add("filled")
+        return tuple(c for c in get_args(DraftCause) if c in found)
+
+    def _text_in_document(self, target: Element, observed: Observed) -> bool:
+        """SL-03/SL-04: a field (an Edit or a ComboBox) anywhere in the target's scope Document
+        (its outermost Document, else the top one) that is secure or unread, or holds text,
+        whoever typed it. [V2.160] (1) CA-01: a field the read cannot place (a broken parent
+        chain) counts as inside, and a broken chain above the target never narrows the scope to
+        an inner Document (the top one is scanned)."""
+        snapshot = observed.snapshot
+        by_id = {e.id: e for e in snapshot.elements}
+        inner = (
+            None if _placed(target, by_id) is None else _scope_document(snapshot, target.runtime_id)
+        )
+        scope = inner or top_document(snapshot)
+        if scope is None:
+            return True  # no Document read: nothing proves the page holds no text
+        for held in snapshot.elements:
+            if held.role not in ENTER_FIELDS or _placed(held, by_id, scope.id) is False:
+                continue
+            if held.secure or held.id in snapshot.unread_secure:
+                return True
+            value = self._read_value(held, observed)
+            if value is None or value.filled:
+                return True
+        return False
+
+    def _list_left_open(self, action: ActionDoc, element: Element) -> bool:
+        """[V2.168] (3) CB-04: a caution Enter in a ComboBox whose suggestion list reads
+        expanded, or whose expanded state is unread, would submit the highlighted option while
+        the field still shows Steer's text: refused `suggestions_open`, counted. An Edit is not
+        judged."""
+        if action.commit != "none" or not _enters(action, element) or element.role != "ComboBox":
+            return False
+        if self.ports.read_state(element, "expanded") is False:
+            return False
+        self._refuse("suggestions_open", subgoal=action.subgoal, handle=self._handle_of(element))
+        return True
+
+    def _list_open(self, target: Element, observed: Observed) -> bool:
+        """[V2.125] FH-07, step 4: the live focus sits in another field whose suggestion list
+        is open (a ComboBox read expanded, or its state unread): a focus elsewhere could
+        commit the highlighted option on blur. The focus read unread, or on a field of
+        another role, is not judged here (a recorded limit)."""
+        focused = observed.focus
+        if focused is None or focused == target.runtime_id:
+            return False
+        held = next((e for e in observed.snapshot.elements if e.runtime_id == focused), None)
+        if held is None or held.role != "ComboBox":
+            return False
+        if under(target, held.id, observed) is True:
+            return False  # [V2.160] (11) CA-23: inside the list's own box, no blur
+        return self.ports.read_state(held, "expanded") is not False
 
     # ---- the gated send (4c.4c2b) -----------------------------------------------------------
 
@@ -2585,16 +2853,21 @@ class _Run:
         return ports
 
     def _gate_request(self, classified: _Classified, observed: Observed) -> GateRequest:
-        """[V2.135] Q1, Q4, packet c2b O6, E6: the one builder of a declared send's request, at
-        the ask and again on every recompute. The text is the content param's span text, from
-        the request (never a value read from the page, never a name); the target's role, name
-        and automation id (the click's button, or the composer an Enter goes to) and the
+        """[V2.135] Q1, Q4, packet c2b O6, c2c, E6: the one builder of a gated action's request,
+        at the ask and again on every recompute. A declared send's text is the content param's
+        span text, from the request (never a value read from the page, never a name); a caution
+        route carries no text and commits nothing. The target's role, name and automation id
+        (the click's button, the composer an Enter goes to, the state verb's control) and the
         window title are page strings shown for identity; the reasons are the verdict's closed
-        tokens. Goal reasons never enter it (GC-18)."""
-        action, element = classified.action, classified.element
-        if element is None:
-            raise AssertionError("a gated send has a target")
-        (content,) = self._subgoal(action.subgoal).params.values()
+        tokens and the route's (`ROUTE_REASONS`). Goal reasons never enter it (GC-18)."""
+        action, element, route = classified.action, classified.element, classified.route
+        if element is None or route is None:
+            raise AssertionError("a gated action has a target and a route")
+        send = route == "declared_send"
+        text = next(iter(self._subgoal(action.subgoal).params.values())).text if send else None
+        text_from: TextFrom | None = None if text is None else "request"
+        if classified.shown is not None:  # [V2.159] (1), [V2.168] (2): what the Enter submits
+            text, text_from = classified.shown
         return GateRequest(
             action_key=self._step4_ports().ledger.key_for(action, element, text=None),
             verb=action.verb,
@@ -2602,13 +2875,32 @@ class _Run:
             risk=classified.risk,
             role=element.role,
             name=element.name,
-            text=content.text,
-            text_from="request",
+            text=text,
+            text_from=text_from,
             window=observed.snapshot.title,
-            submits_pending=True,
-            reasons=classified.reasons,
+            submits_pending=send,
+            reasons=tuple(
+                dict.fromkeys((*classified.reasons, *ROUTE_REASONS[route], *classified.drafts))
+            ),
             automation_id=element.automation_id,
+            option=action.option if action.verb in OPTION_VERBS else None,
+            key=action.key if action.verb == "press" else None,
         )
+
+    def _scope_values(
+        self, target: Element, observed: Observed
+    ) -> tuple[tuple[RuntimeId, str], ...]:
+        """[V2.160] (4) CA-04: the act's own field (an Enter's) and every field in its [V2.22]
+        scope, each with its value digest, or `secure` (never read) or `unread`, by RuntimeId."""
+        fields = [target] if target.role in ENTER_FIELDS else []
+        out: list[tuple[RuntimeId, str]] = []
+        for held in (*fields, *scope_fields(observed, target)):
+            if held.secure or held.id in observed.snapshot.unread_secure:
+                out.append((held.runtime_id, "secure"))
+                continue
+            value = self._read_value(held, observed)
+            out.append((held.runtime_id, "unread" if value is None else value.digest))
+        return tuple(sorted(out))
 
     def _gate_steps(
         self,
@@ -2623,9 +2915,10 @@ class _Run:
         step4 = self._step4_ports()
         hwnd = observed.snapshot.hwnd
         risk = pass_.request.risk
+        kind = pass_.ledger.kind
         return GateSteps(
             checks=lambda: self._recheck(pass_),
-            admit=lambda key: step4.ledger.admit(key, risk),
+            admit=lambda key: step4.ledger.admit(key, risk, kind=kind),
             goal_check=self._goal_check,
             ask=self._ask,
             foreground_at_ask=lambda: step4.foreground(hwnd),
@@ -2658,7 +2951,7 @@ class _Run:
             return None if fresh == pass_.request else "screen_changed_during_ask"
         return fresh
 
-    def _recompute(self, pass_: _GatePass) -> GateRequest | RefusalToken:
+    def _recompute(self, pass_: _GatePass) -> GateRequest | RefusalToken:  # noqa: PLR0911 - one per rule
         """[V2.135] Q3, [V2.136] Q2, packet c2b O12: a fresh observe in the bound window, both it
         and the read the request was built on with the address read ([V2.145] (1), counted
         `url_unread`), and not stale against that read ([V2.141] (1)); the same RuntimeId once,
@@ -2693,8 +2986,10 @@ class _Run:
         kept = [t for t in refused if t in ("composer_differs", "composer_unreadable")]
         if kept:
             return "composer_differs" if "composer_differs" in kept else "composer_unreadable"
-        if refused or again is None or not ready:
-            return "screen_changed_during_ask"
+        if refused or again is None or not ready or again.route != first.route:
+            return "screen_changed_during_ask"  # [V2.160] (3): a raise gone is no route
+        if first.route != "declared_send" and self._scope_values(found[0], fresh) != pass_.scope:
+            return "screen_changed_during_ask"  # [V2.160] (4): a draft changed under the ask
         pass_.reads.append((fresh, found[0]))
         pass_.ledger.rebase(fresh.snapshot)  # [V2.141] (2): the record's before
         return self._gate_request(again, fresh)
@@ -2809,20 +3104,25 @@ class _Run:
             (pass_.close.killed if end.token == "killed" else pass_.close.stopped)()  # noqa: S105
         self._count_details(acts)
         closed = self._close_events(pass_, end, acts) if acts else None
+        send = pass_.classified.route == "declared_send"
+        if closed is not None and not send:
+            self._count_close(closed)
         if end.kind == "dispatched":
             act = acts[-1]
-            if closed is None or closed == "not_delivered":
+            if send and (closed is None or closed == "not_delivered"):
                 self.step4.send_outcome = "not_dispatched" if closed else None
-                if closed:
-                    self._unbound_after_arm(act, pass_)
-                    self._stopped_before_send(act)
-                return act
+            if closed == "not_delivered":  # every route: the act port's before-send stops
+                self._unbound_after_arm(act, pass_)
+                self._stopped_before_send(act)
+            if not send or closed is None or closed == "not_delivered":
+                return act  # c2c: a caution record closed already unless delivered
             self.step4.send_outcome = "unknown"
             detail = act.action.evidence.get("detail")
             if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
                 raise _End("stopped", Reason(detail))
             raise _End("blocked", Reason("send_unverified"))
-        self.step4.send_outcome = "not_dispatched"
+        if send:
+            self.step4.send_outcome = "not_dispatched"
         if end.kind == "refused":
             if pass_.ledger.void_failed_this_pass:
                 raise _End("blocked", Reason("wal_unavailable"))
@@ -2887,9 +3187,9 @@ class _Run:
                 raise _End("stopped", Reason("killed")) from exc
             if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
                 raise _End("stopped", Reason(detail)) from exc
-            if end.kind == "dispatched":
-                self._stopped_before_send(acts[-1])
-            raise _End("blocked", Reason("wal_unavailable")) from exc
+            if end.kind == "dispatched" and detail == INTERRUPTED_BEFORE_SEND:
+                self._check_interrupt()  # a kill keeps its class; nothing else does
+            raise _End("blocked", Reason("wal_unavailable")) from exc  # [V2.168] (6) CB-09
 
     def _count_details(self, acts: Sequence[ActResult]) -> None:
         """[V2.158] (7) AG-18: each gate call's gated port detail, counted per detail."""
@@ -2920,12 +3220,31 @@ class _Run:
         self.step4.send_outcome = "dispatched_not_confirmed"
         raise _End("blocked", Reason("send_unverified"))
 
-    def _mark_pass(self, end: GateEnd | None, *, consented: bool) -> None:
+    def _close_caution(self, pass_: _GatePass, report: EffectReport, *, verified: bool) -> None:
+        """[V2.136] Q6, packet c2c O24, O25: a delivered caution record closes once, after its
+        post-check (`verified`: the state verb's wanted state read back, or the Enter table's
+        outcome that results arrived) and before the task goes on, so no record is acting when
+        the next pass starts. A record the dispatch close already closed (nothing delivered,
+        or a delivery not certain) is left as it is."""
+        if pass_.ledger.acting is None:
+            return
+        outcome = close_caution(report, verified=verified)
+        try:
+            pass_.close.close_effect(outcome)
+        except WalError as exc:
+            self.step4.ledger_errors += 1
+            raise _End("blocked", Reason("wal_unavailable")) from exc
+        self._count_close(outcome)
+
+    def _count_close(self, outcome: str) -> None:
+        """[V2.159] (6): a caution record's close, counted by outcome."""
+        self.step4.caution_closes[outcome] = self.step4.caution_closes.get(outcome, 0) + 1
+
+    def _mark_pass(self, end: GateEnd | None, route: AskRoute, *, consented: bool) -> None:
         """Packet c2b O23, [V2.135] Q11: the turn trace marks the gated action with closed facts
         only: its route, how the pass ended (none when it raised), and `consented` when a
         dispatch call was made after a yes (the scanner's exemption); no id, name or text."""
         facts = self.turn.facts.setdefault(self.turn.at, {})
-        route: AskRoute = "declared_send"  # the one route asked in 4c.4c2b
         facts["ask_route"] = route
         if end is not None:
             facts["gate_end"] = end.token if end.token is not None else "dispatched"
@@ -3003,12 +3322,13 @@ class _Run:
     ) -> RiskVerdict:
         """[V2.129] (2), [V2.130] (2), step 4, the TYPE half: the send's own typing into a
         target v1's words read as a send control is not a commit and not asked when ALL hold:
-        (a) an Edit (a Document only if editable by a live read, which this branch has not:
-        never a ComboBox); (c) the text is the frozen send subgoal's content param by span
-        provenance; (f) no money reading on the target; (b) re-rated with its send-class words
-        gone it is below R2; (d) the field read empty; (e) one such field per task. Then the
+        (a) an Edit, or a Document read editable live ([V2.133] (1), `read_editable`; unread
+        refuses), never a ComboBox; (c) the text is the frozen send subgoal's content param by
+        span provenance; (f) no money reading on the target; (b) re-rated with its send-class
+        words gone it is below R2; (d) the field read empty; (e) one such field per task. Then the
         re-rated verdict stands (it latches as any send text does); else the R2 verdict stays
-        and is refused `commit_undeclared`, counted by why."""
+        and is refused `commit_undeclared`, counted by why. The field is taken when the type is
+        dispatched (`_route`, [V2.134] note), not here."""
 
         def refused(why: SendTypeWhy) -> RiskVerdict:
             self.step4.send_types[why] = self.step4.send_types.get(why, 0) + 1
@@ -3017,8 +3337,9 @@ class _Run:
         if not carries_send_word(deny_facts(action, element, observed)):
             return verdict  # [V2.134] (3): not a send-class raise; refused, never counted here
         focus = action.verb == "focus"
-        if element.role not in (("Edit", "Document") if focus else ("Edit",)):
-            return refused("not_an_edit")  # never a ComboBox; a Document only for a focus
+        document = element.role == "Document" and (focus or self._editable(element) is True)
+        if element.role != "Edit" and not document:
+            return refused("not_an_edit")  # never a ComboBox; a Document a live read allows
         sends = [s for s in self.subgoals if s.commit == "send" and len(s.params) == 1]
         if len(sends) == 1 and action.subgoal != sends[0].id:
             return refused("not_send_subgoal")  # [V2.134] (1): the span alone cannot tell
@@ -3039,7 +3360,6 @@ class _Run:
             return refused("not_read_empty")
         if self.own_send_field not in (None, element.runtime_id):
             return refused("second_field")
-        self.own_send_field = element.runtime_id
         self.step4.send_types["allowed"] = self.step4.send_types.get("allowed", 0) + 1
         return again
 
@@ -3322,10 +3642,14 @@ class _Run:
             if element is not None:  # [V2.28] item 3: the target's own value, just before it
                 before = _with_value(observed, self._read_value(element, observed))
             return self._after_act(sent, element, observed, key, before=before, act=self._act(sent))
-        if element is None:
-            raise AssertionError("a gated send has a target")
-        if self.step4.gate_passes >= GATE_PASS_LIMIT:  # [V2.141] (5)
+        route = gate.route
+        if element is None or route is None:
+            raise AssertionError("a gated action has a target and a route")
+        if self.step4.idle_passes >= GATE_PASS_LIMIT:  # [V2.141] (5), [V2.159] (5)
             raise _End("blocked", Reason("gate_pass_limit"))
+        if self.record_open():  # c2c invariant; [V2.159] (2): never a crash
+            self.step4.gate_internal += 1
+            raise _End("stopped", Reason("gate_internal"))
         self.step4.gate_passes += 1
         request = self._gate_request(gate, observed)
         step4 = self._step4_ports()
@@ -3334,14 +3658,18 @@ class _Run:
             verb=sent.action.verb,
             role=element.role,
             before=observed.snapshot,
-            kind="commit",
+            kind="commit" if route == "declared_send" else "caution",
             content=request.text,
         )
         ledger = GateRecordLedger(step4.ledger, facts, step4.gate_key)  # [V2.138] (2): per pass
-        pass_ = _GatePass(gate, request, ledger, DispatchClose(step4.ledger, ledger), observed)
+        self.record_open = lambda: ledger.acting is not None
+        scope = () if route == "declared_send" else self._scope_values(element, observed)
+        close = DispatchClose(step4.ledger, ledger)
+        pass_ = _GatePass(gate, request, ledger, close, observed, scope=scope)
         acts: list[ActResult] = []
         dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gate_calls=acts).action)
         steps = self._gate_steps(pass_, observed, dispatch)
+        asks = self.step4.asks
         try:
             with pass_.close.settling():
                 end: GateEnd | None = None
@@ -3353,8 +3681,8 @@ class _Run:
                     raise self._gate_error(exc) from exc
                 finally:  # [V2.141] (7) SA-10: marked whatever ends the pass
                     called = bool(pass_.close.events)  # a dispatch call was made, or raised
-                    self._mark_pass(end, consented=called)
-                    if end is None and called:
+                    self._mark_pass(end, route, consented=called)
+                    if end is None and called and route == "declared_send":
                         self.step4.send_outcome = "unknown"  # a call may have landed
                 act = self._gate_end(end, pass_, acts)
                 if act is None:
@@ -3365,6 +3693,9 @@ class _Run:
         finally:
             step4.gate_key.disarm()  # [V2.154] (1): whatever the close or the settle did
             self._count_pass(pass_)
+            self.step4.idle_passes += not pass_.close.events  # [V2.159] (5)
+            if route == "state_verb_deny" and self.step4.asks > asks:
+                self.step4.state_verb_deny += 1  # GR-19: counted when asked
 
     def _after_act(  # noqa: PLR0913 - the dispatch, its facts and what the act returned
         self,
@@ -3379,7 +3710,9 @@ class _Run:
     ) -> tuple[Observed, tuple[ActResult, EffectReport]] | None:
         """What follows an act: a takeover or nothing sent ends here; else the watch, and its
         facts. A gated send closes its record at the end of the hold and ends the task
-        (`_close_sent`), never through the Enter table ([V2.135] Q5, O21)."""
+        (`_close_sent`), never through the Enter table ([V2.135] Q5, O21). A gated caution act
+        closes its record after its post-check (the Enter table, or the state verb's read-back)
+        and the task goes on (`_close_caution`, packet c2c)."""
         detail = act.action.evidence.get("detail")
         if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
             # [V2.57] LW-05, [V2.58] (2): a person, or another Steer, before or during the input
@@ -3409,7 +3742,7 @@ class _Run:
         if element is not None:
             self.last_acted = _acted(element, observed)
         self._note(self._log_entry(sent, act, report))
-        if gated is not None:
+        if gated is not None and gated.classified.route == "declared_send":
             self._close_sent(gated, watched)
         owner = sent.action.subgoal
         if owner is not None and sent.action.verb in VERIFYING_VERBS and act.read_back is True:
@@ -3419,14 +3752,42 @@ class _Run:
             self._note(FocusMovedAfterPress(self._handle_of(element)))
         if not report.classes <= {"none", "unknown"}:
             self.refusal = None  # [V2.12]: progress resets the refusal that decides the status
-        if sent.submit:
-            if self.task.step == 4:
-                self._submitted(element, pending_before)
-            self._judge_submit(element, before=observed, watched=watched, pending=pending_before)
+        self._post_check(sent, element, observed, watched, act, pending_before, gated)
         if element is not None and sent.action.verb == "type":
             self._remember_type(sent, element, observed, verified=act.read_back is True)
         self._values_beside(element, report, watched.after)
         return self._after(watched.after), (act, report)
+
+    def _post_check(  # noqa: PLR0913, PLR0917 - the dispatch and what its watch returned
+        self,
+        sent: Dispatch,
+        element: Element | None,
+        before: Observed,
+        watched: Watched,
+        act: ActResult,
+        pending: Sequence[_Pending],
+        gated: _GatePass | None,
+    ) -> None:
+        """A submit's words and the Enter table ([V2.28] item 1); a gated caution act's record
+        closes on its post-check before an `unexpected_effect` stops the task (packet c2c: the
+        Enter table's results-arrived outcome for a caution Enter, else the state verb's
+        read-back)."""
+        route = None if gated is None else gated.classified.route
+        delivered = (Delivery.DELIVERED_VERIFIED, Delivery.DELIVERED_UNVERIFIED)
+        # [V2.159] (3): a foreign_draft act is a plain activation: delivered settles it
+        proven = route == "foreign_draft" and act.delivery in delivered
+        proven = proven or (route == "state_verb_deny" and act.read_back is True)
+        if sent.submit:
+            if self.task.step == 4:
+                self._submitted(element, pending)
+            entered = self._judge_submit(element, before=before, watched=watched, pending=pending)
+            results = route == "query_caution_enter" and entered.outcome == "expected"
+            if gated is not None:
+                self._close_caution(gated, watched.report, verified=proven or results)
+            if entered.outcome == "unexpected_effect":
+                raise _End("stopped", Reason("unexpected_effect"))
+        elif gated is not None:
+            self._close_caution(gated, watched.report, verified=proven)
 
     def _count_toggles(self, act: ActResult) -> None:
         if act.action.verb != "wait" and act.delivery is not Delivery.NOT_DELIVERED:
@@ -3466,13 +3827,13 @@ class _Run:
         before: Observed,
         watched: Watched,
         pending: Sequence[_Pending],
-    ) -> None:
+    ) -> EnterOutcome:
         """[V2.28] item 1: the Enter table once, on the final report. `unexpected_effect` stops
-        the task; any other row is a closed token for the controller. A report the watch did not
-        hold (neither conclusive nor to the guard) is not final (#335 review): the stops of rows
-        1, 2, 3 and 3b rest on facts that do not depend on timing and stand; row 4 depends on
-        timing, reached only after the hold ([V2.28]), so it and every row that does not stop
-        are `unknown`, row 5."""
+        the task (the caller raises it, after a gated record's close); any other row is a closed
+        token for the controller. A report the watch did not hold (neither conclusive nor to the
+        guard) is not final (#335 review): the stops of rows 1, 2, 3 and 3b rest on facts that do
+        not depend on timing and stand; row 4 depends on timing, reached only after the hold
+        ([V2.28]), so it and every row that does not stop are `unknown`, row 5."""
         outcome = enter_outcome(
             watched.report,
             before=before,
@@ -3483,8 +3844,7 @@ class _Run:
         if not held and (outcome.outcome != "unexpected_effect" or outcome.row == "4"):
             outcome = EnterOutcome("back_to_controller", "unknown", "5")
         self._note(Entered(outcome.token, outcome.row))
-        if outcome.outcome == "unexpected_effect":
-            raise _End("stopped", Reason("unexpected_effect"))
+        return outcome
 
     def _submitted_field(
         self, element: Element | None, after: Observed, pending: Sequence[_Pending]
@@ -3597,6 +3957,7 @@ class _Run:
             words=text_words,
             span=span,
             landmark=_landmark_at(observed, element.runtime_id),
+            text=sent.text,
         )
         self.typed = [t for t in self.typed if t.field != typed.field]
         self.typed.append(typed)
@@ -4034,10 +4395,14 @@ def _ask_route(action: ActionDoc, verdict: RiskVerdict) -> AskRoute | None:
     route = None if verdict.why is None else ASK_ROUTES[verdict.why]
     if (route == "declared_send") != (action.commit == "send"):
         return None
+    if route != "declared_send" and action.commit != "none":
+        return None  # [V2.160] (11) CA-22: every caution route commits nothing
     if route == "state_verb_deny":
         stated = action.verb in STATE_DENY_VERBS and action.commit == "none"
         if not stated or verdict.submit or verdict.submit_parent is not None:
             return None
+        if verdict.group_unread:
+            return None  # [V2.168] (1) CB-01: an unread group name never proves the R2 tier
     return route
 
 
@@ -4064,6 +4429,47 @@ def _landmark_at(observed: Observed, field: RuntimeId) -> RuntimeId | NoLandmark
         return None
     mark = marks[field]
     return "no_landmark" if mark is None else mark.runtime_id
+
+
+DRAFT_REASONS: Final[Mapping[DraftCause, str]] = {
+    "filled": "draft_filled",
+    "unread": "draft_unread",
+    "secure": "draft_secure",
+}
+"""[V2.168] (5) CB-06: the closed sub-cause reason of a foreign draft on the ask (`not_ready`
+is refused before any ask, so it has none)."""
+
+
+def _draft_reasons(causes: Sequence[DraftCause]) -> tuple[str, ...]:
+    """`foreign_draft` and each cause's closed token, for the ask; () with no cause shown."""
+    shown = tuple(DRAFT_REASONS[c] for c in causes if c in DRAFT_REASONS)
+    return ("foreign_draft", *shown) if shown else ()
+
+
+def _enters(action: ActionDoc, element: Element) -> bool:
+    """An Enter on a field: it submits that field's text and its form."""
+    return action.verb == "press" and action.key == "Enter" and element.role in ENTER_FIELDS
+
+
+def _placed(
+    element: Element, by_id: Mapping[int, Element], ancestor: int | None = None
+) -> bool | None:
+    """[V2.160] (1): whether `ancestor` (an element id; None: any root) is at or above
+    `element`; None when the parent chain breaks in the read (a parent it names is missing, or
+    a cycle), so the caller reads a missing fact as it must (inside, for a draft scan)."""
+    seen: set[int] = set()
+    current = element
+    while current.id not in seen:
+        if ancestor is not None and current.id == ancestor:
+            return True
+        seen.add(current.id)
+        if current.parent_id is None:
+            return ancestor is None
+        parent = by_id.get(current.parent_id)
+        if parent is None:
+            return None
+        current = parent
+    return None
 
 
 def _complete(observed: Observed) -> bool:

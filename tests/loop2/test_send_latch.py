@@ -284,7 +284,10 @@ def test_the_scanner_counts_latch_refusals_and_gr13_by_why() -> None:
     outcome = run_task(dataclasses.replace(task(), goal=REPLY_GOAL, step=4), ports)
     scan = scan_turns(records)
     assert _guards(outcome)["latched"] == scan.latched_refusals == 2
-    assert scan.latched_high_by_why == {"parent_unread": 1}
+    # 4c.4c2c (SL-03): the trace keeps the final tier (the unnamed icon with the send's text in
+    # the page is R2); the runtime counts use the why the risk rating gave ([V2.160] CA-20)
+    assert scan.latched_high_by_why == {"parent_unread": 1, "foreign_draft": 1}
+    assert dict(_guards_outcome(outcome).latched_high) == {"parent_unread": 1}
 
 
 # ---- #537 review: the tester's tests, GR-01 without a send, an unknown subgoal ---------------
@@ -522,4 +525,9 @@ def test_gr13_latch_refusals_are_counted_by_why_on_the_step_4_outcome() -> None:
     world.later = dataclasses.replace(_with_odd(), focus=ODD.runtime_id)
     outcome = _run_step(world, 4)
     assert isinstance(outcome, Step4Outcome)
-    assert dict(outcome.latched_high) == {"parent_unread": 1}
+    assert dict(_guards_outcome(outcome).latched_high) == {"parent_unread": 1}
+
+
+def _guards_outcome(outcome: TaskOutcome) -> Step4Outcome:
+    assert isinstance(outcome, Step4Outcome)
+    return outcome

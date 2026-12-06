@@ -975,7 +975,9 @@ def test_goal_reasons_never_enter_the_rechecked_request(verdict: Verdict) -> Non
 
 def test_the_goal_row_holds_only_the_action_facts() -> None:
     row = goal_row(act("click", target=SEND.id), SEND, text=None, text_from=None)
-    assert set(dataclasses.asdict(row)) == {"verb", "commit", "role", "name", "text", "text_from"}
+    assert set(dataclasses.asdict(row)) == {
+        "verb", "commit", "role", "name", "text", "text_from", "option",
+    }  # fmt: skip  # [V2.160] (5): a choose's option is an action fact
     assert (row.verb, row.role, row.name) == ("click", SEND.role, SEND.name)
 
 

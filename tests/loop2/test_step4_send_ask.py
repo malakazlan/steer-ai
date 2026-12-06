@@ -163,6 +163,7 @@ def test_the_ask_shows_the_span_text_the_full_goal_and_the_targets_identity(
         "text_from": "request",
         "commit": "send",
         "request": REPLY_GOAL,
+        "key": "Enter",  # 4c.4c2c, [V2.160] (5): a press shows its key
     }
     assert "recipient_unchecked" in ask.reasons
     assert (ask.verb, ask.target_role, ask.target_name) == ("press", "Edit", MESSAGE.name)

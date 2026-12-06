@@ -24,7 +24,7 @@ import pytest
 from pydantic import BaseModel
 
 from steerai.action.dispositions import Delivery
-from steerai.loop2 import act_port, claims, consent, gate_key, gate_ledger, runner, wal
+from steerai.loop2 import act_port, claims, consent, gate_key, gate_ledger, record, runner, wal
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc
 from steerai.loop2.loop import TaskOutcome
 from steerai.loop2.runner import run_task
@@ -239,6 +239,10 @@ STEP_4_ENTRIES = (
     (consent, "refusal_kind"),
     (gate_ledger, "GateRecordLedger"),
     (gate_ledger, "DispatchClose"),
+    (record, "close_caution"),  # 4c.4c2c
+    (record, "caution_state"),
+    (record, "kind_admission"),
+    (record, "record_unsettled"),
     (gate_key, "GateKeys"),
 )
 STEP_4_METHODS = (
@@ -264,6 +268,18 @@ STEP_4_METHODS = (
     (runner._Run, "_close_sent"),
     (runner._Run, "_count_pass"),
     (runner._Run, "_check_gate_budgets"),
+    # 4c.4c2c: the caution asks (packet c2c E1)
+    (runner._Run, "_close_caution"),
+    (runner._Run, "_editable"),
+    (runner._Run, "_draft_raise"),
+    (runner._Run, "_foreign_in_scope"),
+    (runner._Run, "_text_in_document"),
+    (runner._Run, "_list_open"),
+    (runner._Run, "_scope_values"),
+    (runner._Run, "_own_query"),
+    (runner._Run, "_caution_bound"),
+    (runner._Run, "_count_close"),
+    (runner._Run, "_list_left_open"),
     # 4c.4c2d: the act port's second layer (packet c2d O32, [V2.141] SA-13)
     (runner._Run, "_stopped_before_send"),
     (gate_key.GateKeys, "arm"),
