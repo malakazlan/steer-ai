@@ -892,6 +892,9 @@ class Step4Outcome(TaskOutcome):
     """[V2.141] (5): gate passes in the task, asked or not (capped by `GATE_PASS_LIMIT`)."""
     ledger_errors: int = 0
     """[V2.141] (8) SA-14: ledger errors during a gate pass that ended `wal_unavailable`."""
+    url_unread: int = 0
+    """[V2.145] (1): gate recomputes refused because the address was not read on the request's
+    read or the fresh one (a navigation would be invisible)."""
 
 
 def type_refusal(

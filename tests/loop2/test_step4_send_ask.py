@@ -1037,3 +1037,37 @@ def test_a_recompute_leaves_the_runs_state_as_it_was(
     _go(gate)
     assert results
     assert [r for r in results if isinstance(r, str)] == want
+
+
+# ---- [V2.145] (1): the gate's navigation check holds only on a read address -------------------
+
+UNREAD_URL: dict[str, dict[str, Any]] = {  # Any: `Observed` fields
+    "unobserved": {"url": None, "document_url": None, "url_observed": False},
+    "observed_none": {"url": None, "document_url": None},
+    "observed_empty": {"url": "", "document_url": ""},
+}
+
+
+@pytest.mark.parametrize("unread", sorted(UNREAD_URL))
+def test_an_address_unread_on_both_reads_asks_nothing(tmp_path: Path, unread: str) -> None:
+    """Same top Document, composer and send control: only the address is not read."""
+    world = _typed_then(DECLARED_SEND, screen=_screen(**UNREAD_URL[unread]))
+    gate = gate_for(world, tmp_path)
+    outcome = _go(gate)
+    assert gate.asks == []
+    assert dict(outcome.refusals) == {"screen_changed_during_ask": 1}
+    assert _s4(outcome).url_unread == 1
+    assert "write" not in gate.world.events
+
+
+@pytest.mark.parametrize("unread", sorted(UNREAD_URL))
+@pytest.mark.parametrize("when", ["during_goal", "during_keys"])
+def test_an_address_unread_on_the_fresh_read_only_writes_nothing(
+    tmp_path: Path, unread: str, when: str
+) -> None:
+    gate = _enter(tmp_path, **{when: _moved_to(**UNREAD_URL[unread])})
+    outcome = _go(gate)
+    assert dict(outcome.refusals) == {"screen_changed_during_ask": 1}
+    assert _s4(outcome).url_unread == 1
+    assert "write" not in gate.world.events
+    assert len(gate.asks) == (0 if when == "during_goal" else 1)

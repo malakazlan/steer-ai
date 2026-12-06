@@ -548,6 +548,7 @@ class _Step4Counts:
     send_outcome: SendOutcome | None = None
     gate_passes: int = 0
     ledger_errors: int = 0
+    url_unread: int = 0
 
 
 @dataclass(frozen=True)
@@ -1030,6 +1031,7 @@ class _Run:
             send_outcome=self.step4.send_outcome,
             gate_passes=self.step4.gate_passes,
             ledger_errors=self.step4.ledger_errors,
+            url_unread=self.step4.url_unread,
         )
 
     def _cost(self) -> float | None:
@@ -2634,8 +2636,9 @@ class _Run:
         return fresh
 
     def _recompute(self, pass_: _GatePass) -> GateRequest | RefusalToken:
-        """[V2.135] Q3, [V2.136] Q2, packet c2b O12: a fresh observe in the bound window, not
-        stale against the read the request was built on ([V2.141] (1)); the same RuntimeId once,
+        """[V2.135] Q3, [V2.136] Q2, packet c2b O12: a fresh observe in the bound window, both it
+        and the read the request was built on with the address read ([V2.145] (1), counted
+        `url_unread`), and not stale against that read ([V2.141] (1)); the same RuntimeId once,
         with the same role and name; the WHOLE classification again on that read (the commit
         refusal, the latch, the re-rated verdict, the ask route, readiness, the send binding
         and the composer re-read), with nothing counted or recorded (`_quiet`); then the
@@ -2648,6 +2651,9 @@ class _Run:
             raise AssertionError("a gated send has a target")
         fresh = self._observe()
         bound = pass_.observed
+        if not (_address_read(bound) and _address_read(fresh)):
+            self.step4.url_unread += 1  # [V2.145] (1): the navigation check needs both
+            return "screen_changed_during_ask"
         if fresh.snapshot.hwnd != bound.snapshot.hwnd or stale_observation(bound, fresh):
             return "screen_changed_during_ask"  # [V2.141] (1): another window, page or URL
         found = [e for e in fresh.snapshot.elements if e.runtime_id == element.runtime_id]
@@ -3959,6 +3965,12 @@ def _ask_route(action: ActionDoc, verdict: RiskVerdict) -> AskRoute | None:
         if not stated or verdict.submit or verdict.submit_parent is not None:
             return None
     return route
+
+
+def _address_read(observed: Observed) -> bool:
+    """[V2.145] (1): the address bar was observed and holds a URL: only then can
+    `stale_observation` see a navigation (a URL unread on both sides reads as no change)."""
+    return observed.url_observed and bool(observed.url)
 
 
 def _gate_token(token: str | None) -> RefusalToken:
