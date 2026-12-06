@@ -14,6 +14,7 @@ import pytest
 
 from steerai.loop2.consent import GoalRow, InputClass
 from steerai.loop2.decision import ActionDoc
+from steerai.loop2.gate_key import GateKeys
 from steerai.loop2.loop import (
     ActResult,
     Dispatch,
@@ -161,6 +162,13 @@ class Gate:
     rows: list[GoalRow] = field(default_factory=list)
     yeses: set[str] = field(default_factory=set)
     """The decision ids answered yes."""
+    armed: GateKeys = field(init=False)
+    """Packet c2d O32: the act port's key, armed and disarmed by the runner's real ledger
+    adapter through `Step4Ports.gate_key`, keyed as the runner keys a request."""
+
+    def __post_init__(self) -> None:
+        ledger = self.ledger
+        self.armed = GateKeys(lambda action, target: ledger.key_for(action, target, text=None))
 
     def _ask(self, ask: Ask) -> str:
         self.world.events.append("ask")
@@ -224,6 +232,7 @@ class Gate:
             foreground=self._front,
             same_foreground=self._same,
             read_editable=lambda _element: None,
+            gate_key=self.armed,
         )
 
     def full(self) -> Ports:

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Final
 
 from steerai.action.dispositions import ActionResult, Delivery
-from steerai.loop2.loop import Step4Ledger
+from steerai.loop2.loop import ArmKeyPort, Step4Ledger
 from steerai.loop2.record import DispatchEvent, Kind, V2Record, close_dispatch
 from steerai.loop2.wal import WalError
 from steerai.orchestrator.contracts import GateDecision
@@ -50,11 +50,14 @@ class RecordFacts:
 
 class GateRecordLedger:
     """`consent.GateLedger` over the v2 ledger. One adapter serves one gate pass and its one
-    record ([V2.138] (2)); the runner reads its counts after the pass and sums them."""
+    record ([V2.138] (2)); the runner reads its counts after the pass and sums them. Packet c2d
+    O32: it arms the act port's key (`keys`) once the record is `acting` and disarms it at the
+    record's outcome or any void attempt, so an R2 or R3 act goes only under that record."""
 
-    def __init__(self, ledger: Step4Ledger, facts: RecordFacts) -> None:
+    def __init__(self, ledger: Step4Ledger, facts: RecordFacts, keys: ArmKeyPort) -> None:
         self._ledger = ledger
         self._facts = facts
+        self._keys = keys
         self._acting: V2Record | None = None
         self._written: V2Record | None = None
         self._dispatch_called = False
@@ -92,7 +95,8 @@ class GateRecordLedger:
 
     def note_outcome_written(self) -> None:
         """[V2.138] (3): an outcome of the record was written (a close or a settle): it is no
-        longer acting, so nothing settles or closes it again."""
+        longer acting, so nothing settles or closes it again, and nothing acts under it."""
+        self._keys.disarm()
         self._acting = None
         self._written = None
 
@@ -148,6 +152,7 @@ class GateRecordLedger:
         except WalError:
             return False
         self._written = None
+        self._keys.arm(self._acting)  # c2d O32: only now may the act port send it
         return True
 
     def void(self, decision: GateDecision) -> None:
@@ -155,7 +160,9 @@ class GateRecordLedger:
         refused is counted (`void_failed`) and returns, so the gate's end stands (every void in
         `consent._gate_pass` is followed by its return: nothing is dispatched after it); the
         record stays open, so the next start refuses. [V2.138] (1): after a dispatch call the
-        act may have happened: nothing is written, counted `void_refused`."""
+        act may have happened: nothing is written, counted `void_refused`. c2d O32: whatever
+        the void writes, nothing acts under the record after it (the key is disarmed first)."""
+        self._keys.disarm()
         if self._dispatch_called:
             self._void_refused += 1
             return

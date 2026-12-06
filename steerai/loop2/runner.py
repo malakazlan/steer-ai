@@ -3266,7 +3266,7 @@ class _Run:
             kind="commit",
             content=request.text,
         )
-        ledger = GateRecordLedger(step4.ledger, facts)  # [V2.138] (2): one adapter per pass
+        ledger = GateRecordLedger(step4.ledger, facts, step4.gate_key)  # [V2.138] (2): per pass
         pass_ = _GatePass(gate, request, ledger, DispatchClose(step4.ledger, ledger), observed)
         acts: list[ActResult] = []
         dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gate_calls=acts).action)

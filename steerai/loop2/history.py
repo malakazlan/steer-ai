@@ -113,10 +113,13 @@ PortDetail = Literal[
 top of the executors' (`execution.RefusalDetail`). Pinned to its producers by
 `tests/action/test_refusal_details.py`; the type lives here because the history shows each as a
 refusal cause (`Cause`), and `loop` imports this module."""
-HiddenDetail = Literal["focus_would_activate"]
+HiddenDetail = Literal[
+    "focus_would_activate", "gate_unbound", "interrupted_before_send", "covered_before_send"
+]
 """[V2.122] SL-02: an act port detail the turn trace records as itself but the history never shows:
 step 3's wording is frozen ([V2.108]: no new model-visible token), so the model reads it as
-`refused:not_delivered`. Not a `Cause`, so `controller-15`'s legend does not name it."""
+`refused:not_delivered`. Not a `Cause`, so `controller-15`'s legend does not name it. Packet c2d
+O32, [V2.141] SA-13: the gated act's refusals (`gate_key`), step 4 only."""
 HIDDEN_DETAILS: Final = frozenset(get_args(HiddenDetail))
 Cause = RefusalDetail | PortDetail
 """[V2.85] (iv): the specific cause of a refused act, when code knows one: an executor's or the
