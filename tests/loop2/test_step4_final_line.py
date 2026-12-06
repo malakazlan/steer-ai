@@ -12,7 +12,7 @@ import inspect
 import json
 import re
 from pathlib import Path
-from typing import Any, cast, get_args
+from typing import Any, cast, get_args, get_origin, get_type_hints
 
 import pytest
 
@@ -531,3 +531,42 @@ def test_every_send_type_the_runner_counts_by_literal_is_in_the_set() -> None:
     literals = set(re.findall(r'self\.step4\.send_types\["([a-z_]+)"\]', source))
     assert literals == {"allowed", "focus_allowed"}
     assert literals <= cli.TALLY_KEYS["send_types"]
+
+
+# ---- the form of every row, from the field's own annotation -----------------------------------
+
+
+def _form_of(hint: Any) -> str:  # Any: a resolved annotation
+    """The form a field's annotation calls for; an annotation with no form fails the test."""
+    words = {w for arm in get_args(hint) for w in get_args(arm)}
+    forms: dict[str, bool] = {
+        "flag": hint is bool,
+        "count": hint is int,
+        "seconds": hint is float,
+        "tally": get_origin(hint) is tuple,
+        "send_outcome": words == set(get_args(SendOutcome)),
+        "text_left": int in get_args(hint) and words == {"unknown"},
+    }
+    (form,) = [name for name, fits in forms.items() if fits]
+    return form
+
+
+@pytest.mark.parametrize("name", sorted(STEP4_ONLY))
+def test_each_rows_form_is_the_one_its_annotation_calls_for(name: str) -> None:
+    assert cli.STEP4_LINE[name] == _form_of(get_type_hints(Step4Outcome)[name])
+
+
+def test_an_injected_root_is_override_on_the_steer_error_after_task_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def report(_self: object) -> dict[str, object]:
+        raise SteerError(ErrorCode.PERCEPTION_DEGRADED, "wrong_thread")
+
+    monkeypatch.setattr(LiveWorld, "report", report)
+    run = _step4_run(monkeypatch, tmp_path)
+    run.deps = dataclasses.replace(run.deps, ledger_root=tmp_path / "qzledgerrootqz")
+    run()
+    result = run.result()
+    assert (result["status"], result["ledger_root"]) == ("stopped", "override")
+    assert result["step4"]["asks"] == 1
+    assert "qzledgerrootqz" not in run.stdout.getvalue()
