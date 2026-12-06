@@ -355,8 +355,8 @@ class LineReader:
                     while line and not line.endswith("\n"):  # the rest of the overlong line
                         line = self._stream.readline(MAX_ANSWER_CHARS + 1)
                     line = _OVERLONG
-            except (OSError, ValueError, UnicodeError):
-                line = _ENDED  # an unreadable stdin answers nothing more
+            except (AttributeError, OSError, ValueError, UnicodeError):
+                line = _ENDED  # no stdin, or an unreadable one, answers nothing more
             self._queue.put(line)
             if line == _ENDED:
                 return

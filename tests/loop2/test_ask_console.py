@@ -776,3 +776,17 @@ def test_the_console_never_grants_on_a_wrong_code_or_a_bare_yes(case: str) -> No
     answer = rig.console(SEND_ENTER)
     assert _closed(answer)
     assert not answer.startswith("yes")
+
+
+class _Unreadable:
+    def readline(self, size: int = -1, /) -> str:  # noqa: ARG002 - the stream's shape
+        raise OSError("closed")
+
+
+@pytest.mark.parametrize("stream", [_Unreadable(), None])
+def test_an_unreadable_or_missing_stdin_ends_the_input(stream: _Unreadable | None) -> None:
+    """No stdin (a windowed process) or an unreadable one ends the input: no answer."""
+    reader = LineReader(stream)  # type: ignore[arg-type]  # None: `sys.stdin` without a console
+    assert reader.get(5.0) == ""
+    reader.join(5.0)
+    assert not reader.alive()
