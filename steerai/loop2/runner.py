@@ -3185,9 +3185,9 @@ class _Run:
                 raise _End("stopped", Reason("killed")) from exc
             if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
                 raise _End("stopped", Reason(detail)) from exc
-            if end.kind == "dispatched":
-                self._stopped_before_send(acts[-1])
-            raise _End("blocked", Reason("wal_unavailable")) from exc
+            if end.kind == "dispatched" and detail == INTERRUPTED_BEFORE_SEND:
+                self._check_interrupt()  # a kill keeps its class; nothing else does
+            raise _End("blocked", Reason("wal_unavailable")) from exc  # [V2.168] (6) CB-09
 
     def _count_details(self, acts: Sequence[ActResult]) -> None:
         """[V2.158] (7) AG-18: each gate call's gated port detail, counted per detail."""

@@ -436,3 +436,23 @@ def test_a_failed_effect_close_counts_a_ledger_error(
     outcome = runner.run_task(_task(), gate.full())
     assert (outcome.status, outcome.reason) == ("blocked", "wal_unavailable")
     assert _s4(outcome).ledger_errors == 1
+
+
+@pytest.mark.parametrize(
+    ("detail", "code"),
+    [
+        (COVERED_BEFORE_SEND, ErrorCode.ELEMENT_NOT_ACTIONABLE),
+        (INTERRUPTED_BEFORE_SEND, ErrorCode.GATE_BLOCKED),
+    ],
+    ids=["covered", "unlatched_stop"],
+)
+def test_a_ledger_failure_on_a_pass_stopped_before_the_send_is_wal_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, detail: str, code: ErrorCode
+) -> None:
+    """[V2.168] (6) CB-09: only a kill or a takeover keeps its class when the close fails."""
+    gate = _enter(tmp_path)
+    gate.world.results = _results(_not_sent(detail, code))
+    monkeypatch.setattr(gate.ledger, "close_record", _wal_error)
+    outcome = _go(gate)
+    assert (outcome.status, outcome.reason) == ("blocked", "wal_unavailable")
+    assert _s4(outcome).ledger_errors == 1
