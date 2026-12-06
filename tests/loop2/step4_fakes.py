@@ -58,6 +58,8 @@ class SpyLedger:
 
     inner: V2Ledger
     events: list[str] = field(default_factory=list)
+    befores: list[Snapshot] = field(default_factory=list)
+    """Each written record's before read."""
 
     def key_for(self, action: ActionDoc, element: Element, *, text: str | None) -> str:
         return self.inner.key_for(action, element, text=text)
@@ -93,6 +95,7 @@ class SpyLedger:
             content=content,
         )
         self.events.append("write")
+        self.befores.append(before)
         return record
 
     def mark_acting(self, record: V2Record) -> V2Record:

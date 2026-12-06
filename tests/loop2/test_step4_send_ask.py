@@ -723,3 +723,93 @@ def test_the_rated_person_says_no_to_any_single_difference(
     outcome = _go(gate)
     assert _end(outcome) == ("blocked", "user_declined")
     assert _sends(gate.world) == []
+
+
+# ---- [V2.141] (1) SA-02: the recompute is never on another page or window ---------------------
+
+
+def _moved_to(**changes: Any) -> Any:  # Any: `Observed` fields; returns a world hook
+    """The page the world shows from now on: the same elements, ids, names and title, with
+    only these facts changed (a single-page app that moved to another conversation)."""
+
+    def move(world: World) -> None:
+        screen = world.screen
+        rest = {k: v for k, v in changes.items() if k != "snapshot"}
+        snap = dataclasses.replace(screen.snapshot, **changes.get("snapshot", {}))
+        world.screen = dataclasses.replace(screen, snapshot=snap, **rest)
+
+    return move
+
+
+ELSEWHERE: dict[str, dict[str, Any]] = {  # Any: `Observed` and `Snapshot` fields
+    "url": {"url": "https://shop.test/other", "document_url": "https://shop.test/other"},
+    "hwnd": {"snapshot": {"hwnd": 99}},
+}
+
+
+@pytest.mark.parametrize("change", sorted(ELSEWHERE))
+def test_another_page_or_window_after_the_goal_check_asks_nothing(
+    tmp_path: Path, change: str
+) -> None:
+    gate = _enter(tmp_path, during_goal=_moved_to(**ELSEWHERE[change]))
+    outcome = _go(gate)
+    assert gate.asks == []
+    assert dict(outcome.refusals) == {"screen_changed_during_ask": 1}
+
+
+@pytest.mark.parametrize("change", sorted(ELSEWHERE))
+def test_another_page_or_window_after_the_yes_writes_nothing(tmp_path: Path, change: str) -> None:
+    gate = _enter(tmp_path, during_keys=_moved_to(**ELSEWHERE[change]))
+    outcome = _go(gate)
+    assert len(gate.asks) == 1
+    assert dict(outcome.refusals) == {"screen_changed_during_ask": 1}
+    assert "write" not in gate.world.events
+    assert _sends(gate.world) == []
+
+
+def test_a_replaced_top_document_after_the_yes_writes_nothing(tmp_path: Path) -> None:
+    def replaced(world: World) -> None:
+        screen = world.screen
+        elements = [
+            dataclasses.replace(e, runtime_id=(7, *e.runtime_id[1:]))
+            if e.role == "Document" and e.parent_id is None
+            else e
+            for e in screen.snapshot.elements
+        ]
+        assert elements != list(screen.snapshot.elements), "the page has a top Document"
+        snap = dataclasses.replace(screen.snapshot, elements=elements)
+        world.screen = dataclasses.replace(screen, snapshot=snap)
+
+    gate = _enter(tmp_path, during_keys=replaced)
+    outcome = _go(gate)
+    assert dict(outcome.refusals) == {"screen_changed_during_ask": 1}
+    assert "write" not in gate.world.events
+
+
+# ---- [V2.141] (2) SA-03: the record's and the watch's before are the read after the yes --------
+
+
+def test_what_arrived_during_the_ask_is_in_the_before_read(tmp_path: Path) -> None:
+    from tests.loop2.world_fakes import element  # noqa: PLC0415 - one test
+
+    toast = element(95, "Text", "New message from the shop", (9, 95), 1)
+
+    def arrived(world: World) -> None:
+        snap = world.screen.snapshot
+        world.screen = dataclasses.replace(
+            world.screen, snapshot=dataclasses.replace(snap, elements=[*snap.elements, toast])
+        )
+
+    gate = _enter(tmp_path, during_ask=arrived)
+    befores: list[Any] = []  # Any: `Observed`
+    ports = gate.full()
+    watch = ports.watch
+
+    def seen(before: Any, sent: Any) -> Any:  # Any: the watch port's own types
+        befores.append(before)
+        return watch(before, sent)
+
+    outcome = runner.run_task(_task(), dataclasses.replace(ports, watch=seen))
+    assert _end(outcome) == ("blocked", "send_unverified")
+    assert toast in befores[-1].snapshot.elements  # not an effect of the send
+    assert toast in gate.ledger.befores[-1].elements

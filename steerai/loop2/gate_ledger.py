@@ -12,6 +12,7 @@ The tests are `tests/loop2/test_gate_ledger.py`, on a real ledger.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ class GateRecordLedger:
         self._ledger = ledger
         self._facts = facts
         self._acting: V2Record | None = None
+        self._written: V2Record | None = None
         self._dispatch_called = False
         self._void_failed = 0
         self._void_refused = 0
@@ -92,6 +94,14 @@ class GateRecordLedger:
         """[V2.138] (3): an outcome of the record was written (a close or a settle): it is no
         longer acting, so nothing settles or closes it again."""
         self._acting = None
+
+    def rebase(self, before: Snapshot) -> None:
+        """[V2.141] (2): the record's before is the read the request was last recomputed on
+        (after the yes), so nothing that arrived while the ask was open counts as the send's
+        effect. ValueError once the record is written."""
+        if self._written is not None or self._acting is not None:
+            raise ValueError("the before read is bound before the write-ahead")
+        self._facts = dataclasses.replace(self._facts, before=before)
 
     def known(self, decision_id: str) -> bool:
         """[V2.97] (5): `record_for` holds a record for `decision_id`; `record_unknown` is

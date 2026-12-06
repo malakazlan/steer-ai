@@ -574,6 +574,11 @@ class _GatePass:
     request: GateRequest
     ledger: GateRecordLedger
     close: DispatchClose
+    observed: Observed
+    """The read the request was built on: a recompute on another page or window differs."""
+    reads: list[tuple[Observed, Element]] = field(default_factory=list)
+    """[V2.141] (2): each recompute's fresh read and the target found on it, when it passed;
+    the last one (after the yes) is the record's and the watch's before."""
 
 
 class _End(Exception):  # noqa: N818 - a control-flow signal, not an error
@@ -2614,7 +2619,8 @@ class _Run:
         return fresh
 
     def _recompute(self, pass_: _GatePass) -> GateRequest | RefusalToken:
-        """[V2.135] Q3, [V2.136] Q2, packet c2b O12: a fresh observe; the same RuntimeId once,
+        """[V2.135] Q3, [V2.136] Q2, packet c2b O12: a fresh observe in the bound window, not
+        stale against the read the request was built on ([V2.141] (1)); the same RuntimeId once,
         with the same role and name; the WHOLE classification again on that read (the commit
         refusal, the latch, the re-rated verdict, the ask route, readiness, the send binding
         and the composer re-read), with nothing counted or recorded (`_quiet`); then the
@@ -2626,6 +2632,9 @@ class _Run:
         if element is None:
             raise AssertionError("a gated send has a target")
         fresh = self._observe()
+        bound = pass_.observed
+        if fresh.snapshot.hwnd != bound.snapshot.hwnd or stale_observation(bound, fresh):
+            return "screen_changed_during_ask"  # [V2.141] (1): another window, page or URL
         found = [e for e in fresh.snapshot.elements if e.runtime_id == element.runtime_id]
         same = len(found) == 1 and (found[0].role, normalise_name(found[0].name)) == (
             element.role,
@@ -2642,6 +2651,8 @@ class _Run:
             return "composer_differs" if "composer_differs" in kept else "composer_unreadable"
         if refused or again is None or not ready:
             return "screen_changed_during_ask"
+        pass_.reads.append((fresh, found[0]))
+        pass_.ledger.rebase(fresh.snapshot)  # [V2.141] (2): the record's before
         return self._gate_request(again, fresh)
 
     @contextmanager
@@ -3201,10 +3212,10 @@ class _Run:
         """The one place an action is sent ([V2.99] (3)). Packet c2b O5: a classified declared
         send (`gate`) goes through `consent.gate_pass`, its dispatch the lambda below; the pass,
         the watch and the record's close run inside the close's `settling` ([V2.138] (4))."""
-        before = observed
-        if element is not None:  # [V2.28] item 3: the target's own value, just before dispatch
-            before = _with_value(observed, self._read_value(element, observed))
         if gate is None:
+            before = observed
+            if element is not None:  # [V2.28] item 3: the target's own value, just before it
+                before = _with_value(observed, self._read_value(element, observed))
             return self._after_act(sent, element, observed, key, before=before, act=self._act(sent))
         if element is None:
             raise AssertionError("a gated send has a target")
@@ -3219,7 +3230,7 @@ class _Run:
             content=request.text,
         )
         ledger = GateRecordLedger(step4.ledger, facts)  # [V2.138] (2): one adapter per pass
-        pass_ = _GatePass(gate, request, ledger, DispatchClose(step4.ledger, ledger))
+        pass_ = _GatePass(gate, request, ledger, DispatchClose(step4.ledger, ledger), observed)
         acts: list[ActResult] = []
         dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gated=acts).action)
         steps = self._gate_steps(pass_, observed, dispatch)
@@ -3235,9 +3246,9 @@ class _Run:
                 act = self._gate_end(end, pass_, acts)
                 if act is None:
                     return None
-                return self._after_act(
-                    sent, element, observed, key, before=before, act=act, gated=pass_
-                )
+                read, found = pass_.reads[-1]  # [V2.141] (2): the read after the yes
+                before = _with_value(read, self._read_value(found, read))
+                return self._after_act(sent, found, read, key, before=before, act=act, gated=pass_)
         finally:
             self._count_pass(pass_)
 
