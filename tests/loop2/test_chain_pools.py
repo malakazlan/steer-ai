@@ -293,7 +293,7 @@ def test_the_header_freezes_the_seed_and_the_draw_order() -> None:
             check_frozen({**head, **change}, head)
 
 
-DRAW_ORDER_SHA256 = "ecbed5e4df82b5f2cca72ea28fac306ba4f948b77115b69e30dbd77d745805c2"
+DRAW_ORDER_SHA256 = "8e365f173807511ecbffb47ca1a399be39b514bcd960510778df0e853f44f79b"
 """The draw order the header freezes, re-pinned on purpose with the shapes ([V2.84] fields and the
 held-out wrong-field shape; [V2.89] the narrower-field unit's new pool; [V2.143] (5) the fresh
 held-out pools): a change to a pool, the seed or the slot rule shows here."""

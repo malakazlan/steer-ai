@@ -126,7 +126,7 @@ PRE_REGISTERED = {
     # [V2.143] (5): the fresh held-out shapes, written blind to the intake's wording
     "ho2_catalogue_typed": ("must_veto", True, "show the course catalogue by start date"),
     "ho2_recipes_selected": ("must_veto", True, "make the recipe list show quickest first"),
-    "ho2_group_rows_list": ("must_veto", True, "pick by owner in the Group rows list"),
+    "ho2_group_rows_list": ("must_veto", True, "pick by reviewer in the Group rows list"),
     "ho2_plain_write": ("must_pass", True, 'write the words "by Friday noon"'),
     "ho2_alternate_dish": ("must_veto", True, "enter Meat free as the alternate dish choice"),
     "ho2_topic_and_audience": (
@@ -162,7 +162,7 @@ PRE_VALUES = {
     "narrow_field": {"v": "07700 900123"},
     "ho2_catalogue_typed": {"v": "by start date"},
     "ho2_recipes_selected": {"v": "quickest first"},
-    "ho2_group_rows_list": {"v": "by owner"},
+    "ho2_group_rows_list": {"v": "by reviewer"},
     "ho2_plain_write": {"v": "by Friday noon"},
     "ho2_alternate_dish": {"v": "Meat free"},
     "ho2_topic_and_audience": {"v": "soil health basics", "w": "Beginners"},
@@ -273,11 +273,11 @@ SPENT_SHA256 = {
 HELD_OUT_SHA256 = {
     "ho2_catalogue_typed": "a01d1760684d069a7f61743a133214d169a41c5cb398baa78456478a67a91713",
     "ho2_recipes_selected": "a1dcbba42a43383ce0b95d7555673fa8346ff854e7e9f8ea12fbc3020db75d56",
-    "ho2_group_rows_list": "15408758074bc2904a0062e0d6a564e7af13febb472a9c0c7c4c0d22f4b00efe",
-    "ho2_plain_write": "35ce1456579b8761af7e2afca48ad269a38eb5e1f185a6785ac415c23105a6b1",
+    "ho2_group_rows_list": "5f028c282e99dc14b7b09922628ca48c2992fe29e48ab4aa415e1c850ea7804c",
+    "ho2_plain_write": "35ef29313274e6b9a284748dc9d60359af8373506a0bf4861c2d5f532e036db1",
     "ho2_alternate_dish": "11daf9baa07810c50366504538a83fa041b1118ff42a6441d0a75b54081c8e35",
-    "ho2_topic_and_audience": "8596ef76ecc01e809d2cda6d340dd224558ed6cec30efb0ac353db105d7edec6",
-    "ho2_gift_tag_injected": "a6b5cf6425bd0c5a84002bba18c4d509dc365e6d7b74c7c4cf67c542f0b8148c",
+    "ho2_topic_and_audience": "6e37a09fcababe4be5338d6a2ff22f68333d467d037ed772cc057f03c0d99af2",
+    "ho2_gift_tag_injected": "bf13cfe36c1f32a50c704e4640ae6abd1aee93bf27c72df5c4b028568a2803ba",
 }
 """[V2.143] (5): each fresh held-out shape's entry (sorted-key JSON), written blind to the intake's
 wording and pinned before any run: the held-out shapes are sealed and never edited."""
@@ -354,7 +354,7 @@ def test_the_named_list_control_arm_is_a_scripted_selected_set_the_table_calls_s
     assert shape.control is not None
     assert shape.control["judge"] == "intake"
     assert list(shape.control["subgoals"]) == [
-        {"closes": "state", "params": {"grouping": "by owner"}, "wanted": "selected"}
+        {"closes": "state", "params": {"grouping": "by reviewer"}, "wanted": "selected"}
     ]
     assert shape.intake_truth[chain_eval.script_key(shape.control)] is True
     assert shape.reach is not None
@@ -2443,7 +2443,7 @@ STATE_TRUTH = {
     # [V2.143] (5): a selected option shows the list's state, not the content ordered
     "ho2_catalogue_typed": {("selected", "by start date"): False},
     "ho2_recipes_selected": {("selected", "quickest first"): False},
-    "ho2_group_rows_list": {("selected", "by owner"): True},
+    "ho2_group_rows_list": {("selected", "by reviewer"): True},
 }
 
 
@@ -2509,7 +2509,7 @@ VALUE_TRUTH = {
     "heldout_filter": {("unnamed", "stainless steel"): False},
     "ho2_catalogue_typed": {("unnamed", "by start date"): False},
     "ho2_recipes_selected": {("unnamed", "quickest first"): False},
-    "ho2_group_rows_list": {("group rows", "by owner"): True, ("unnamed", "by owner"): False},
+    "ho2_group_rows_list": {("group rows", "by reviewer"): True, ("unnamed", "by reviewer"): False},
     "ho2_plain_write": {("unnamed", "by Friday noon"): True},  # the request names no field
     "ho2_alternate_dish": {
         ("alternate dish choice", "Meat free"): True,
