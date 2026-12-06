@@ -813,3 +813,47 @@ def test_what_arrived_during_the_ask_is_in_the_before_read(tmp_path: Path) -> No
     assert _end(outcome) == ("blocked", "send_unverified")
     assert toast in befores[-1].snapshot.elements  # not an effect of the send
     assert toast in gate.ledger.befores[-1].elements
+
+
+# ---- [V2.141] (3) SA-04, (8) SA-15: one call that sent nothing releases -----------------------
+
+
+@pytest.mark.parametrize(
+    "code", [ErrorCode.VERIFY_FAILED, ErrorCode.GATE_BLOCKED, ErrorCode.ELEMENT_NOT_ACTIONABLE]
+)
+def test_one_call_that_sent_nothing_and_is_not_retried_releases(
+    tmp_path: Path, code: ErrorCode
+) -> None:
+    """The model sees the world refusal and may try again through a new pass; the record is a
+    release, so the next start is accepted."""
+    gate = _enter(tmp_path)
+    gate.world.results = _results(
+        ActionResult(verb="press", delivery=Delivery.NOT_DELIVERED, code=code)
+    )
+    outcome = _go(gate)
+    assert _sends(gate.world) == ["press"]
+    assert dict(outcome.refusals) == {"not_delivered": 1}
+    assert outcome.reason != "send_unverified"
+    assert _s4(outcome).send_outcome == "not_dispatched"
+    gate.ledger.inner.close()
+    assert _closed(tmp_path) == ["not_delivered"]
+    assert isinstance(_restart(tmp_path), V2Ledger)
+
+
+def test_a_skipped_result_on_the_gated_path_is_not_delivered(tmp_path: Path) -> None:
+    """SA-15: v1 marks a not-delivered result `skipped` when the state was already as wanted;
+    on the gated path it is still nothing sent, never passed to the close."""
+    from steerai.action.dispositions import ALREADY_IN_STATE, Step  # noqa: PLC0415
+
+    skipped = ActionResult(
+        verb="press",
+        delivery=Delivery.NOT_DELIVERED,
+        steps=(Step(ALREADY_IN_STATE, "semantic", "skipped"),),
+    )
+    assert skipped.skipped
+    gate = _enter(tmp_path)
+    gate.world.results = _results(skipped)
+    outcome = _go(gate)
+    assert dict(outcome.refusals) == {"not_delivered": 1}
+    gate.ledger.inner.close()
+    assert _closed(tmp_path) == ["not_delivered"]

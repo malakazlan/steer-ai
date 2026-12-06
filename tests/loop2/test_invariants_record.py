@@ -484,6 +484,7 @@ def test_a_closed_record_is_never_voided() -> None:
         (["delivery_uncertain", "killed"], "unknown"),
         (["not_delivered", "not_delivered"], "not_delivered"),
         (["not_delivered", "stopped"], "not_delivered"),
+        (["not_delivered"], "not_delivered"),
     ],
     ids=[
         "raised",
@@ -496,6 +497,7 @@ def test_a_closed_record_is_never_voided() -> None:
         "kill_after_an_uncertain_call",
         "two_sent_nothing",
         "retry_stopped",
+        "one_call_sent_nothing",
     ],
 )
 def test_a_dispatch_closes_by_its_events(events: list[str], closed: str | None) -> None:
@@ -514,6 +516,7 @@ def test_the_dispatch_close_is_total_and_never_releases_by_default() -> None:
         ("not_delivered", "not_delivered"),
         ("not_delivered", "stopped"),
         ("not_delivered", "killed"),
+        ("not_delivered",),
     }
     for length in range(5):
         for seq in itertools.product(alphabet, repeat=length):

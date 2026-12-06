@@ -2746,8 +2746,9 @@ class _Run:
     ) -> ActResult | None:
         """Packet c2b O14, O15, [V2.98] A: after a dispatch call, the record's events are
         closed once (a kill or a stopped retry after a call that sent nothing releases it).
-        Dispatched and delivered: the act, for the watch. Not delivered and released: the act,
-        refused `not_delivered`. Uncertain or unknown: the task ends `send_unverified`. A
+        Dispatched and delivered: the act, for the watch. Not delivered, by one call or two
+        ([V2.141] (3)): released, and the act is refused `not_delivered` (the model may try
+        again through a new pass). Uncertain or unknown: the task ends `send_unverified`. A
         refusal: recorded with its kind, or `blocked/wal_unavailable` when a void failed in
         this pass ([V2.136] Q9). An end: its own reason; a kill by the switch's token."""
         if acts and end.kind != "dispatched":
@@ -3270,7 +3271,8 @@ class _Run:
         if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
             # [V2.57] LW-05, [V2.58] (2): a person, or another Steer, before or during the input
             raise _End("stopped", Reason(detail))
-        if act.delivery is Delivery.NOT_DELIVERED and not act.action.skipped:
+        nothing = act.delivery is Delivery.NOT_DELIVERED
+        if nothing and (gated is not None or not act.action.skipped):  # [V2.141] (8) SA-15
             self._not_delivered(act, element)
             return None
         self._count_toggles(act)
