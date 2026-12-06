@@ -84,7 +84,6 @@ from steerai.loop2.record import (
     CAUTION_ONLY,
     DONE,
     FINDINGS,
-    KEY_RELEASED,
     KINDS,
     OUTCOMES,
     RELEASED,
@@ -93,14 +92,15 @@ from steerai.loop2.record import (
     Kind,
     StartRefusal,
     V2Record,
-    admission,
-    caution_state,
+    commits_by_key,
     done_kind,
     finding_outcome,
     key_for,
     key_state,
+    kind_admission,
     on_kill,
     open_record,
+    record_unsettled,
     start_refusal,
     void_token,
 )
@@ -315,8 +315,21 @@ class _State:
             ],
         )
 
+    def outcomes(self, key: str, kind: Kind) -> list[str | None]:
+        """[V2.167]: the outcomes of the records of one kind on `key`."""
+        return [
+            e.effective
+            for e in self.entries
+            if e.record.action_key == key and e.record.kind == kind
+        ]
+
     def key_state(self, key: str) -> KeyState:
-        return key_state(e.effective for e in self.entries if e.record.action_key == key)
+        """The commit-kind records' state on `key` ([V2.167] (b): a send reads its own kind)."""
+        return key_state(self.outcomes(key, "commit"))
+
+    def unsettled(self, entry: _Entry) -> bool:
+        records = [(e.record, e.effective) for e in self.entries]
+        return record_unsettled(entry.record, entry.effective, commits_by_key(records))
 
     def refusal(self) -> StartRefusal | None:
         return start_refusal([(e.record, e.effective) for e in self.entries])
@@ -449,13 +462,12 @@ class V2Ledger:
         """`record.key_for` under this task's secret; ValueError on an unkeyable action."""
         return key_for(self._state.secret, action, element, text=text)
 
-    def admit(self, key: str, risk: Risk, *, kind: Kind = "commit") -> Admission:
-        """`record.admission` from the key's state over all its records in this task's file;
-        for the caution kind by `record.caution_state` (never done, [V2.159] (4))."""
-        if kind == "caution":
-            outcomes = [e.effective for e in self._state.entries if e.record.action_key == key]
-            return admission(risk, caution_state(outcomes))
-        return admission(risk, self._state.key_state(key))
+    def admit(self, key: str, risk: Risk, *, kind: Kind) -> Admission:
+        """`record.kind_admission` over this task's records on `key`, split by kind ([V2.167]);
+        `kind` is the acting record's kind, required ([V2.168] (6) CB-08)."""
+        commits = self._state.outcomes(key, "commit")
+        cautions = self._state.outcomes(key, "caution")
+        return kind_admission(risk, kind, commits=commits, cautions=cautions)
 
     def refusal(self) -> StartRefusal | None:
         """The unsettled record that would refuse the next start, if any."""
@@ -756,8 +768,7 @@ def unsettled(
                 outcome=e.outcome,
             )
             for seq, e in enumerate(state.entries)
-            if e.effective not in KEY_RELEASED
-            and state.key_state(e.record.action_key) == "unsettled"
+            if state.unsettled(e)
         ]
     return rows
 

@@ -11,7 +11,7 @@ The functions here are pure: the durable file that holds the records is `steerai
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
@@ -247,21 +247,50 @@ def caution_state(outcomes: Iterable[str | None]) -> KeyState:
     return "unsettled" if any(o not in settled for o in outcomes) else "fresh"
 
 
-def start_refusal(records: Sequence[tuple[V2Record, str | None]]) -> StartRefusal | None:
-    """[V2.15] Q9, [V2.93] Q4: the first record, in order, that is not released and whose key is
-    unsettled (`key_state`), as a refusal; None when every key is done or fresh. [V2.160] (8): a
-    caution record is judged on its own: unsettled refuses, whatever else its key holds."""
+def kind_admission(
+    risk: Risk, kind: Kind, *, commits: Sequence[str | None], cautions: Sequence[str | None]
+) -> Admission:
+    """[V2.167], [V2.168] (4): the admission on a key that records of both kinds may share,
+    split by kind (`commits`, `cautions`: each kind's outcomes on the key). A commit act reads
+    the commit-kind records (`key_state`), and is asked again (`confirm`) while an unsettled
+    caution record sits on the key. A caution act is `done` when any commit-kind record on the
+    key is done (a control that sent is not acted on again by a caution act), else it reads the
+    caution records (`caution_state`, never done)."""
+    sent = key_state(commits)
+    if kind == "caution":
+        return admission(risk, "done" if sent == "done" else caution_state(cautions))
+    if sent != "done" and caution_state(cautions) == "unsettled":
+        sent = "unsettled"
+    return admission(risk, sent)
+
+
+def record_unsettled(
+    record: V2Record, outcome: str | None, commits_by_key: Mapping[str, Sequence[str | None]]
+) -> bool:
+    """[V2.15] Q9, [V2.93] Q4, [V2.160] (8), [V2.167] (a): a caution record is judged on its own;
+    a commit record is not released and its key is unsettled over the commit-kind records of
+    that key only."""
+    if record.kind == "caution":
+        return caution_state([outcome]) == "unsettled"
+    commits = commits_by_key.get(record.action_key, ())
+    return outcome not in KEY_RELEASED and key_state(commits) == "unsettled"
+
+
+def commits_by_key(records: Sequence[tuple[V2Record, str | None]]) -> dict[str, list[str | None]]:
+    """The commit-kind records' outcomes, by action key ([V2.167] (a))."""
     by_key: dict[str, list[str | None]] = {}
     for record, outcome in records:
-        by_key.setdefault(record.action_key, []).append(outcome)
+        if record.kind == "commit":
+            by_key.setdefault(record.action_key, []).append(outcome)
+    return by_key
+
+
+def start_refusal(records: Sequence[tuple[V2Record, str | None]]) -> StartRefusal | None:
+    """[V2.15] Q9, [V2.93] Q4: the first record, in order, that is unsettled
+    (`record_unsettled`), as a refusal; None when every record is settled."""
+    by_key = commits_by_key(records)
     for record, outcome in records:
-        if record.kind == "caution":
-            unsettled = caution_state([outcome]) == "unsettled"
-        else:
-            unsettled = outcome not in KEY_RELEASED and (
-                key_state(by_key[record.action_key]) == "unsettled"
-            )
-        if unsettled:
+        if record_unsettled(record, outcome, by_key):
             return StartRefusal(token=UNSETTLED, verb=record.verb, role=record.role)
     return None
 

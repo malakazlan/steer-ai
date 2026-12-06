@@ -290,7 +290,7 @@ class _Ledger:
     def key_for(self, action: ActionDoc, element: Element, *, text: str | None) -> str:
         _never(action, element, text)
 
-    def admit(self, key: str, risk: Risk, *, kind: Kind = "commit") -> Admission:
+    def admit(self, key: str, risk: Risk, *, kind: Kind) -> Admission:
         _never(key, risk, kind)
 
     def done_kind(

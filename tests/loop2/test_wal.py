@@ -110,7 +110,7 @@ def _send_once(ledger: V2Ledger, dispatched: list[str], *, crash: str | None) ->
     """§3.4 steps 5, 10 and 11 as the runner will run them (4c.4): admission, write-ahead,
     `acting` before the dispatch, one dispatch, close. `crash` raises at the named point."""
     key = ledger.key_for(act("click", target=SEND.id), SEND, text=None)
-    if ledger.admit(key, "R2") != "fresh":
+    if ledger.admit(key, "R2", kind="commit") != "fresh":
         return
     record = ledger.write_ahead(
         action_key=key,
@@ -241,7 +241,7 @@ def test_a_voided_record_lets_the_next_start_go_and_the_key_is_fresh(tmp_path: P
     ledger.void(record)
     ledger.close()
     again = _open(tmp_path)
-    assert again.admit(record.action_key, "R2") == "fresh"
+    assert again.admit(record.action_key, "R2", kind="commit") == "fresh"
     again.close()
 
 
@@ -662,13 +662,13 @@ def test_a_declared_commit_is_never_closed_no_effect(ledger: V2Ledger) -> None:
     with pytest.raises(WalError, match=r"record_refused.*commit"):
         ledger.close_record(record, "no_effect")
     ledger.close_record(record, "delivery_uncertain")
-    assert ledger.admit(record.action_key, "R2") == "confirm"
+    assert ledger.admit(record.action_key, "R2", kind="commit") == "confirm"
 
 
 def test_a_caution_key_is_released_by_a_proven_none(ledger: V2Ledger) -> None:
     record = ledger.mark_acting(_write(ledger, kind="caution"))
     ledger.close_record(record, "no_effect")
-    assert ledger.admit(record.action_key, "R2") == "fresh"
+    assert ledger.admit(record.action_key, "R2", kind="caution") == "fresh"
 
 
 def test_an_outcome_off_the_closed_set_is_refused(ledger: V2Ledger) -> None:
@@ -685,10 +685,10 @@ def test_a_record_this_ledger_did_not_return_is_refused(ledger: V2Ledger) -> Non
 
 def test_an_open_record_asks_again_and_a_done_key_is_done(ledger: V2Ledger) -> None:
     record = ledger.mark_acting(_write(ledger))
-    assert ledger.admit(record.action_key, "R2") == "confirm"
-    assert ledger.admit(record.action_key, "R1") == "fresh"
+    assert ledger.admit(record.action_key, "R2", kind="commit") == "confirm"
+    assert ledger.admit(record.action_key, "R1", kind="commit") == "fresh"
     ledger.close_record(record, "delivered_verified")
-    assert ledger.admit(record.action_key, "R3") == "done"
+    assert ledger.admit(record.action_key, "R3", kind="commit") == "done"
 
 
 def test_a_second_record_under_one_key_after_an_unknown(ledger: V2Ledger) -> None:
@@ -699,7 +699,7 @@ def test_a_second_record_under_one_key_after_an_unknown(ledger: V2Ledger) -> Non
     second = ledger.mark_acting(_write(ledger))
     assert second.action_key == first.action_key
     ledger.close_record(second, "delivered_verified")
-    assert ledger.admit(first.action_key, "R2") == "done"
+    assert ledger.admit(first.action_key, "R2", kind="commit") == "done"
     assert ledger.refusal() is None
 
 
@@ -719,7 +719,7 @@ def test_a_released_record_never_replaces_an_unsettled_one(
         ledger.void(second)
     else:
         ledger.close_record(ledger.mark_acting(second), later)
-    assert ledger.admit(first.action_key, "R2") == "confirm"
+    assert ledger.admit(first.action_key, "R2", kind="caution") == "confirm"
     assert ledger.refusal() == StartRefusal(token=UNSETTLED, verb="click", role="Button")
     ledger.close()
     assert isinstance(start(tmp_path, "t-1", codec=FAKE), StartRefusal)
@@ -840,7 +840,7 @@ def test_a_retry_stopped_after_nothing_was_sent_closes_by_an_outcome_event(
         "seq": 0,
         "outcome": "not_delivered",
     }
-    assert ledger.admit(record.action_key, "R2") == "fresh"
+    assert ledger.admit(record.action_key, "R2", kind="commit") == "fresh"
 
 
 def test_a_void_and_a_not_delivered_stay_distinct_on_disk(tmp_path: Path) -> None:
@@ -861,7 +861,7 @@ def test_a_void_and_a_not_delivered_stay_distinct_on_disk(tmp_path: Path) -> Non
 def test_a_kill_seen_after_the_call_closes_unknown(ledger: V2Ledger) -> None:
     record = ledger.mark_acting(_write(ledger))
     ledger.close_record(record, close_dispatch(["delivered_unverified", "killed"]) or "")
-    assert ledger.admit(record.action_key, "R2") == "confirm"
+    assert ledger.admit(record.action_key, "R2", kind="commit") == "confirm"
 
 
 def test_a_delivered_dispatch_is_left_acting_for_one_close(ledger: V2Ledger) -> None:
@@ -883,7 +883,7 @@ def test_the_kill_voids_a_written_record(tmp_path: Path) -> None:
     ledger.close()
     assert unsettled(tmp_path, "t-1", codec=FAKE) == []
     again = _open(tmp_path)
-    assert again.admit(record.action_key, "R2") == "fresh"
+    assert again.admit(record.action_key, "R2", kind="commit") == "fresh"
     again.close()
 
 
@@ -1032,7 +1032,7 @@ def test_a_void_after_acting_closes_the_record_released(ledger: V2Ledger) -> Non
     The in-process no-dispatch outcome is `not_delivered` (W5's `not_dispatched`)."""
     record = ledger.void(ledger.mark_acting(_write(ledger)))
     assert _decoded(ledger.path)[-1] == {"v": 1, "e": "void", "seq": 0}
-    assert ledger.admit(record.action_key, "R2") == "fresh"
+    assert ledger.admit(record.action_key, "R2", kind="commit") == "fresh"
     assert ledger.refusal() is None
 
 
@@ -1127,7 +1127,7 @@ def test_each_finding_sets_the_keys_state_and_the_start(
     if isinstance(own, V2Ledger):
         key = own.key_for(act("click", target=SEND.id), SEND, text=None)
         expected = {"done": "done", "fresh": "fresh"}[state]
-        assert own.admit(key, "R2") == expected
+        assert own.admit(key, "R2", kind="commit") == expected
         own.close()
 
 

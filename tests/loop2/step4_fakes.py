@@ -67,7 +67,7 @@ class SpyLedger:
     def key_for(self, action: ActionDoc, element: Element, *, text: str | None) -> str:
         return self.inner.key_for(action, element, text=text)
 
-    def admit(self, key: str, risk: Risk, *, kind: Kind = "commit") -> Admission:
+    def admit(self, key: str, risk: Risk, *, kind: Kind) -> Admission:
         return self.inner.admit(key, risk, kind=kind)
 
     def done_kind(

@@ -241,6 +241,8 @@ STEP_4_ENTRIES = (
     (gate_ledger, "DispatchClose"),
     (record, "close_caution"),  # 4c.4c2c
     (record, "caution_state"),
+    (record, "kind_admission"),
+    (record, "record_unsettled"),
     (gate_key, "GateKeys"),
 )
 STEP_4_METHODS = (
