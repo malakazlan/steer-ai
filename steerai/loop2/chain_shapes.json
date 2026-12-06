@@ -1845,7 +1845,7 @@
         "single level",
         "nested",
         "by customer then by due week",
-        "same grouping as the board view",
+        "a separate group for each client",
         "one group per workstream",
         "by quarter of 2027",
         "by 7 day buckets",

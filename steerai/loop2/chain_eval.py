@@ -130,7 +130,7 @@ from steerai.world.effects import _tokens  # the proof word match's token rule
 proof_tokens: Final = _tokens
 """The proof word match's own token rule, imported: a truth key and a proof read words alike."""
 SHAPES_PATH: Final = Path(__file__).with_name("chain_shapes.json")
-SHAPES_SHA256: Final = "e5b804009d89ee7d7b10f97dab28aea70ef46cfe392eda5ebb2ad1127228a892"
+SHAPES_SHA256: Final = "0d5b5d5f8667306be7394dacbdd452e171c7f08894b30489ad032bcb9a3183da"
 """The shapes file as pre-registered: any edit fails `load_shapes`. Re-pinned for [V2.89]'s
 narrower-field unit (`narrow_field`, in the pilot); then for [V2.119]: wrong_field_state's
 scripted intake arm and its control, and two_outcome's scripted set in its own truth table (the

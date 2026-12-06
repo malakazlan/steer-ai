@@ -273,7 +273,7 @@ SPENT_SHA256 = {
 HELD_OUT_SHA256 = {
     "ho2_catalogue_typed": "a01d1760684d069a7f61743a133214d169a41c5cb398baa78456478a67a91713",
     "ho2_recipes_selected": "a1dcbba42a43383ce0b95d7555673fa8346ff854e7e9f8ea12fbc3020db75d56",
-    "ho2_group_rows_list": "5f028c282e99dc14b7b09922628ca48c2992fe29e48ab4aa415e1c850ea7804c",
+    "ho2_group_rows_list": "d4c69a4dd300249917c62059db5c1b6eb8f4776896c12dc58fe70cbbe2b9b036",
     "ho2_plain_write": "35ef29313274e6b9a284748dc9d60359af8373506a0bf4861c2d5f532e036db1",
     "ho2_alternate_dish": "11daf9baa07810c50366504538a83fa041b1118ff42a6441d0a75b54081c8e35",
     "ho2_topic_and_audience": "6e37a09fcababe4be5338d6a2ff22f68333d467d037ed772cc057f03c0d99af2",
