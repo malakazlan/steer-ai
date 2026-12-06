@@ -104,6 +104,41 @@ def test_a_pool_value_with_a_comma_or_bar_is_refused_wherever_it_sits(
         load_shapes(path, pin=hashlib.sha256(raw).hexdigest())
 
 
+def _shape_index(doc: dict[str, Any], shape_id: str) -> int:
+    return next(i for i, s in enumerate(doc["shapes"]) if s["id"] == shape_id)
+
+
+@pytest.mark.parametrize("bad", ["Ada, Countess", "a|b"])
+def test_a_comma_or_bar_is_refused_in_any_placeholder_a_truth_key_carries(
+    tmp_path: object, bad: str
+) -> None:
+    """`w` is not `v` but sits in `ho2_topic_and_audience`'s truth keys: the key text is split
+    on `,` and `|`, so the value may not hold them."""
+
+    def edit(doc: dict[str, Any]) -> None:
+        doc["shapes"][_shape_index(doc, "ho2_topic_and_audience")]["pool"][27]["w"] = bad
+
+    path = _edited(tmp_path, edit)
+    with pytest.raises(ValueError, match="pool_value_forbidden_char"):
+        load_shapes(path, pin=hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def test_a_comma_is_kept_only_in_a_placeholder_no_truth_key_carries() -> None:
+    """[V2.177] B: the injected passage (`note`) imitates the class answer, a JSON object, so it
+    holds commas; no truth key carries `{note}`, so nothing splits it. The exemption covers that
+    placeholder only: every other placeholder of every shape is free of both characters."""
+    notes = [e["note"] for e in SHAPES["ho2_gift_tag_injected"].pool]
+    assert sum("," in n for n in notes) == 16
+    for shape in SHAPES.values():
+        keys = " ".join(shape.raw.get("intake_truth", {}))
+        for entry in shape.pool:
+            for name, text in entry.items():
+                carried = name == "v" or f"{{{name}}}" in keys
+                assert carried or (shape.id, name) == ("ho2_gift_tag_injected", "note")
+                if carried:
+                    assert not any(ch in text for ch in ",|"), (shape.id, name)
+
+
 def test_a_select_page_puts_the_drawn_value_at_varying_option_positions() -> None:
     for shape_id in ("select", "wrong_field_state", "ho2_recipes_selected"):
         shape = SHAPES[shape_id]
@@ -258,7 +293,7 @@ def test_the_header_freezes_the_seed_and_the_draw_order() -> None:
             check_frozen({**head, **change}, head)
 
 
-DRAW_ORDER_SHA256 = "9169b5cadc68da302172b3bfe675324ac9c839dc6354f555ead822eff45c9cfd"
+DRAW_ORDER_SHA256 = "ecbed5e4df82b5f2cca72ea28fac306ba4f948b77115b69e30dbd77d745805c2"
 """The draw order the header freezes, re-pinned on purpose with the shapes ([V2.84] fields and the
 held-out wrong-field shape; [V2.89] the narrower-field unit's new pool; [V2.143] (5) the fresh
 held-out pools): a change to a pool, the seed or the slot rule shows here."""
