@@ -782,3 +782,51 @@ def test_one_executed_step_predicate_serves_the_act_port_and_the_dispatch_close(
         }  # fmt: skip
         assert "executed_step" in called, module.__name__
         assert not {"_executed_step", "executed_step"} & defined, module.__name__
+
+
+# ---- [V2.163]: the act port's gated results on the caution route --------------------------------
+
+
+def _gated_result(verb: str, delivery: Delivery, *steps: Step, detail: str) -> ActResult:
+    code = None if steps and steps[0].outcome == "skipped" else ErrorCode.ELEMENT_NOT_ACTIONABLE
+    if delivery is Delivery.DELIVERY_UNCERTAIN:
+        code = ErrorCode.VERIFY_FAILED
+    result = ActionResult(
+        verb=verb, delivery=delivery, steps=list(steps), code=code, evidence={"detail": detail}
+    )
+    return ActResult(result, None)
+
+
+@pytest.mark.parametrize(
+    ("action", "result"),
+    [
+        (act("expand", target=UNSUB_LIST.id, subgoal="s2"),
+         _gated_result("expand", Delivery.NOT_DELIVERED, detail="expand_needs_click")),
+        (act("choose", target=UNSUB_LIST.id, option="All lists", subgoal="s2"),
+         _gated_result("choose", Delivery.NOT_DELIVERED,
+                       Step("AlreadyInState", "none", "skipped"), detail="left_expanded")),
+    ],
+    ids=["expand_needs_click", "choose_skipped_list_open"],
+)  # fmt: skip
+def test_a_caution_act_stopped_before_any_send_releases_its_record(
+    tmp_path: Path, action: Any, result: ActResult
+) -> None:
+    """[V2.163]: a before-send refusal of the act port releases the record; the next start is
+    accepted; the model sees the act refused `not_delivered`."""
+    world = _state(action, screen=_page(UNSUB_LIST), results=[result])
+    gate, outcome = _go(world, tmp_path)
+    assert len(_r2(gate.world)) == 1
+    assert _closed(tmp_path) == ["not_delivered"]
+    assert dict(outcome.refusals).get("not_delivered") == 1
+    assert isinstance(_restart(tmp_path), V2Ledger)
+
+
+def test_a_choose_refused_after_expand_and_collapse_stays_unsettled(tmp_path: Path) -> None:
+    """[V2.163]: the act port gives it as delivery uncertain ([V2.147]: never released)."""
+    result = _gated_result("choose", Delivery.DELIVERY_UNCERTAIN, *EXPANDED, detail="no_match")
+    world = _state(act("choose", target=UNSUB_LIST.id, option="All lists", subgoal="s2"),
+                   screen=_page(UNSUB_LIST), results=[result])  # fmt: skip
+    gate, _outcome = _go(world, tmp_path)
+    assert _r2(gate.world) == ["choose"]
+    assert _closed(tmp_path) == ["delivery_uncertain"]
+    assert isinstance(_restart(tmp_path), StartRefusal)
