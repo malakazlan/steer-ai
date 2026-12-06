@@ -432,8 +432,6 @@ class ActPort:
         verb = dispatch.action.verb
         option = dispatch.action.option if verb == "choose" else None
         result = self._send(self._semantic, Action(verb, element.id, option=option), snapshot)
-        if _no_invoke(result):  # [V2.158] (2) AG-02: tried nothing, so nothing activated
-            self._started = False
         if verb in {"check", "uncheck"}:
             result = _one_toggle(result)
         if verb in {"expand", "collapse"} and _nothing_tried(result, EXPAND_BY_CLICK):
@@ -471,9 +469,14 @@ class ActPort:
         """One executor call; from its start input may be sent ([V2.147]), so an error after
         it is never not delivered. [V2.154] (2): the hook probe sent before it by
         `_proven_just_now` (a tagged key-up of the unassigned key 0x0E and a probe pointer
-        move) is not activating input, so the mark is set here, not there."""
+        move) is not activating input, so the mark is set here, not there. [V2.163]: a call
+        that returned not delivered (or skipped) with no executed step activated nothing, so
+        the mark is cleared after it."""
         self._started = True
         self._sent = executor.execute(action, snapshot)
+        sent_nothing = self._sent.delivery is Delivery.NOT_DELIVERED or self._sent.skipped
+        if sent_nothing and not _executed_step(self._sent):
+            self._started = False
         return self._sent
 
     # ---- physical ------------------------------------------------------------------------------
@@ -655,6 +658,13 @@ def _nothing_tried(result: ActionResult, detail: str) -> bool:
     """v1 refused with nothing tried, for `detail`."""
     refused = result.delivery is Delivery.NOT_DELIVERED and not result.steps
     return refused and result.evidence.get("detail") == detail
+
+
+def _executed_step(result: ActionResult) -> bool:
+    """[V2.163]: the result holds an executed step (any whose outcome is not `skipped`). The
+    same predicate as PR #550's `DispatchClose._event`, written here until the two meet on
+    main."""
+    return any(step.outcome != "skipped" for step in result.steps)
 
 
 def _no_invoke(result: ActionResult) -> bool:

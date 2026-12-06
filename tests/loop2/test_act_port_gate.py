@@ -34,6 +34,7 @@ from steerai.world.elements import Element
 from tests.loop2.test_act_port import (
     COMBO,
     NO_INVOKE,
+    ROW,
     Clock,
     Desk,
     Executor,
@@ -506,3 +507,33 @@ def test_the_retry_killed_before_its_own_executor_call_is_not_delivered() -> Non
     result = rig.port.act(sent)
     assert _refused(result, ErrorCode.GATE_BLOCKED, INTERRUPTED_BEFORE_SEND)
     assert len(rig.semantic.calls) == 1
+
+
+# ---- [V2.163]: a call that executed no step activated nothing -----------------------------------
+
+
+def test_a_gated_expand_that_needs_a_click_is_not_delivered() -> None:
+    """v1 asked for a click and tried nothing: a before-send refusal, so the record is released
+    (not delivery uncertain)."""
+    asks_click = nothing_sent("expand", detail="expand_by_click")
+    sent = _dispatch("expand", ROW, risk="R2")
+    rig, _keys = _armed_rig(
+        sent, ROW, semantic=Executor(asks_click), physical=Executor(ok("click"))
+    )
+    result = rig.port.act(sent)
+    assert _refused(result, ErrorCode.ELEMENT_NOT_ACTIONABLE, "expand_needs_click")
+    assert rig.physical.calls == []
+
+
+def test_a_gated_choose_skipped_with_its_list_open_is_not_delivered() -> None:
+    """Skipped only (nothing executed), then the list reads open: before-send, released."""
+    skipped = ActionResult(
+        "choose", Delivery.NOT_DELIVERED, steps=[Step(ALREADY_IN_STATE, "semantic", "skipped")]
+    )
+    combo = dataclasses.replace(COMBO, caps=("collapsed",))
+    world = World(observed([*PAGE, combo]))
+    world.states[(combo.runtime_id, "collapsed")] = False
+    sent = _dispatch("choose", combo, risk="R2", option="Large")
+    rig, _keys = _armed_rig(sent, combo, semantic=Executor(skipped), world=world)
+    result = rig.port.act(sent)
+    assert _refused(result, ErrorCode.ELEMENT_NOT_ACTIONABLE, "control_expanded")
