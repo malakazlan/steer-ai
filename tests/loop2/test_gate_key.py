@@ -176,10 +176,13 @@ def test_the_task_key_is_the_arming_port() -> None:
 # ---- [V2.158] (1): input since the gate's last check ------------------------------------------
 
 
-def test_input_at_or_before_the_gates_check_is_not_since_it() -> None:
-    keys = _armed()
-    assert keys.input_after_check(CHECKED - 0.3) is False
-    assert keys.input_after_check(CHECKED) is False
+def test_input_strictly_before_the_gates_check_is_not_since_it() -> None:
+    assert _armed().input_after_check(CHECKED - 0.3) is False
+
+
+def test_input_stamped_at_the_gates_check_refuses() -> None:
+    """The lead's ruling on #549: `>=`, fail closed on tick-based stamps."""
+    assert _armed().input_after_check(CHECKED) is True
 
 
 def test_input_after_the_gates_check_is_since_it() -> None:

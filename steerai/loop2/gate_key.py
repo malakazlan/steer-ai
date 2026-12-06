@@ -96,12 +96,14 @@ class GateKeys:
 
     def input_after_check(self, last_input: float) -> bool:
         """[V2.158] (1), AG-01, AG-19: the person's last input (the monitor's, on the act
-        port's clock) came after the gate's last clean input check; True also with no key or
+        port's clock) came at or after the gate's last clean input check; True also with no key or
         no check to compare with (fail closed). Input before the check, the answer key among
         it, never counts here: the gate judged it ([V2.90] (3))."""
         if self._record is None or self._checked_at is None:
             return True
-        return last_input > self._checked_at
+        # `>=`, the lead's ruling on #549: the clock and the monitor's stamps tick, so input
+        # stamped at the check's own instant may have come after it (fail closed)
+        return last_input >= self._checked_at
 
     def take(self, dispatch: Dispatch, target: Element) -> bool:
         """True when this act may go: a key armed for exactly the dispatch's action key on
