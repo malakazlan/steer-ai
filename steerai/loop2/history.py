@@ -130,7 +130,14 @@ def is_cause(detail: object) -> TypeGuard[Cause]:
     return isinstance(detail, str) and detail in ACT_CAUSES
 
 
-RefusalWord = ValidateToken | RunnerRefusal | PolicyRefusal | StrictRefusal | CommitToken
+Step4Refusal = Literal["before_not_ready", "commit_target_unnamed"]
+"""Packet 4c.4 D5, D8: the runner's own refusals before a step 4 ask: the page the record's
+before would hold is not ready ([V2.102] SC-10, [V2.103] Q6, world), and an R2 or R3 target with
+no name ([V2.93] Q2, a limit standing on the subgoal). Apart from `RunnerRefusal`, so step 3's
+legend and vocabulary pins stay as they are."""
+RefusalWord = (
+    ValidateToken | RunnerRefusal | PolicyRefusal | StrictRefusal | CommitToken | Step4Refusal
+)
 """#349: a refusal token, by the producers' own Literals ([V2.49]: an enum)."""
 ClaimWord = ClaimCheck | ClaimToken | RunnerClaim | Step4Claim
 """#349: a claim result: the step 3 checks', step 4's tiers', and the runner's (both steps)."""
@@ -147,6 +154,8 @@ def _words(annotation: object) -> frozenset[str]:
 
 
 REFUSAL_TOKENS: Final = _words(RefusalWord)
+STEP4_REFUSALS: Final = _words(Step4Refusal)
+"""[V2.116] GR-17: the runner's step-4-only refusals, kept out of stage 1's declared sets."""
 """#347 re-review, #349: every refusal token a history line may carry (`Refused.token`)."""
 CLAIM_RESULTS: Final = _words(ClaimWord)
 """Every claim result a history line may carry (`ClaimResult.result`)."""

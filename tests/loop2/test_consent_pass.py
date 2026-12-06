@@ -179,9 +179,11 @@ def test_a_type_under_a_send_subgoal_is_not_a_send() -> None:
 
 
 def test_a_raised_send_checks_its_record() -> None:
+    """[V2.116] GR-05 amends this pin: the send is declared under a subgoal frozen as the send
+    (under a commit-`none` subgoal it is `commit_conflict` now)."""
     assert (
         commit_refusal(
-            subgoal_commit="none",
+            subgoal_commit="send",
             prior=(),
             action_commit="send",
             verb="click",

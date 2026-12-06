@@ -57,12 +57,14 @@ def refusal(
     raised_by: WordClass | None = None,
     pending: Sent | None = TYPED,
     submits_pending: bool = False,
+    key: str | None = None,
 ) -> str | None:
     return commit_refusal(
         subgoal_commit=subgoal,
         prior=prior,
         action_commit=action,
         verb=verb,
+        key=key,
         raised_by=raised_by,
         params={"text": TEXT},
         pending=pending,
@@ -87,13 +89,49 @@ def test_a_declared_send_submitting_the_pending_text_takes_the_send_checks() -> 
     )
 
 
-@pytest.mark.parametrize("verb", ["click", "press", "check"])
+@pytest.mark.parametrize("verb", ["click", "press"])
 def test_a_deny_word_raise_with_commit_none_is_commit_undeclared(verb: str) -> None:
     assert refusal(verb=verb, raised_by="deny") == "commit_undeclared"
 
 
+@pytest.mark.parametrize("verb", ["check", "uncheck", "select", "choose", "expand", "collapse"])
+def test_a_deny_word_raise_on_a_state_verb_is_asked_not_refused(verb: str) -> None:
+    """[V2.113] (e), [V2.115] (2) amend the 4c.2 pin that refused a deny word on `check`: on a
+    state verb an ask is consent and nothing dispatches without a yes."""
+    assert refusal(verb=verb, raised_by="deny") is None
+
+
+@pytest.mark.parametrize("subgoal", ["none", "submit"])
+def test_a_send_declared_under_a_subgoal_not_frozen_as_that_send_is_commit_conflict(
+    subgoal: Commit,
+) -> None:
+    """[V2.116] GR-05: a send may be declared only under a subgoal frozen as that send (two
+    kinds on one subgoal are a conflict before the step limit)."""
+    assert refusal(subgoal=subgoal, action="send", verb="click") == "commit_conflict"
+
+
+@pytest.mark.parametrize(
+    ("verb", "key", "refused"),
+    [
+        ("click", None, False),
+        ("press", "Enter", False),
+        ("press", "Space", True),
+        ("press", None, True),
+        ("type", None, True),
+        ("check", None, True),
+        ("choose", None, True),
+    ],
+)
+def test_a_send_is_declared_only_on_a_click_or_an_enter(
+    verb: str, key: str | None, refused: bool
+) -> None:
+    """[V2.116] GR-14."""
+    got = refusal(subgoal="send", action="send", verb=verb, key=key)
+    assert got == ("commit_conflict" if refused else None)
+
+
 def test_a_deny_word_raise_with_a_declared_send_and_a_typed_param_is_allowed() -> None:
-    assert refusal(raised_by="deny", action="send", subgoal="send") is None
+    assert refusal(raised_by="deny", action="send", subgoal="send", key="Enter") is None
 
 
 def test_a_caution_raise_without_a_word_class_is_not_refused() -> None:

@@ -162,9 +162,15 @@ TAUGHT: Final[Mapping[str, Taught]] = {
 
 EXCLUDED: Final[Mapping[str, str]] = {
     "done_already": "step 4: only `consent.gate_pass` gives it; the runner never calls it",
-    "commit_conflict": "step 4: only `consent.commit_refusal` gives it; the runner never calls it",
-    "send_not_typed": "step 4: only `consent.commit_refusal` gives it; the runner never calls it",
 }
+TAUGHT_S4: Final[Mapping[str, str]] = {
+    "commit_conflict": "refused:commit_conflict: two commit kinds in one subgoal, a send "
+    "declared under a subgoal not declared as that send, a send declared on anything but a "
+    "click or an Enter",
+    "send_not_typed": "refused:send_not_typed: the field does not hold that param as you typed",
+}
+"""4c.4c1: the commit refusal's step 4 model faults, taught by the step 4 rules only (the runner
+calls `consent.commit_refusal` at step 4 alone)."""
 """All three are step 4 tokens, taught when the runner calls the gate (4c.4c; the tripwire below
 fails then). `consent.effective_commit` (4c.4b) gives none of them: two commits there are an
 internal fault, raised, never a refusal. `done_already` is a `model` fault by [V2.74]
@@ -178,7 +184,7 @@ def _model_faults() -> set[str]:
 
 
 def test_every_model_fault_is_taught_or_excluded_with_a_reason() -> None:
-    untaught = sorted(_model_faults() - set(TAUGHT) - set(EXCLUDED))
+    untaught = sorted(_model_faults() - set(TAUGHT) - set(TAUGHT_S4) - set(EXCLUDED))
     assert untaught == [], f"no rule or schema line tells the model: {untaught}"
 
 
@@ -198,8 +204,14 @@ def test_each_entry_is_really_in_the_prompt_or_the_schema(token: str) -> None:
         assert taught(), token
 
 
-GATE_CALLS: Final = frozenset({"gate_pass", "commit_refusal"})
-"""The consent functions that give the excluded tokens."""
+GATE_CALLS: Final = frozenset({"gate_pass"})
+"""The consent function that gives the excluded token (4c.4c1: `commit_refusal` is called and its
+tokens are taught, `TAUGHT_S4`)."""
+
+
+@pytest.mark.parametrize("token", sorted(TAUGHT_S4))
+def test_each_step_4_entry_is_in_the_step_4_rules(token: str) -> None:
+    assert TAUGHT_S4[token] in SYSTEM_RULES_S4, token
 
 
 def test_the_step_4_exclusions_hold_only_while_the_runner_calls_no_gate_function() -> None:
@@ -347,3 +359,13 @@ def test_every_standard_tier_claim_result_is_explained_in_the_step_4_prompt() ->
     unexplained = sorted(t for t in STANDARD_TIER if not re.search(rf"\b{t}\b", legend))
     assert unexplained == [], f"no meaning line in the step 4 prompt: {unexplained}"
     assert {"input_echo", "too_short", "standard_only"} <= STANDARD_TIER
+
+
+def test_every_token_the_step_4_path_refuses_with_has_a_legend_line() -> None:
+    """[V2.115] (4), [V2.116] GR-18: tripwire, whatever each token's kind."""
+    from steerai.loop2.consent import CommitToken  # noqa: PLC0415
+    from steerai.loop2.history import Step4Refusal  # noqa: PLC0415
+
+    tokens = _words(CommitToken) | _words(Step4Refusal)
+    named = {t for t in tokens if re.search(rf"(?<![a-z_]){t}(?![a-z_])", SYSTEM_RULES_S4)}
+    assert sorted(tokens - named) == []  # `not_in_step` is step 3's own "Not allowed here" line

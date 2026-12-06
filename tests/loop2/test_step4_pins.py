@@ -20,8 +20,10 @@ def _sha(text: str) -> str:
 
 
 # Guards the step 4 decide rules (controller-s4-1); a change needs a new version. Re-pinned in
-# #530 under [V2.108] (one line, still s4-1: nothing ran on it).
-SYSTEM_RULES_S4 = "50b96934dad430e54d2fae008cf3e1e2e4940987b270f8b7797c2374a8d2d410"
+# #530 under [V2.108] (one line) and in 4c.4c1 (the commit refusal legend, [V2.115] (4),
+# [V2.118] (4)); still s4-1:
+# nothing ran on it.
+SYSTEM_RULES_S4 = "931dbf131d9d52b382374efcb36f8c140ea1ff292d8e26066b1069a86941bc21"
 # Guards the step 4 audit rules (audit-s4-1); a change needs a new version.
 AUDIT_RULES_S4 = "b67e3210f004caaace499315adf0fc317adaa13352aa728c0269f7abcea58ee6"
 # Guards the step 4 Decision schema of the first and of a later turn as the prompt shows it.

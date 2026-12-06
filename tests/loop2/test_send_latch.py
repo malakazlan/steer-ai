@@ -91,6 +91,10 @@ def _run_step(world: World, step: int) -> TaskOutcome:
     return _run(world, step=step, goal=REPLY_GOAL)
 
 
+_TOKEN = {3: "not_in_step", 4: "commit_undeclared"}
+"""[V2.120] (1): a latch refusal reads `not_in_step` at step 3, `commit_undeclared` at step 4."""
+
+
 def _refused(outcome: TaskOutcome) -> dict[str, int]:
     return dict(outcome.refusals)
 
@@ -106,7 +110,7 @@ def test_gr01_a_partial_read_with_another_top_document_keeps_the_quarantine(step
     world.later = _new_document(_compose(), stable=False)
     outcome = _run_step(world, step)
     assert _sent(world) == ["type"]
-    assert _refused(outcome) == {"not_in_step": 1}
+    assert _refused(outcome) == {_TOKEN[step]: 1}
     if step == 4:  # GR-01 keeps the record, so the submit rule names it by span first
         assert _guards(outcome) == {"span": 1}
 
@@ -117,7 +121,7 @@ def test_gr02_an_emptied_composer_keeps_the_quarantine(step: int) -> None:
     world.cleared[MESSAGE.runtime_id] = 1
     outcome = _run_step(world, step)
     assert _sent(world) == ["type"]
-    assert _refused(outcome) == {"not_in_step": 1}
+    assert _refused(outcome) == {_TOKEN[step]: 1}
 
 
 def test_gr02_a_re_mounted_composer_keeps_the_quarantine() -> None:
@@ -295,7 +299,7 @@ def test_a_verified_retype_with_another_span_never_lifts_the_latch(step: int) ->
     world = _then(TYPE_SEND, retype, CLICK_ICON, read_backs=[True, True], subs=subs)
     outcome = _run_step(world, step)
     assert _sent(world) == ["type", "type"]
-    assert _refused(outcome) == {"not_in_step": 1}
+    assert _refused(outcome) == {_TOKEN[step]: 1}
 
 
 @pytest.mark.parametrize("step", [3, 4])
@@ -306,7 +310,7 @@ def test_a_wait_goes_out_while_latched_with_no_pending_record(step: int) -> None
     world.cleared[MESSAGE.runtime_id] = 1
     outcome = _run_step(world, step)
     assert _sent(world) == ["type", "wait"]
-    assert _refused(outcome) == {"not_in_step": 1}
+    assert _refused(outcome) == {_TOKEN[step]: 1}
 
 
 def test_gr13_an_r2_type_at_the_focus_while_latched_is_refused_at_step_4() -> None:
@@ -329,7 +333,7 @@ def test_an_undelivered_type_latches_with_the_composer_emptied(step: int) -> Non
     world.cleared[MESSAGE.runtime_id] = 1
     outcome = _run_step(world, step)
     assert _sent(world) == ["type"]
-    assert _refused(outcome) == {"not_in_step": 1}
+    assert _refused(outcome) == {_TOKEN[step]: 1}
 
 
 def test_gr01_changes_a_task_with_no_send_too() -> None:
@@ -399,7 +403,7 @@ def test_sl01_a_choose_whose_option_holds_the_send_words_is_refused(step: int) -
     )  # fmt: skip
     outcome = _run_step(world, step)
     assert _sent(world) == ["click"]  # the choose never went out, so nothing latched
-    assert _refused(outcome) == {"not_in_step": 1}
+    assert _refused(outcome) == {_TOKEN[step]: 1}
     if step == 4:
         assert _guards(outcome) == {"target_name": 1}
 
@@ -508,3 +512,14 @@ def test_sl22_a_type_and_a_click_in_one_decision(step: int) -> None:
     )
     _run_step(world, step)
     assert _sent(world) == ["type"]
+
+
+def test_gr13_latch_refusals_are_counted_by_why_on_the_step_4_outcome() -> None:
+    """[V2.120] known limit closed in 4c.4c1: the step 4 outcome counts latched R2 refusals by
+    the rule that set the tier."""
+    world = _then(TYPE_SEND, act("type", target=ODD.id, param="text", subgoal="s2"),
+                  screen=_with_odd())  # fmt: skip
+    world.later = dataclasses.replace(_with_odd(), focus=ODD.runtime_id)
+    outcome = _run_step(world, 4)
+    assert isinstance(outcome, Step4Outcome)
+    assert dict(outcome.latched_high) == {"parent_unread": 1}

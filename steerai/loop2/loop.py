@@ -776,6 +776,26 @@ class Step4Outcome(TaskOutcome):
     not_settled: int = 0
     """[V2.105] CR-06: content_present claims not judged because the listing was not a stable,
     settled full read (`not_settled`, no strike)."""
+    latched_high: tuple[tuple[str, int], ...] = ()
+    """[V2.118] (1), [V2.120]: latch refusals of an act at R2 or above (GR-13), by the rule that
+    set its tier (`RiskWhy`), in the order first seen."""
+    state_verb_deny: int = 0
+    """[V2.113] (e), [V2.116] GR-19: state-verb actions with a deny-word raise and no commit
+    declared that passed every refusal toward the ask (asked in 4c.4c2, counted now)."""
+    send_types: tuple[tuple[str, int], ...] = ()
+    """[V2.129] (2), [V2.130] (2): the send's own typing into a send-class-raised target, by
+    result (`allowed`, or why it stayed `commit_undeclared`: `runner.SendTypeWhy`)."""
+    send_conflicts: tuple[tuple[str, int], ...] = ()
+    """[V2.116] GR-07, [V2.129] (3), [V2.130] (7), (8): declared sends refused
+    `commit_conflict` for their target or a control beside an Enter-send, by why
+    (`runner.SendConflict`)."""
+    unbound_sends: tuple[tuple[str, int], ...] = ()
+    """[V2.115] (1), [V2.116] GR-04, [V2.129] (3)-(5): declared sends refused because the send
+    would not carry only its own text from its own field, by why (`runner.UnboundWhy`), in the
+    order first seen."""
+    unnamed_targets: int = 0
+    """[V2.93] Q2, packet 4c.4 D8: R2 or R3 actions refused because their target has no name (no
+    action key): decides later whether an automation id can serve as identity."""
     commit_guards: tuple[tuple[str, int], ...] = ()
     """[V2.106], [V2.108]: actions refused `not_in_step` by a send-text guard, by its rule:
     `subgoal`, `span`, `span_shared` (a submit of a commit's text), `latched` ([V2.116]: any act
@@ -922,6 +942,7 @@ RiskWhy = Literal[
     "enter_other",
     "submit_rule",
     "commit_text",
+    "query_caution",
 ]
 """[V2.67] D: the rule of `action_risk` that set the final tier (the first to reach it, in
 rule order): the declared commit, the state verbs' R1 floor, v1's deny, control, consent
@@ -953,6 +974,9 @@ class RiskVerdict:
     fired), decided by the same call; the watch holds it as a submit."""
     why: RiskWhy | None = None
     """[V2.67] D: the rule that set `risk`; None at R0 with nothing raised."""
+    deny: Risk = "R0"
+    """[V2.17] item 1: the tier v1's deny, control, consent and billing patterns alone raise the
+    action to (`gate.deny_tier_of`); the step 4 commit refusal reads it (`commit_refusal`)."""
     commit_text: CommitText | None = None
     """[V2.106], [V2.108]: the action declares no commit, was rated below R2 by every other rule,
     and may submit a field's pending text that is a commit's (`query.commit_text`): raised to
@@ -966,6 +990,7 @@ _COMMIT_TEXT_ORDER: Final[tuple[CommitText, ...]] = ("subgoal", "span", "span_sh
 
 @dataclass
 class _Tally:
+    query_field: bool = False
     risk: Risk = "R0"
     why: RiskWhy | None = None
     reasons: set[AskReason] = dataclass_field(default_factory=set)
@@ -1055,6 +1080,7 @@ def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, k
         trigger=kind in TRIGGER_CLASSES,
         submit=kind == "enter_field" or tally.submit_parent is not None,
         why=tally.why,
+        deny=deny,
         commit_text=flagged,
     )
 
@@ -1135,6 +1161,12 @@ def _deny(action: ActionDoc, element: Element, observed: Observed, scoping: str)
     return _highest(*tiers)
 
 
+def deny_facts(action: ActionDoc, element: Element, observed: Observed) -> DenyFacts:
+    """The facts v1's deny patterns read for this action on `element`, with the verb whose deny
+    scoping it takes (`_scoping_verb`); read-only ([V2.116] GR-07 reads them again)."""
+    return _deny_facts(action, element, observed, verb=_scoping_verb(action, element))
+
+
 def _deny_facts(action: ActionDoc, element: Element, observed: Observed, *, verb: str) -> DenyFacts:
     return DenyFacts(
         verb=verb,
@@ -1198,6 +1230,7 @@ def _classified(  # noqa: PLR0913 - one submit: the tally, the action, its text 
     roles = observed.aria_roles
     box = recorded.searchbox and roles is not None and roles.get(held.field) == "searchbox"
     still = recorded.in_search_landmark and search_landmark_of(observed, held.field) is not None
+    tally.query_field = tally.query_field or box or still
     goal_span = held.goal_span and state == "held"
     # #314, [V2.32]: the form is scanned only when every other condition still allows a query;
     # otherwise `classify` gives R2 whatever the form holds, and the unscanned facts read true
@@ -1231,7 +1264,11 @@ def _enter(  # noqa: PLR0913 - the tally, the action, its target and the read fa
         )
         return
     held, state = mine
-    tally.raise_to(_classified(tally, action, observed, held, state, denied=denied), "enter_field")
+    tally.query_field = False
+    tier = _classified(tally, action, observed, held, state, denied=denied)
+    # [V2.129] (1): an Enter on a query-class field (a searchbox, or in a search landmark, read
+    # now) that the query rules leave above R1 is the query caution itself
+    tally.raise_to(tier, "query_caution" if tally.query_field else "enter_field")
 
 
 def _submit(  # noqa: PLR0913 - the tally, the action, its target and the read facts
@@ -1262,6 +1299,12 @@ def _submit(  # noqa: PLR0913 - the tally, the action, its target and the read f
         if _ORDER[tier] >= _ORDER["R2"]:
             tally.reasons.add("submit_pending_text")
         tally.raise_to(tier, "submit_rule")
+
+
+def parent_kind(observed: Observed, field: tuple[int, ...]) -> ParentKind:
+    """[V2.25] (b): the field's parent is the Document, a Main landmark, or narrower (read-only;
+    [V2.129] (4) reads it for a send's scope width)."""
+    return _parent_kind(observed, field)
 
 
 def _parent_kind(observed: Observed, field: tuple[int, ...]) -> ParentKind:

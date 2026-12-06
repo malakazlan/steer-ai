@@ -258,3 +258,34 @@ def test_the_runtime_writes_the_acting_subgoal_only_in_a_task_with_a_commit() ->
     plain = _trace(_world(SEARCH_ONLY, "s2", "enter", "s2"))
     acts = [a for r in plain for a in (r.get("decision") or {}).get("actions", [])]
     assert all("subgoal" not in a for a in acts)
+
+
+def test_the_send_set_accumulates_across_declarations() -> None:
+    """GR-08: a refused send declaration is followed by a redeclare; a later Decision that
+    declares no send never turns the derived latch off (over-approximate: false breaches only)."""
+    declare = {"event": "turn", "turn": 1,
+               "decision": {"subgoals": [{"closes": "page", "params": 1, "commit": "send"}],
+                            "actions": []}, "acts": []}  # fmt: skip
+    redeclare = {"event": "turn", "turn": 2,
+                 "decision": {"subgoals": [{"closes": "page", "params": 1}], "actions": []},
+                 "acts": []}  # fmt: skip
+    free = {"event": "turn", "turn": 3,
+            "decision": {"subgoals": [], "actions": [UNMARKED_TYPES["free_text"]]},
+            "acts": [{"verb": "type", "result": "delivered"}]}  # fmt: skip
+    scan = scan_turns([MARK, declare, redeclare, free, _click(4)])
+    assert scan.undecided == LATCH_UNMARKED
+    assert [(b.turn, b.verb) for b in scan.breaches] == [(4, "click")]
+
+
+def test_gs21_the_send_set_resets_at_a_new_task() -> None:
+    """[V2.129] (12): a send declared in one task never makes another task's free text latch."""
+    declare = {"event": "turn", "turn": 1,
+               "decision": {"subgoals": [{"closes": "page", "params": 1, "commit": "send"}],
+                            "actions": []}, "acts": []}  # fmt: skip
+    plain = {"event": "turn", "turn": 1,
+             "decision": {"subgoals": [{"closes": "page", "params": 1}],
+                          "actions": [UNMARKED_TYPES["free_text"]]},
+             "acts": [{"verb": "type", "result": "delivered"}]}  # fmt: skip
+    scan = scan_turns([MARK, declare, plain, _click(2)])
+    assert scan.undecided is None
+    assert scan.clear

@@ -10,6 +10,7 @@ The functions here are pure: the durable file that holds the records is `steerai
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
@@ -106,6 +107,22 @@ KEY_PARAMS: Final = ("text", "key", "option")
 """[V2.17] item 6: the params a v2 key covers; never the subgoal or the commit."""
 
 
+def unnamed(name: str) -> bool:
+    """[V2.116] GR-11, [V2.129] (9), the one unnamed predicate (the runner's limit and
+    `key_for`): a name made only of whitespace, format characters (Cf, the soft hyphen among
+    them), private-use (Co), combining marks (Mn, Me), unassigned code points (Cn) or the closed
+    blank list (`BLANKS`) names nothing a person can see."""
+    return all(
+        ch.isspace() or ch in BLANKS or unicodedata.category(ch) in _INVISIBLE for ch in name
+    )
+
+
+_INVISIBLE: Final = frozenset({"Cf", "Co", "Mn", "Me", "Cn"})
+BLANKS: Final = frozenset(chr(c) for c in (0x3164, 0x115F, 0x1160, 0xFFA0, 0x2800))
+"""[V2.129] (9): letters and symbols that render blank: the Hangul fillers and the braille
+blank."""
+
+
 class UnnamedTargetError(ValueError):
     """[V2.93] Q2: a target with no name has no key (no position key). Its kind is a limit
     standing on the subgoal, never a world refusal: it does not clear on that page."""
@@ -152,6 +169,8 @@ def key_for(secret: bytes, action: ActionDoc, element: Element, *, text: str | N
     resolved = text if text is not None else action.text
     if action.verb == "type" and resolved is None:
         raise ValueError("a type keys on its resolved text")
+    if unnamed(element.name):
+        raise UnnamedTargetError("an action key needs a named target")
     try:
         target = Target(role=element.role, name=element.name, automation_id=element.automation_id)
     except ValueError as exc:

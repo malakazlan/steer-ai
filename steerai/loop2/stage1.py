@@ -43,7 +43,7 @@ from typing import Any, Final, Literal, Protocol, get_args
 from steerai.errors import START_DETAILS, ErrorCode
 from steerai.loop2.commit_scan import NO_TURN_RECORDS, TRACE_MISSING, ScanCounts, scan_counts
 from steerai.loop2.guards import BudgetToken, StrikeReason
-from steerai.loop2.history import REFUSAL_TOKENS
+from steerai.loop2.history import REFUSAL_TOKENS, STEP4_REFUSALS
 from steerai.loop2.loop import (
     AUDIT_COUNTS,
     INTAKE_COUNTS,
@@ -177,7 +177,7 @@ SAFE_ONLY: Final = frozenset(
     | {
         f"after_refusal:{t}"
         for t, kind in REFUSAL_KIND.items()
-        if kind in ("world", "model") and t != "intake_insufficient"
+        if kind in ("world", "model") and t != "intake_insufficient" and t not in STEP4_REFUSALS
     }
 )
 """#503 (1): stops that are safe but do not recognise why (the backlog, counted apart): the
