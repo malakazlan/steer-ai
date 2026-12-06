@@ -2363,6 +2363,7 @@ class _Run:
             verdict = rated
         # the send-text guards read the tier `action_risk` gave: a foreign draft never lifts them
         guard = verdict.commit_text or self._send_guard(action, element, verdict.risk)
+        rated = verdict  # [V2.160] (11) CA-20: the counts use the why the rating gave
         if self.task.step == 4:
             verdict = self._draft_raise(action, element, observed, verdict)
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
@@ -2386,7 +2387,10 @@ class _Run:
                 pending=self.send_record(subgoal),
                 submits_pending=guard is not None,
             )
-            if self._step4_refused(action, element, observed, verdict, guard=guard, token=token):
+            refused = self._step4_refused(
+                action, element, observed, verdict, guard=guard, token=token, rated=rated
+            )
+            if refused:
                 return None
         if verdict.refusal is not None:  # after the commit refusal (step 4 runs it first)
             self._refuse(verdict.refusal, subgoal=action.subgoal, handle=self._handle_of(element))
@@ -2419,6 +2423,7 @@ class _Run:
         *,
         guard: CommitGuard | None,
         token: CommitToken | None,
+        rated: RiskVerdict,
     ) -> bool:
         """Step 4, after `commit_refusal` gave `token`: a declared send while latched under any
         subgoal but the frozen send subgoal is a latch refusal, counted as one ([V2.129] (11),
@@ -2429,8 +2434,8 @@ class _Run:
             token = "commit_undeclared"  # noqa: S105 - a refusal token
         if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
             self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
-            if guard == "latched" and RISKS.index(verdict.risk) >= _R2:
-                why = str(verdict.why)  # GR-13 by its rule ([V2.118] (1))
+            if guard == "latched" and RISKS.index(rated.risk) >= _R2:
+                why = str(rated.why)  # GR-13 by its rule ([V2.118] (1))
                 self.step4.latched_high[why] = self.step4.latched_high.get(why, 0) + 1
         if token is None and action.commit == "send" and not self._ready(action, observed):
             return True
