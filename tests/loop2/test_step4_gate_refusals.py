@@ -695,7 +695,7 @@ def test_the_r2_routes_are_a_closed_table_keyed_by_why() -> None:
 
     assert set(ASK_ROUTES) == set(get_args(RiskWhy))
     assert {why for why, route in ASK_ROUTES.items() if route is not None} == {
-        "commit_declared", "deny_pattern", "query_caution",
+        "commit_declared", "deny_pattern", "query_caution", "foreign_draft",
     }  # fmt: skip
 
 

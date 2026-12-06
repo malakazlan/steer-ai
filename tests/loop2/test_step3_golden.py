@@ -266,6 +266,11 @@ STEP_4_METHODS = (
     (runner._Run, "_check_gate_budgets"),
     # 4c.4c2c: the caution asks (packet c2c E1)
     (runner._Run, "_close_caution"),
+    (runner._Run, "_editable"),
+    (runner._Run, "_draft_raise"),
+    (runner._Run, "_foreign_in_scope"),
+    (runner._Run, "_text_in_document"),
+    (runner._Run, "_list_open"),
 )
 """[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 

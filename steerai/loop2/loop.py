@@ -895,6 +895,12 @@ class Step4Outcome(TaskOutcome):
     url_unread: int = 0
     """[V2.145] (1): gate recomputes refused because the address was not read on the request's
     read or the fresh one (a navigation would be invisible)."""
+    foreign_drafts: int = 0
+    """[V2.118] (11) GR-03, packet c2c O26: named activations raised to R2 (`foreign_draft`,
+    asked) by a foreign or unread draft, or a secure field, in their [V2.22] submit scope."""
+    unnamed_drafts: int = 0
+    """[V2.122] SL-03/SL-04, [V2.135] Q12: unnamed activations raised to R2 while a field of
+    their scope Document held text (refused `commit_target_unnamed`, never asked)."""
 
 
 def type_refusal(
@@ -1037,11 +1043,14 @@ RiskWhy = Literal[
     "submit_rule",
     "commit_text",
     "query_caution",
+    "foreign_draft",
 ]
 """[V2.67] D: the rule of `action_risk` that set the final tier (the first to reach it, in
 rule order): the declared commit, the state verbs' R1 floor, v1's deny, control, consent
 and billing patterns (`gate.deny_tier_of`, one tier for its four classes), a parent the
-snapshot does not hold, a type into a secure field, an Enter, or the submit rule."""
+snapshot does not hold, a type into a secure field, an Enter, or the submit rule. Step 4
+only, raised by the runner after `action_risk` (packet c2c O26, O27): `foreign_draft`, an
+activation with text Steer did not type, or a field of unknown fill state, in its scope."""
 ParentKind = Literal["document", "main", "narrower"]
 PARENT_KINDS: Final[tuple[ParentKind, ...]] = get_args(ParentKind)
 Held = Literal["held", "changed", "unread"]

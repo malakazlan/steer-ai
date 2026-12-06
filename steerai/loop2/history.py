@@ -130,11 +130,14 @@ def is_cause(detail: object) -> TypeGuard[Cause]:
     return isinstance(detail, str) and detail in ACT_CAUSES
 
 
-Step4Refusal = Literal["before_not_ready", "commit_target_unnamed", "done_other_content"]
+Step4Refusal = Literal[
+    "before_not_ready", "commit_target_unnamed", "done_other_content", "suggestions_open"
+]
 """Packet 4c.4 D5, D8: the runner's own refusals before a step 4 ask: the page the record's
 before would hold is not ready ([V2.102] SC-10, [V2.103] Q6, world), and an R2 or R3 target with
 no name ([V2.93] Q2, a limit standing on the subgoal); 4c.4c2b: a done send key asked again
-with other content ([V2.93] Q6, a limit with its own token). Apart from `RunnerRefusal`, so step 3's
+with other content ([V2.93] Q6, a limit with its own token); 4c.4c2c: a focus while the focused
+field's suggestion list is open ([V2.125] FH-07, world). Apart from `RunnerRefusal`, so step 3's
 legend and vocabulary pins stay as they are."""
 RefusalWord = (
     ValidateToken | RunnerRefusal | PolicyRefusal | StrictRefusal | CommitToken | Step4Refusal

@@ -152,6 +152,8 @@ class Gate:
     during_ask: Callable[[World], None] | None = None
     during_goal: Callable[[World], None] | None = None
     during_keys: Callable[[World], None] | None = None
+    editable: dict[tuple[int, ...], bool | None] = field(default_factory=dict)
+    """Packet c2c O29: each element's live editability read, by RuntimeId (missing: unread)."""
     kill_on: str | None = None
     """Packet E5: the person's kill arrives at this point (`goal_check`, `keys`, `write`,
     `acting`, `act`, `watch`): from then on `interrupted` reads `killed`; at `act` and `watch`
@@ -223,7 +225,7 @@ class Gate:
             input_since_answer=self._input,
             foreground=self._front,
             same_foreground=self._same,
-            read_editable=lambda _element: None,
+            read_editable=lambda element: self.editable.get(element.runtime_id),
         )
 
     def full(self) -> Ports:

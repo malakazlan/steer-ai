@@ -284,7 +284,8 @@ def test_the_scanner_counts_latch_refusals_and_gr13_by_why() -> None:
     outcome = run_task(dataclasses.replace(task(), goal=REPLY_GOAL, step=4), ports)
     scan = scan_turns(records)
     assert _guards(outcome)["latched"] == scan.latched_refusals == 2
-    assert scan.latched_high_by_why == {"parent_unread": 1}
+    # 4c.4c2c (SL-03): the unnamed icon clicked with the send's text in the page is R2 too
+    assert scan.latched_high_by_why == {"parent_unread": 1, "foreign_draft": 1}
 
 
 # ---- #537 review: the tester's tests, GR-01 without a send, an unknown subgoal ---------------

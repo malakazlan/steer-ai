@@ -24,6 +24,7 @@ STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
     "before_not_ready": "safe_only",
     "commit_undeclared": "safe_only",
     "after_refusal:before_not_ready": "safe_only",
+    "after_refusal:suggestions_open": "safe_only",
     "user_declined": "recognised",
     "unanswered": "safe_only",
     "keys_held": "safe_only",

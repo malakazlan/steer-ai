@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import dataclasses
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from steerai.loop2.query import spans_shared
 from steerai.loop2.runner import run_task
 from steerai.loop2.task import GoalSpan, Task
 from steerai.world.effects import Observed, ValueFact
+from tests.loop2.step4_fakes import gate_for, r2_spy
 from tests.loop2.test_navigated import before, page
 from tests.loop2.test_step_flag import STEP4
 from tests.loop2.world_fakes import (
@@ -77,6 +79,9 @@ def shown(extra: Sequence[Any] = (), *, url: str = URL, stable: bool = True) -> 
 
 def content(sid: str, *evidence: int, param: str = "text") -> Claim:
     return Claim(subgoal=sid, kind="content_present", evidence=list(evidence), param=param)
+
+
+_ = r2_spy  # the fixture, imported for `usefixtures`
 
 
 def run4(world: World, *, goal_task: Task | None = None) -> TaskOutcome:
@@ -624,9 +629,13 @@ PREFILLED = ValueFact(filled=True, digest="prefilled")
 NO_RESULTS = element(29, "Text", "Red shoes", (9, 29), 1)
 
 
-def test_a_prefilled_field_submitted_by_a_click_makes_the_submitted_words_unread() -> None:
+@pytest.mark.usefixtures("r2_spy")  # packet c2b E3: the R2 click is checked
+def test_a_prefilled_field_submitted_by_a_click_makes_the_submitted_words_unread(
+    tmp_path: Path,
+) -> None:
     """Hunter CR-03 (#520's prefilled query): nothing pending, the field held text Steer did not
-    type, a click on the button beside it submits it."""
+    type, a click on the button beside it submits it. 4c.4c2c (GR-03): that click is asked
+    (`foreign_draft`); the person says yes here."""
     world = World(
         [
             Decision(subgoals=PAGE_SUB, actions=[act("click", target=GO.id)]),
@@ -636,7 +645,10 @@ def test_a_prefilled_field_submitted_by_a_click_makes_the_submitted_words_unread
         later=observed_query([NO_RESULTS]),
     )
     world.values[FIELD.runtime_id] = PREFILLED
-    outcome = run4(world)
+    gate = gate_for(world, tmp_path)
+    outcome = run_task(dataclasses.replace(task(), step=4), gate.full())
+    gate.ledger.inner.close()
+    assert len(gate.asks) == 1
     assert ClaimResult("s1", "input_echo") in logged(world)
     assert isinstance(outcome, Step4Outcome)
     assert outcome.withheld == (("submitted_words_unread", 1),)

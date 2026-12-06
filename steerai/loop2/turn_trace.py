@@ -224,7 +224,7 @@ def _words(*literals: object) -> frozenset[str]:
     return frozenset(w for lit in literals for w in get_args(lit))
 
 
-AskRoute = Literal["declared_send", "query_caution_enter", "state_verb_deny"]
+AskRoute = Literal["declared_send", "query_caution_enter", "state_verb_deny", "foreign_draft"]
 """[V2.116] GR-12: the routes by which an R2 action reaches the person's ask
 (`runner.ASK_ROUTES`)."""
 GateEndToken = RefusalToken | EndReason | Literal["dispatched"]
