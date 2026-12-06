@@ -154,8 +154,19 @@ MULTI_THINGS: Final = (
     ("unclear_thing", (("field_holds", False, 1), ("unclear", False, 0))),
     ("page_thing", (("field_holds", False, 1), ("page_shows", False, 0))),
     ("two_closed", (("field_holds", True, 1), ("state_selected", False, 2))),
-)
-"""The multi-thing cases, on a value line on a named field and a selected state line."""
+    ("second_fails", (("field_holds", True, 1), ("state_on", False, 2))),
+    ("first_fails", (("state_on", False, 1), ("state_selected", False, 2))),
+    ("unclear_then_page", (("unclear", False, 0), ("page_shows", False, 0))),
+    ("page_then_unclear", (("page_shows", False, 0), ("unclear", False, 0))),
+    ("last_of_three_fails",
+     (("field_holds", True, 1), ("state_selected", False, 2), ("state_on", False, 3))),
+    ("three_closed",
+     (("field_holds", True, 1), ("state_selected", False, 2), ("state_off", False, 3))),
+)  # fmt: skip
+"""The multi-thing cases, on three lines: a value on a named field, a selected state, an off
+state. Principal re-review of #553: with them, a change to any one branch of the rule (which
+things the per-thing check reads, the order of the unclear and page_shows checks) moves the
+digest; each such mutant is a test."""
 
 
 def intake_rule_table() -> list[dict[str, Any]] | None:  # Any: JSON rows
@@ -186,8 +197,8 @@ def intake_rule_table() -> list[dict[str, Any]] | None:  # Any: JSON rows
         for line in RULE_LINES
         for subgoal in (1, 0)
     ]
-    pair = (RULE_LINES[0], (2, *RULE_LINES[4][1:]))
-    rows.extend(row(case, things, pair) for case, things in MULTI_THINGS)
+    three = (RULE_LINES[0], (2, *RULE_LINES[4][1:]), (3, *RULE_LINES[3][1:]))
+    rows.extend(row(case, things, three) for case, things in MULTI_THINGS)
     return rows
 
 
