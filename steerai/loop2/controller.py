@@ -284,11 +284,11 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "other actions code rates as risky, are asked of the person first; a no ends the task. "
         "refused:suggestions_open: a suggestion list is open in the focused field and a focus "
         "elsewhere could pick from it; close the list first. "
-        "refused:done_already: that send was already made; never send it again. "
+        "refused:done_already: that action was already made; never make it again. "
         "refused:done_other_content: that control already sent other text; stop with blocked. "
         "refused:screen_changed_during_ask, refused:not_foreground, refused:keys_held: the "
         "page or the window changed, or a key was still held, while the person was asked; "
-        "nothing was sent; declare the send again to be asked again.\n",
+        "nothing was done; try the action again to be asked again.\n",
     ),
 )
 """The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present

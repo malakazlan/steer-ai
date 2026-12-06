@@ -740,3 +740,12 @@ def test_every_caution_route_requires_commit_none(verb: str, why: str) -> None:
     kw: dict[str, Any] = {"key": "Enter"} if verb == "press" else {"target": 1}
     assert _ask_route(act(verb, commit="submit", **kw), verdict) is None
     assert _ask_route(act(verb, **kw), verdict) is not None
+
+
+def test_the_gate_legend_does_not_speak_only_of_sends() -> None:
+    """[V2.160] (11) CA-19: done_already and the ask refusals now meet caution acts too."""
+    from steerai.loop2.controller import SYSTEM_RULES_S4  # noqa: PLC0415 - one test
+
+    assert "never send it again" not in SYSTEM_RULES_S4
+    assert "declare the send again to be asked again" not in SYSTEM_RULES_S4
+    assert "refused:done_already: that action was already made" in SYSTEM_RULES_S4
