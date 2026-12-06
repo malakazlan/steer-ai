@@ -1553,10 +1553,15 @@ def _class_outcomes(
 ) -> tuple[tuple[str, bool, int], ...] | None:
     """[V2.174] (3), IA-12: the intake's class document, read again from the one reply the port
     parsed by the same strict parser (the product port keeps its signature and the runner is
-    untouched), as closed tokens and integers; None with no single reply or no declared set."""
+    untouched), as closed tokens and integers; None with no single reply, no declared set, or a
+    reply that does not parse (never raised: inside `recorded_judge` it would read as a port
+    error)."""
     if len(replies) != 1 or declared is None:
         return None
-    doc = controller.parse_intake_class(replies[0], len(declared))
+    try:
+        doc = controller.parse_intake_class(replies[0], len(declared))
+    except ControllerError:
+        return None
     return tuple((o.kind, o.named_field, o.subgoal) for o in doc.outcomes)
 
 
