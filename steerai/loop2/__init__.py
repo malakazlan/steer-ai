@@ -32,6 +32,7 @@ def ready(step: int) -> bool:
         history,
         identity_cost,
         ime_gate,
+        intake_blind3_diag,
         intake_candidates_diag,
         listing,
         live_world,
