@@ -18,6 +18,23 @@ the composer's subtree digest for its exemption, the bound window by handle and 
 clock, and that the scope Document is still listed. The window list and an outside dialog are
 judged on the full reads only (a poll report always has `windows` unread); the landmark test,
 the evidence and the composer rule on the final full read only.
+
+[V2.183] (1): v1's appeared-template is anchored at the THREAD CONTAINER (the parent of the
+outermost evidence, above any new unnamed wrapper), which must have been in the before, still
+hold something it held then, not hold the sent field, and sit in the recorded landmark; inside
+it T1's rules hold unchanged, so a flat thread (a label after the bubble in the same container)
+is still `scope_shifted`. Outside it only the extra-effect rule applies, on every read.
+RECORDED LIMITS of that: outside the container an element that VANISHED, a REORDERED list, an
+UNNAMED mark (an error icon with no name) and a bubble inserted into an older container that is
+a reply thread are not seen. [V2.183] (2): a quiet final report is accepted only where the
+observer itself looked away (`effects.exemption`).
+
+FIXTURE RULE ([V2.183] (6)): only the evidence is exempt, by RuntimeId ([V2.101]), so a bubble's
+own NAMED timestamp or sent-status child is an extra effect and the send is not proven; the
+exit-bar fixtures leave those out (a thread container already holding messages; the composer
+anywhere in the landmark, a label allowed; a bubble that is an unnamed Group with a Text child,
+or a ListItem without selection support). The bar tests the mechanism, not real applications:
+which layouts they have is unmeasured (the send-shape probe has not been run).
 """
 
 from __future__ import annotations
