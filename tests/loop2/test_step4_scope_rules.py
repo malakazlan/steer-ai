@@ -113,6 +113,7 @@ def test_a_click_with_a_prefilled_field_in_its_form_is_asked_foreign_draft(tmp_p
     gate, outcome = _go(world, tmp_path, answers=["no"])
     (ask,) = gate.asks
     assert "foreign_draft" in ask.reasons
+    assert "draft_filled" in ask.reasons  # [V2.168] (5) CB-06
     assert (ask.verb, ask.target_name, ask.params) == ("click", "Go", {})
     assert (outcome.status, outcome.reason) == ("blocked", "user_declined")
     assert _sent(world) == []
@@ -175,7 +176,9 @@ def test_a_field_of_unknown_fill_state_in_scope_raises_the_click(
     gate, outcome = _go(world, tmp_path, answers=["no"])
     assert len(gate.asks) == 1
     assert "foreign_draft" in gate.asks[0].reasons
-    assert dict(_s4(outcome).foreign_drafts) == {("unread" if unread else "secure"): 1}
+    cause = "unread" if unread else "secure"
+    assert f"draft_{cause}" in gate.asks[0].reasons  # [V2.168] (5) CB-06
+    assert dict(_s4(outcome).foreign_drafts) == {cause: 1}
 
 
 def test_steers_own_verified_text_is_not_a_foreign_draft(tmp_path: Path) -> None:
@@ -474,6 +477,24 @@ def test_an_enter_with_a_foreign_draft_in_its_form_is_asked_foreign_draft(tmp_pa
     (ask,) = gate.asks
     assert "foreign_draft" in ask.reasons
     assert dict(_s4(outcome).foreign_drafts) == {"filled": 1}
+    # [V2.168] (2) CB-02: every Enter route on a field Steer typed into shows Steer's text
+    assert (ask.params.get("text"), ask.params.get("text_from")) == ("red shoes", "request")
+
+
+def test_a_lifted_enter_whose_field_was_rewritten_is_composer_differs(tmp_path: Path) -> None:
+    """[V2.168] (2) CB-02: the same composer check, whichever raise made the Enter R2."""
+    world = _world(act("press", key="Enter", subgoal="s2"),
+                   screen=observed([*QUERY_PAGE, OTHER_FIELD], focus=FIELD.runtime_id),
+                   typed=True)  # fmt: skip
+    world.values[OTHER_FIELD.runtime_id] = DRAFT
+
+    def rewrite(world: World) -> None:
+        world.values[FIELD.runtime_id] = ValueFact(filled=True, digest="autocompleted")
+
+    gate, outcome = _go(world, tmp_path, during_ask=rewrite)
+    assert _sent(world) == ["type"]
+    assert len(gate.asks) == 1
+    assert _refusals(outcome) == {"composer_differs": 1}
 
 
 def test_a_query_enter_with_empty_fields_beside_it_is_not_asked(tmp_path: Path) -> None:
@@ -547,3 +568,13 @@ def test_the_foreign_draft_record_is_written_of_kind_caution(tmp_path: Path) -> 
     (entry,) = gate.ledger.inner._state.entries
     gate.ledger.inner.close()
     assert (entry.record.kind, entry.record.verb, entry.record.digest) == ("caution", "click", None)
+
+
+def test_a_foreign_draft_ask_names_every_cause_present_and_no_other(tmp_path: Path) -> None:
+    """[V2.168] (5) CB-06: one closed token per cause present."""
+    world = _world(CLICK_GO, screen=_page(PASSWORD))
+    world.values[FIELD.runtime_id] = DRAFT
+    gate, _outcome = _go(world, tmp_path, answers=["no"])
+    (ask,) = gate.asks
+    causes = {r for r in ask.reasons if r.startswith("draft_")}
+    assert causes == {"draft_filled", "draft_secure"}

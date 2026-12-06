@@ -863,3 +863,18 @@ def test_a_deny_named_state_verb_whose_group_name_is_unread_is_commit_undeclared
     assert gate.asks == []
     assert _r2(gate.world) == []
     assert dict(outcome.refusals) == {"commit_undeclared": 1}
+
+
+# ---- [V2.168] (2) CB-03, (3) CB-04 ------------------------------------------------------------
+
+DRAFTED = element(111, "Edit", "Promo code", (9, 111), 1)
+
+
+def test_a_query_caution_enter_with_a_foreign_draft_in_its_scope_says_so(tmp_path: Path) -> None:
+    world = _caution_enter(RESULTS)
+    world.screen = observed([*QUERY_PAGE, PASSWORD, DRAFTED], focus=FIELD.runtime_id)
+    world.values[DRAFTED.runtime_id] = ValueFact(filled=True, digest="someone else's words")
+    gate, _outcome = _go(world, tmp_path, answers=["no"])
+    (ask,) = gate.asks
+    assert "query_caution" in ask.reasons
+    assert {"foreign_draft", "draft_filled"} <= set(ask.reasons)

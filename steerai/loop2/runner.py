@@ -48,6 +48,7 @@ from steerai.loop2.consent import (
     GoalRow,
     InputClass,
     RefusalToken,
+    TextFrom,
     answers,
     commit_refusal,
     effective_commit,
@@ -627,6 +628,14 @@ class _Classified:
     route: AskRoute | None = None
     """Step 4, at R2 or above: the `ASK_ROUTES` route it reaches the ask by (None: below R2,
     or refused before the ask)."""
+    drafts: tuple[str, ...] = ()
+    """[V2.168] (2), (5): `foreign_draft` and one closed sub-cause token per cause present
+    (`draft_filled`, `draft_unread`, `draft_secure`) when the act's scope holds a foreign
+    draft, whichever raise made it R2; the ask shows them (rendering is 4c.5)."""
+    shown: tuple[str, TextFrom] | None = None
+    """[V2.168] (2), [V2.168] (6) CB-10: the text a caution Enter on a field Steer typed into
+    submits, from that field's verified type (a span: `request`; generated: `agent`), held
+    here so the request builder never looks it up again."""
     own_send: bool = False
     """[V2.130] (2) (e), [V2.134] note: the send's own typing let into its field; the field is
     taken (`_Run.own_send_field`) once this type was dispatched and not reported not
@@ -2378,8 +2387,9 @@ class _Run:
         # the send-text guards read the tier `action_risk` gave: a foreign draft never lifts them
         guard = verdict.commit_text or self._send_guard(action, element, verdict.risk)
         rated = verdict  # [V2.160] (11) CA-20: the counts use the why the rating gave
+        drafts: tuple[str, ...] = ()
         if self.task.step == 4:
-            verdict = self._draft_raise(action, element, observed, verdict)
+            verdict, drafts = self._draft_raise(action, element, observed, verdict)
         self.turn.ratings[self.turn.at] = (verdict.risk, verdict.why)  # [V2.67] D
         self._note_subgoal(action)
         if verdict.submit:  # [V2.109] (1): only where it applies
@@ -2416,6 +2426,11 @@ class _Run:
             self._refuse("not_in_step", subgoal=action.subgoal, handle=self._handle_of(element))
             return None
         high = self.task.step == 4 and RISKS.index(verdict.risk) >= _R2
+        route = _ask_route(action, verdict) if high else None
+        held = self._own_query(element) if route not in (None, "declared_send") else None
+        shown: tuple[str, TextFrom] | None = None
+        if held is not None and held.typed.text is not None and _enters(action, element):
+            shown = (held.typed.text, "request" if held.typed.span is not None else "agent")
         return _Classified(  # #350: one classification
             action,
             element,
@@ -2424,8 +2439,10 @@ class _Run:
             trigger=verdict.trigger,
             own_text=own_text,
             reasons=tuple(sorted(verdict.reasons)),
-            route=_ask_route(action, verdict) if high else None,
+            route=route,
             own_send=own_send,
+            drafts=drafts if high else (),
+            shown=shown,
         )
 
     def _step4_refused(  # noqa: PLR0913 - the action, its facts and the commit refusal's token
@@ -2485,8 +2502,12 @@ class _Run:
             return "commit_undeclared"
         if route == "state_verb_deny" and verdict.deny == "R3":
             return "not_in_step"  # [V2.160] (10) CA-17: delete, pay, account control
-        if route == "query_caution_enter":
-            return self._caution_bound(element, observed)
+        typed_here = any(
+            p.element is not None and p.element.runtime_id == element.runtime_id
+            for p in self.pending
+        )
+        if route == "query_caution_enter" or (_enters(action, element) and typed_here):
+            return self._caution_bound(element, observed)  # [V2.168] (2) CB-02
         return None
 
     def _own_query(self, element: Element) -> _Pending | None:
@@ -2707,7 +2728,7 @@ class _Run:
 
     def _draft_raise(
         self, action: ActionDoc, element: Element, observed: Observed, verdict: RiskVerdict
-    ) -> RiskVerdict:
+    ) -> tuple[RiskVerdict, tuple[str, ...]]:
         """Step 4, after `action_risk` (step 3 never runs it), raise-only. GR-03 ([V2.118] (11)):
         an activation (a click on a non-field, an Enter on an acting role, a Space; never a
         field or a state-set role, as the [V2.22] submit rule), or an Enter on a field (it
@@ -2716,51 +2737,57 @@ class _Run:
         `foreign_draft`, asked and counted. SL-03/SL-04 ([V2.122], [V2.135] Q12): an unnamed
         one is R2 while any field of its scope Document holds text, Steer's included, or is
         unread or secure (`_text_in_document`); it has no key, so `_before_ask` refuses it
-        `commit_target_unnamed`, never asked, counted apart."""
+        `commit_target_unnamed`, never asked, counted apart. [V2.168] (2), (5): the causes
+        found are also given back as the ask's closed reasons, and an act already at R2 gets
+        them too (the person is told that someone else's text goes with it)."""
         kind = action_class(action, element.role)
-        if RISKS.index(verdict.risk) >= _R2:
-            return verdict
         activation = kind == "activation" and element.role not in NOT_A_SUBMIT
         if not activation and kind != "enter_field":  # [V2.160] (7): an Enter submits its form
-            return verdict
-        cause: DraftCause | None
+            return verdict, ()
+        if RISKS.index(verdict.risk) >= _R2:
+            found = self._foreign_in_scope(element, observed) if _complete(observed) else ()
+            return verdict, _draft_reasons(found)
+        causes: tuple[DraftCause, ...]
         if not _complete(observed):
-            cause = "not_ready"  # [V2.160] (2): a field may be missing from this read
+            causes = ("not_ready",)  # [V2.160] (2): a field may be missing from this read
         elif activation and unnamed(element.name):
             if not self._text_in_document(element, observed):
-                return verdict
+                return verdict, ()
             self.step4.unnamed_drafts += 1
-            cause = None
+            causes = ()
         else:
-            cause = self._foreign_in_scope(element, observed)
-            if cause is None:
-                return verdict
-        if cause is not None:
-            counts = self.step4.foreign_drafts
-            counts[cause] = counts.get(cause, 0) + 1
-        return dataclasses.replace(verdict, risk="R2", why="foreign_draft")
+            causes = self._foreign_in_scope(element, observed)
+            if not causes:
+                return verdict, ()
+        for cause in causes:
+            self.step4.foreign_drafts[cause] = self.step4.foreign_drafts.get(cause, 0) + 1
+        raised = dataclasses.replace(verdict, risk="R2", why="foreign_draft")
+        return raised, _draft_reasons(causes)
 
-    def _foreign_in_scope(self, target: Element, observed: Observed) -> DraftCause | None:
+    def _foreign_in_scope(self, target: Element, observed: Observed) -> tuple[DraftCause, ...]:
         """GR-03: a field in the activation's [V2.22] scope (`scope_fields`, a missing fact
         reads as in it) that is secure or its secure flag unread (its fill state is unknown),
         or whose value reads filled or unread, other than one of Steer's pending fields still
-        holding exactly what Steer typed (the submit rule judges those). The cause, or None."""
+        holding exactly what Steer typed (the submit rule judges those). Every cause present, in
+        a fixed order ([V2.168] (5))."""
         mine = {
             p.element.runtime_id
             for p in self.pending
             if p.element is not None and p.value is not None and p.value == p.typed.typed
         }
+        found: set[DraftCause] = set()
         for held in scope_fields(observed, target):
             if held.secure or held.id in observed.snapshot.unread_secure:
-                return "secure"
+                found.add("secure")
+                continue
             if held.runtime_id in mine:
                 continue
             value = self._read_value(held, observed)
             if value is None:
-                return "unread"
-            if value.filled:
-                return "filled"
-        return None
+                found.add("unread")
+            elif value.filled:
+                found.add("filled")
+        return tuple(c for c in get_args(DraftCause) if c in found)
 
     def _text_in_document(self, target: Element, observed: Observed) -> bool:
         """SL-03/SL-04: a field (an Edit or a ComboBox) anywhere in the target's scope Document
@@ -2822,13 +2849,9 @@ class _Run:
             raise AssertionError("a gated action has a target and a route")
         send = route == "declared_send"
         text = next(iter(self._subgoal(action.subgoal).params.values())).text if send else None
-        text_from: Literal["request", "agent"] | None = None if text is None else "request"
-        if route == "query_caution_enter":  # [V2.159] (1): what the Enter submits
-            held = self._own_query(element)
-            if held is None or held.typed.text is None:
-                raise AssertionError("a caution Enter is bound to Steer's own text")
-            text = held.typed.text
-            text_from = "request" if held.typed.span is not None else "agent"
+        text_from: TextFrom | None = None if text is None else "request"
+        if classified.shown is not None:  # [V2.159] (1), [V2.168] (2): what the Enter submits
+            text, text_from = classified.shown
         return GateRequest(
             action_key=self._step4_ports().ledger.key_for(action, element, text=None),
             verb=action.verb,
@@ -2840,7 +2863,9 @@ class _Run:
             text_from=text_from,
             window=observed.snapshot.title,
             submits_pending=send,
-            reasons=(*classified.reasons, *ROUTE_REASONS[route]),
+            reasons=tuple(
+                dict.fromkeys((*classified.reasons, *ROUTE_REASONS[route], *classified.drafts))
+            ),
             automation_id=element.automation_id,
             option=action.option if action.verb in OPTION_VERBS else None,
             key=action.key if action.verb == "press" else None,
@@ -4388,6 +4413,26 @@ def _landmark_at(observed: Observed, field: RuntimeId) -> RuntimeId | NoLandmark
         return None
     mark = marks[field]
     return "no_landmark" if mark is None else mark.runtime_id
+
+
+DRAFT_REASONS: Final[Mapping[DraftCause, str]] = {
+    "filled": "draft_filled",
+    "unread": "draft_unread",
+    "secure": "draft_secure",
+}
+"""[V2.168] (5) CB-06: the closed sub-cause reason of a foreign draft on the ask (`not_ready`
+is refused before any ask, so it has none)."""
+
+
+def _draft_reasons(causes: Sequence[DraftCause]) -> tuple[str, ...]:
+    """`foreign_draft` and each cause's closed token, for the ask; () with no cause shown."""
+    shown = tuple(DRAFT_REASONS[c] for c in causes if c in DRAFT_REASONS)
+    return ("foreign_draft", *shown) if shown else ()
+
+
+def _enters(action: ActionDoc, element: Element) -> bool:
+    """An Enter on a field: it submits that field's text and its form."""
+    return action.verb == "press" and action.key == "Enter" and element.role in ENTER_FIELDS
 
 
 def _placed(
