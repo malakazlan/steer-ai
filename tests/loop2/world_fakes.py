@@ -42,7 +42,7 @@ from steerai.world.effects import (
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot
 from steerai.world.reads import ReadCost
-from steerai.world.watch import Watched, conclusive
+from steerai.world.watch import HeldWatch, HoldRead, Watched, conclusive
 
 
 def pending(rule: str, *, step: int) -> pytest.MarkDecorator:
@@ -335,6 +335,9 @@ class World:
     unheld: bool = False
     """A submit's watch reports no hold facts (neither `timed_out` nor `conclusive_ms`); by
     default a submit is held as the real watch holds it: conclusive, else to the guard."""
+    holds: list[HeldWatch] = field(default_factory=list)
+    """Packet 4c.4d O1: what each full-hold watch returns, in order (`held`); then one full
+    read of the watch's effect."""
 
     def _decide(self, view: TurnView) -> Decided:
         self.events.append("decide")
@@ -389,6 +392,21 @@ class World:
         if read_back is None or read_back:
             return act_result(verb, Delivery.DELIVERED_VERIFIED, read_back=read_back)
         return act_result(verb, Delivery.DELIVERED_UNVERIFIED, read_back=read_back)
+
+    def watch(self, before: Observed, sent: Dispatch, *, full_hold: bool = False) -> Watched:
+        """The world's watch; `full_hold` returns the next scripted hold (packet 4c.4d O1)."""
+        if full_hold and self.holds:
+            self.events.append("watch")
+            if self.watch_raises is not None:
+                raise self.watch_raises
+            self.now += self.watch_s
+            self._arrive()
+            return self.holds.pop(0)
+        watched = self._watch(before, sent)
+        if not full_hold:
+            return watched
+        one = HoldRead("full", watched.report, watched.after, round(self.watch_s * 1000))
+        return held([one], read_cost=watched.read_cost)
 
     def _watch(self, before: Observed, sent: Dispatch) -> Watched:
         self.events.append("watch")
@@ -489,7 +507,7 @@ class World:
             decide=self._decide,
             observe=self._observe,
             act=self._act,
-            watch=self._watch,
+            watch=self.watch,
             write_ahead=self._write_ahead,
             interrupted=self._interrupted,
             clock=lambda: self.now,
@@ -499,6 +517,30 @@ class World:
             settle=self._settle,
             stamp=self._stamp,
         )
+
+
+def held(
+    reads: Sequence[HoldRead],
+    *,
+    final_stable: bool = True,
+    still_changing: bool = False,
+    read_cost: ReadCost | None = None,
+) -> HeldWatch:
+    """Packet 4c.4d O1: a full hold of these reads, timed out at the guard; its final full read
+    is the last read ([V2.176]: a hold whose read failed raises instead)."""
+    last = reads[-1]
+    return HeldWatch(
+        report=last.report,
+        after=last.seen,
+        first_change_ms=None,
+        settled_ms=None,
+        timed_out=True,
+        read_cost=read_cost or ReadCost(),
+        reads=tuple(reads),
+        final=len(reads) - 1,
+        final_stable=final_stable,
+        still_changing=still_changing,
+    )
 
 
 def judged_by(proof: Callable[..., object]) -> Callable[..., Judged]:

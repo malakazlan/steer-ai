@@ -21,8 +21,10 @@ from steerai.loop2.loop import (
     ActResult,
     Dispatch,
     GoalChecked,
+    PatternRead,
     PortInterrupted,
     Ports,
+    RawValueRead,
     Step4Ports,
     TokenUsage,
 )
@@ -157,6 +159,10 @@ class Gate:
     during_keys: Callable[[World], None] | None = None
     editable: dict[tuple[int, ...], bool | None] = field(default_factory=dict)
     """Packet c2c O29: each element's live editability read, by RuntimeId (missing: unread)."""
+    patterns: dict[tuple[int, ...], PatternRead | None] = field(default_factory=dict)
+    """[V2.171] Q-B: each element's pattern read, by RuntimeId (missing: unread)."""
+    raw_values: dict[tuple[int, ...], RawValueRead] = field(default_factory=dict)
+    """[V2.172] (2): each field's raw value read, by RuntimeId (missing: unread)."""
     kill_on: str | None = None
     """Packet E5: the person's kill arrives at this point (`goal_check`, `keys`, `write`,
     `acting`, `act`, `watch`): from then on `interrupted` reads `killed`; at `act` and `watch`
@@ -237,6 +243,10 @@ class Gate:
             same_foreground=self._same,
             read_editable=lambda element: self.editable.get(element.runtime_id),
             gate_key=self.armed,
+            read_pattern_facts=lambda element: self.patterns.get(element.runtime_id),
+            read_raw_value=lambda element: self.raw_values.get(
+                element.runtime_id, RawValueRead(None, None)
+            ),
         )
 
     def full(self) -> Ports:
