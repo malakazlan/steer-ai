@@ -1,0 +1,798 @@
+"""The strict send verdict as pure functions (packet 4c.4d O2, O8, O9; [V2.104] as amended by
+[V2.171] Q-A, Q-B, Q-G, Q-I and [V2.172] (1), (2), (7); [V2.176]): code picks the evidence on
+the hold's final full read, and judges every read of the hold for extra effects. No caller in
+the runner yet (4c.4d3 wires it); the strict tier's `@stub(4)` marks stay on."""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import inspect
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Literal, get_args
+
+import pytest
+
+from steerai.loop2 import ready
+from steerai.loop2 import send_verdict as verdict_module
+from steerai.loop2._stub import PENDING
+from steerai.loop2.claims import EVIDENCE_ROLES, ClaimToken, CommitRecord, Sent, composer_digest
+from steerai.loop2.loop import PatternRead, RawValueRead
+from steerai.loop2.send_verdict import (
+    INTERACTIVE,
+    SendVerdict,
+    pattern_targets,
+    pick_evidence,
+    send_verdict,
+)
+from steerai.loop2.task import GoalSpan
+from steerai.world.effects import Observed, ValueFact, observe, poll_tier
+from steerai.world.elements import Element
+from steerai.world.landmarks import Landmark
+from steerai.world.model import Snapshot
+from steerai.world.watch import SUBMIT_GUARD_S, HeldWatch, HoldRead, watch
+from tests.loop2.world_fakes import element
+
+REQUEST = "reply ok thanks to the team"
+SPAN = GoalSpan.of(REQUEST, 6, 15)
+"""`ok thanks`."""
+GUARD_MS = round(SUBMIT_GUARD_S * 1000)
+URL = "https://example.test/chat"
+MAIN = (7, 2)
+"""The chat's main landmark, holding the thread and the composer."""
+
+Row = tuple[str, str, str, tuple[int, ...], str | None]
+"""(key, role, name, RuntimeId, parent key)."""
+Tier = Literal["poll", "full"]
+
+NAV: tuple[Row, ...] = (
+    ("doc", "Document", "Chat", (7, 1), None),
+    ("nav", "Group", "Chats", (7, 12), "doc"),
+    ("navtext", "Text", "Inbox", (7, 13), "nav"),
+)
+"""The page's frame, before the main landmark in tree order."""
+THREAD: tuple[Row, ...] = (
+    ("main", "Group", "Conversation", MAIN, "doc"),
+    ("thread", "List", "Messages", (7, 3), "main"),
+    ("b1", "Group", "", (7, 4), "thread"),
+    ("t1", "Text", "hello there", (7, 5), "b1"),
+    ("b2", "Group", "", (7, 6), "thread"),
+    ("t2", "Text", "see you", (7, 7), "b2"),
+)
+"""A thread of earlier bubbles: unnamed Groups, each with a Text child."""
+BUBBLE: tuple[Row, ...] = (
+    ("b3", "Group", "", (7, 30), "thread"),
+    ("t3", "Text", "ok thanks", (7, 31), "b3"),
+)
+"""The send's new bubble at the end of the thread (above the composer)."""
+REGION: Row = ("region", "Group", "", (7, 14), "main")
+"""The composer's own unnamed container (a form row) below the thread."""
+EDIT: Row = ("edit", "Edit", "Message", (7, 9), "region")
+"""The composer, named by its own name (no separate label node)."""
+HINT: tuple[Row, ...] = (("hint", "Text", "Type a message", (7, 10), "edit"),)
+"""The composer's placeholder, present while it is empty."""
+HINT_BACK: tuple[Row, ...] = (("hint", "Text", "Type a message", (7, 40), "edit"),)
+"""The placeholder back after the send, re-created (a new RuntimeId)."""
+FIELD = (7, 9)
+SEND = (7, 11)
+
+
+def build(*parts: Sequence[Row], taken_at: float = 0.0, stable: bool = True) -> Snapshot:
+    """A snapshot whose element ids are positional, as a live read assigns them: an element
+    inserted earlier in tree order shifts every later id."""
+    ids: dict[str, int] = {}
+    elements: list[Element] = []
+    for index, (key, role, name, rid, parent) in enumerate(
+        (row for part in parts for row in part), start=1
+    ):
+        ids[key] = index
+        made = element(index, role, name, rid, None if parent is None else ids[parent])
+        box = (0, 10 * rid[-1], 100, 10 * rid[-1] + 8)  # by RuntimeId: nothing moves unasked
+        elements.append(dataclasses.replace(made, box=box))
+    return Snapshot(
+        id=f"s{taken_at}",
+        hwnd=0x10,
+        process="browser.exe",
+        title="Chat",
+        taken_at=taken_at,
+        elements=elements,
+        node_count=len(elements),
+        stable=stable,
+    )
+
+
+def landmarks_of(snapshot: Snapshot) -> dict[tuple[int, ...], Landmark | None]:
+    """Each element's nearest landmark: the main landmark for its subtree, None elsewhere."""
+    by_id = {e.id: e for e in snapshot.elements}
+    out: dict[tuple[int, ...], Landmark | None] = {}
+    for e in snapshot.elements:
+        node: Element | None = by_id.get(e.parent_id) if e.parent_id is not None else None
+        mark = None
+        while node is not None:
+            if node.runtime_id == MAIN:
+                mark = Landmark(kind="main", runtime_id=MAIN)
+                break
+            node = by_id.get(node.parent_id) if node.parent_id is not None else None
+        out[e.runtime_id] = mark
+    return out
+
+
+def full(
+    snapshot: Snapshot,
+    *,
+    url: str | None = URL,
+    windows: tuple[int, ...] | None = (16,),
+    landmarks: Mapping[tuple[int, ...], Landmark | None] | Literal["auto"] | None = "auto",
+) -> Observed:
+    """A full read of `snapshot`: every fact read, the landmarks from its tree."""
+    return Observed(
+        snapshot=snapshot,
+        url=url,
+        document_url=URL,
+        windows=windows,
+        landmarks=landmarks_of(snapshot) if landmarks == "auto" else landmarks,
+        aria_roles={},
+        headings={},
+    )
+
+
+def page(
+    *middle: Sequence[Row],
+    label: bool = False,
+    hint: Sequence[Row] = (),
+    direct: bool = False,
+    edit: Row = EDIT,
+    region: str = "Group",
+) -> list[Row]:
+    """The chat page: the frame, the thread, `middle` at the thread's end, then the composer
+    below the thread in the same landmark: in its own container, or `direct`ly in the landmark;
+    `label` adds a visible label node beside it; `region` is the composer container's role."""
+    rows = [*NAV, *THREAD, *(row for part in middle for row in part)]
+    holder = "main" if direct else "region"
+    if not direct:
+        rows.append((REGION[0], region, *REGION[2:]))
+    if label:
+        rows.append(("label", "Text", "Message", (7, 8), holder))
+    rows.append((*edit[:4], holder))
+    rows.extend(hint)
+    rows.append(("send", "Button", "Send", (7, 11), holder))
+    return rows
+
+
+EMPTY_PAGE = build(page(hint=HINT))
+"""The page the last time the composer was seen empty, before Steer typed."""
+EMPTY_DIGEST = composer_digest(EMPTY_PAGE, FIELD)
+BEFORE = build(page())
+"""The after-yes read: the text typed (the placeholder gone), not yet sent."""
+AFTER = build(page(BUBBLE, hint=HINT_BACK), taken_at=5.0)
+"""The final read: the bubble at the end of the thread, the composer empty again."""
+RECORD = CommitRecord(action_key="k-send", subgoal="s1", phase="acting", before=BEFORE)
+SENT = Sent(field=FIELD, span=SPAN, read_back=True, landmark=MAIN, empty_digest=EMPTY_DIGEST)
+CLEAR = PatternRead(
+    role="Text",
+    name="ok thanks",
+    runtime_id=(7, 31),
+    invoke=False,
+    toggle=False,
+    selection=False,
+    expand=False,
+    value=False,
+)
+EMPTIED = RawValueRead(raw_empty=True, fact=ValueFact(filled=False, digest="e"))
+
+
+def clear(*rids: tuple[int, ...]) -> dict[tuple[int, ...], PatternRead | None]:
+    return {rid: dataclasses.replace(CLEAR, runtime_id=rid) for rid in rids}
+
+
+def held(
+    *reads: tuple[Tier, Observed, int],
+    stable: bool = True,
+    still: bool = False,
+    before: Snapshot = BEFORE,
+    acted: tuple[int, ...] = SEND,
+) -> HeldWatch:
+    """A hold from scripted reads ((tier, read, at_ms)); the last is the final full read. Each
+    report is the observer's own, against `before` seen through the read's tier."""
+    base = full(before)
+    kept = []
+    for tier, seen, at in reads:
+        old = base if tier == "full" else poll_tier(before)
+        kept.append(HoldRead(tier, observe(old, seen, acted=acted), seen, at))
+    last = kept[-1]
+    return HeldWatch(
+        last.report,
+        last.seen,
+        None,
+        None,
+        True,
+        reads=tuple(kept),
+        final=len(kept) - 1,
+        final_stable=stable,
+        still_changing=still,
+    )
+
+
+def hold_on(after: Snapshot, *mid: tuple[Tier, Observed, int]) -> HeldWatch:
+    return held(*mid, ("full", full(after), GUARD_MS))
+
+
+def judge(
+    hold: HeldWatch,
+    *,
+    record: CommitRecord = RECORD,
+    sent: Sent | None = SENT,
+    patterns: Mapping[tuple[int, ...], PatternRead | None] | None = None,
+    raw: RawValueRead = EMPTIED,
+    span: GoalSpan = SPAN,
+) -> SendVerdict:
+    return send_verdict(
+        record,
+        hold,
+        sent=sent,
+        span=span,
+        scope_document=(7, 1),
+        patterns=clear((7, 31)) if patterns is None else patterns,
+        raw=raw,
+        guard_ms=GUARD_MS,
+    )
+
+
+# ---- [V2.172] (7): the planned fixture shape, reachability ------------------------------------
+
+
+@pytest.mark.parametrize("acted", [SEND, FIELD], ids=["click_send", "enter_send"])
+def test_the_chat_fixture_proves_with_the_composer_below_the_thread(
+    acted: tuple[int, ...],
+) -> None:
+    """A thread of earlier bubbles, the composer below it in the same landmark, in its own
+    container with its send button (named by its own name, no separate label node); the send
+    adds a bubble (an unnamed Group with a Text child named the span) at the end of the
+    thread, above the composer, and the composer empties with its placeholder back, covered
+    by the empty digest."""
+    hold = held(("full", full(AFTER), GUARD_MS), acted=acted)
+    assert "content_changed" in hold.report.classes
+    result = judge(hold)
+    assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 31),))
+
+
+@pytest.mark.parametrize("direct", [False, True], ids=["own_container", "in_the_landmark"])
+def test_a_visible_composer_label_below_the_thread_ends_scope_shifted(direct: bool) -> None:
+    """[V2.172] (7), reachability finding 1 (STOP): T1's `Appeared` runs over the whole scope
+    Document (less the sent field's own subtree), and a Text that survives AFTER the new
+    bubble in tree order (a composer label below the thread) makes `_out_of_order` true
+    (verify/t1.py:502, `shifted` at 410, rule at 416). Pinned until it is ruled again."""
+    before = build(page(label=True, direct=direct))
+    after = build(page(BUBBLE, label=True, hint=HINT_BACK, direct=direct), taken_at=5.0)
+    record = dataclasses.replace(RECORD, before=before)
+    result = judge(held(("full", full(after), GUARD_MS), before=before), record=record)
+    assert not result.proven
+    assert "scope_shifted" in result.tokens
+
+
+@pytest.mark.parametrize("acted", [SEND, FIELD], ids=["click_send", "enter_send"])
+def test_a_composer_directly_in_the_thread_landmark_ends_evaluate_failed(
+    acted: tuple[int, ...],
+) -> None:
+    """[V2.172] (7), reachability finding 2 (STOP): with the composer and its button directly
+    in the landmark that holds the thread, the observer exempts the acted element's parent
+    subtree (`world.effects._exemption`, effects.py:569-577, v1's `_new_outside`), so the new
+    bubble is not seen and the final report is `none`: `close_token` gives
+    `delivery_uncertain` for a commit (record.py:324-327), and O9 (a final report that closes
+    `delivered`) fails although the evidence rule holds. (An incidental change rescues it: a
+    placeholder back under the acted composer reads `revealed`, a moved box `moved`.) Pinned
+    until it is ruled again."""
+    before = build(page(direct=True))
+    after = build(page(BUBBLE, direct=True), taken_at=5.0)
+    record = dataclasses.replace(RECORD, before=before)
+    hold = held(("full", full(after), GUARD_MS), before=before, acted=acted)
+    assert hold.report.classes == frozenset({"none"})
+    result = judge(hold, record=record)
+    assert result == SendVerdict(proven=False, tokens=("evaluate_failed",), evidence=((7, 31),))
+
+
+def scripted_hold(
+    after: Snapshot, *, acted: tuple[int, ...], toast_at: int | None = None
+) -> HeldWatch:
+    """The real full-hold watch on a fake clock: the send lands at 0.3 s and the screen then
+    holds still to the guard. `toast_at`: a toast shown from that poll for two seconds."""
+    clock = [0.0]
+    toast = [("toast", "Text", "Message not sent", (7, 50), "doc")]
+
+    def read() -> Observed:
+        now = clock[0]
+        if now < 0.3:
+            return poll_tier(BEFORE)
+        if toast_at is not None and toast_at / 1000 <= now < toast_at / 1000 + 2.0:
+            return poll_tier(build([*page(BUBBLE, hint=HINT_BACK), *toast], taken_at=now))
+        return poll_tier(dataclasses.replace(after, taken_at=now))
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    result = watch(
+        read,
+        full(BEFORE),
+        acted=acted,
+        clock=lambda: clock[0],
+        sleep=sleep,
+        poll_s=0.25,
+        settle_s=0.5,
+        deadline_s=SUBMIT_GUARD_S,
+        full=lambda seen: full(seen.snapshot),
+        submit=True,
+        full_hold=True,
+    )
+    assert isinstance(result, HeldWatch)
+    return result
+
+
+@pytest.mark.parametrize("acted", [SEND, FIELD], ids=["click_send", "enter_send"])
+def test_the_chat_fixture_proves_through_the_real_full_hold(acted: tuple[int, ...]) -> None:
+    hold = scripted_hold(AFTER, acted=acted)
+    assert hold.reads[hold.final].at_ms >= GUARD_MS
+    assert judge(hold).proven
+
+
+def test_a_toast_shown_at_1s_and_hidden_at_3s_is_not_proven() -> None:
+    """[V2.171] Q-A: seen only on the hold's polls (gone by the final read), it is an extra
+    effect."""
+    hold = scripted_hold(AFTER, acted=SEND, toast_at=1000)
+    assert not any(e.name == "Message not sent" for e in hold.after.snapshot.elements)
+    result = judge(hold)
+    assert not result.proven
+    assert "extra_effect" in result.tokens
+
+
+# ---- O2: the evidence rule -----------------------------------------------------------------
+
+
+def test_no_qualifying_element_in_the_final_read_is_not_proven() -> None:
+    result = judge(hold_on(build(page(hint=HINT_BACK), taken_at=5.0)), patterns={})
+    assert not result.proven
+    assert "no_match" in result.tokens
+
+
+def test_an_element_present_in_the_before_is_neither_evidence_nor_an_extra_effect() -> None:
+    """[V2.141] (2), O3: the before is the after-yes read; what arrived while the ask was open
+    is not an effect of the send."""
+    early = (("early", "Text", "ok thanks", (7, 60), "nav"),)
+    before = build(page(early))
+    after = build(page(early, BUBBLE, hint=HINT_BACK), taken_at=5.0)
+    record = dataclasses.replace(RECORD, before=before)
+    result = judge(held(("full", full(after), GUARD_MS), before=before), record=record)
+    assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 31),))
+
+
+@pytest.mark.parametrize("role", ["Button", "Hyperlink", "Custom", "MenuItem", "Edit"])
+def test_an_equal_named_element_of_a_role_off_the_allow_list_is_an_extra_effect(
+    role: str,
+) -> None:
+    """An 'OK' or 'Undo' button named the span: not evidence, an extra effect ([V2.104]);
+    Custom is off the list ([V2.171] Q-B)."""
+    other = (("other", role, "OK THANKS", (7, 61), "main"),)
+    after = build(page(BUBBLE, other, hint=HINT_BACK), taken_at=5.0)
+    result = judge(hold_on(after), patterns=clear((7, 31), (7, 61)))
+    assert not result.proven
+    assert result.evidence == ((7, 31),)
+    assert "extra_effect" in result.tokens
+
+
+def test_equal_text_in_another_landmark_is_an_extra_effect_not_evidence() -> None:
+    preview = (("preview", "Text", "ok thanks", (7, 62), "nav"),)
+    after = build([*NAV, *preview, *page(BUBBLE, hint=HINT_BACK)[len(NAV) :]], taken_at=5.0)
+    result = judge(hold_on(after), patterns=clear((7, 31), (7, 62)))
+    assert not result.proven
+    assert result.evidence == ((7, 31),)
+    assert "extra_effect" in result.tokens
+
+
+def test_a_plain_text_in_a_toast_outside_the_landmark_never_proves() -> None:
+    toast = (("toast", "Text", "ok thanks", (7, 63), "doc"),)
+    after = build([*page(hint=HINT_BACK), *toast], taken_at=5.0)
+    result = judge(hold_on(after), patterns=clear((7, 63)))
+    assert not result.proven
+    assert result.evidence == ()
+    assert set(result.tokens) >= {"no_match", "extra_effect"}
+
+
+@pytest.mark.parametrize("pattern", ["invoke", "toggle", "selection", "expand", "value"])
+@pytest.mark.parametrize("state", [True, None], ids=["available", "unread"])
+def test_any_interactive_or_unread_pattern_excludes_the_element(
+    pattern: str, state: bool | None
+) -> None:
+    """[V2.104] (2), [V2.172] (3): any pattern available, or any property unread, and the
+    element is not evidence; named the span, it is then an extra effect."""
+    facts: dict[str, bool | None] = dict.fromkeys(INTERACTIVE, False)
+    facts[pattern] = state
+    read = PatternRead(
+        role="Text",
+        name="ok thanks",
+        runtime_id=(7, 31),
+        invoke=facts["invoke"],
+        toggle=facts["toggle"],
+        selection=facts["selection"],
+        expand=facts["expand"],
+        value=facts["value"],
+    )
+    result = judge(hold_on(AFTER), patterns={(7, 31): read})
+    assert result.evidence == ()
+    assert not result.proven
+    assert "extra_effect" in result.tokens
+
+
+@pytest.mark.parametrize("patterns", [{}, {(7, 31): None}], ids=["element_not_read", "read_failed"])
+def test_an_unread_element_is_not_evidence(
+    patterns: Mapping[tuple[int, ...], PatternRead | None],
+) -> None:
+    result = judge(hold_on(AFTER), patterns=patterns)
+    assert result.evidence == ()
+    assert set(result.tokens) >= {"no_match", "extra_effect"}
+
+
+def test_landmarks_unread_on_the_final_read_fail_closed() -> None:
+    hold = held(("full", full(AFTER, landmarks=None), GUARD_MS))
+    result = judge(hold)
+    assert not result.proven
+    assert "landmarks_unread" in result.tokens
+
+
+def test_a_landmark_never_recorded_fails_closed() -> None:
+    result = judge(hold_on(AFTER), sent=dataclasses.replace(SENT, landmark=None))
+    assert not result.proven
+    assert "landmarks_unread" in result.tokens
+
+
+def test_a_candidate_missing_from_the_landmark_map_fails_closed() -> None:
+    """A bubble rendered outside the landmark's subtree (a portal under the Document) whose
+    landmark the map does not hold: unread, never in."""
+    portal = (("b3", "Group", "", (7, 30), "doc"), BUBBLE[1])
+    after = build([*page(hint=HINT_BACK), *portal], taken_at=5.0)
+    marks = landmarks_of(after)
+    del marks[(7, 31)]
+    result = judge(held(("full", full(after, landmarks=marks), GUARD_MS)))
+    assert not result.proven
+    assert "landmarks_unread" in result.tokens
+
+
+def test_a_candidate_the_map_places_outside_the_landmark_is_not_evidence() -> None:
+    portal = (("b3", "Group", "", (7, 30), "doc"), BUBBLE[1])
+    after = build([*page(hint=HINT_BACK), *portal], taken_at=5.0)
+    result = judge(hold_on(after))
+    assert result.evidence == ()
+    assert set(result.tokens) >= {"no_match", "extra_effect"}
+
+
+def test_no_landmark_recorded_keeps_the_scope_document_and_still_runs_the_test() -> None:
+    """(3): no landmark at type time is the scope Document; an equal text outside the scope
+    Document is never evidence."""
+    sent = dataclasses.replace(SENT, landmark="no_landmark")
+    assert judge(hold_on(AFTER), sent=sent).proven
+    outside = (("frame", "Text", "ok thanks", (7, 64), None),)
+    after = build([*page(hint=HINT_BACK), *outside], taken_at=5.0)
+    result = judge(hold_on(after), sent=sent, patterns=clear((7, 64)))
+    assert result.evidence == ()
+    assert not result.proven
+
+
+def test_the_bubble_container_and_its_text_node_prove_together() -> None:
+    """[V2.171] Q-I: elements of different allowed roles all count. The composer's container
+    is a Pane here: a Group after the bubble would end the Group's template `scope_shifted`
+    (the next test)."""
+    named = (("b3", "Group", "ok thanks", (7, 30), "thread"), BUBBLE[1])
+    before = build(page(region="Pane"))
+    after = build(page(named, hint=HINT_BACK, region="Pane"), taken_at=5.0)
+    record = dataclasses.replace(RECORD, before=before)
+    hold = held(("full", full(after), GUARD_MS), before=before)
+    result = judge(hold, record=record, patterns=clear((7, 30), (7, 31)))
+    assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 30), (7, 31)))
+
+
+def test_a_named_bubble_group_above_the_composers_group_ends_scope_shifted() -> None:
+    """Reachability finding 1, Group form (STOP): the composer's own container is a Group that
+    survives after the new bubble Group in tree order (verify/t1.py:502)."""
+    named = (("b3", "Group", "ok thanks", (7, 30), "thread"), BUBBLE[1])
+    after = build(page(named, hint=HINT_BACK), taken_at=5.0)
+    result = judge(hold_on(after), patterns=clear((7, 30), (7, 31)))
+    assert result == SendVerdict(
+        proven=False, tokens=("scope_shifted",), evidence=((7, 30), (7, 31))
+    )
+
+
+def test_two_new_equal_named_elements_of_one_role_are_a_duplicate_effect() -> None:
+    """[V2.171] Q-I: one per role is kept; both qualify, so neither is an extra effect."""
+    twice = (
+        *BUBBLE,
+        ("b4", "Group", "", (7, 32), "thread"),
+        ("t4", "Text", "ok thanks", (7, 33), "b4"),
+    )
+    after = build(page(twice, hint=HINT_BACK), taken_at=5.0)
+    result = judge(hold_on(after), patterns=clear((7, 31), (7, 33)))
+    assert not result.proven
+    assert result.tokens == ("duplicate_effect",)
+
+
+def test_pattern_targets_lists_only_the_candidates_that_need_a_pattern_read() -> None:
+    """d3 calls the pattern port only for these: new, named the span, on the allow-list, in
+    the recorded landmark, outside the composer."""
+    extra = (
+        ("button", "Button", "ok thanks", (7, 61), "main"),
+        ("navcopy", "Text", "ok thanks", (7, 62), "nav"),
+        ("custom", "Custom", "ok thanks", (7, 65), "main"),
+    )
+    inner = (("inner", "Text", "ok thanks", (7, 66), "edit"),)
+    after = build(page(BUBBLE, extra, hint=inner), taken_at=5.0)
+    targets = pattern_targets(BEFORE, full(after), sent=SENT, span=SPAN, scope_document=(7, 1))
+    assert [e.runtime_id for e in targets] == [(7, 31)]
+
+
+@pytest.mark.parametrize(
+    ("sent", "landmarks"),
+    [(dataclasses.replace(SENT, landmark=None), "auto"), (SENT, None)],
+    ids=["landmark_not_recorded", "map_unread"],
+)
+def test_pattern_targets_is_empty_when_the_landmark_test_cannot_run(
+    sent: Sent, landmarks: Literal["auto"] | None
+) -> None:
+    final = full(AFTER, landmarks=landmarks)
+    assert pattern_targets(BEFORE, final, sent=sent, span=SPAN, scope_document=(7, 1)) == ()
+
+
+def test_an_earlier_equal_bubble_in_the_thread_is_not_evidence() -> None:
+    """(1): new since the before by RuntimeId; an equal bubble sent earlier stays in the thread
+    and is neither evidence nor an extra effect."""
+    old = (("b0", "Group", "", (7, 20), "thread"), ("t0", "Text", "ok thanks", (7, 21), "b0"))
+    before = build(page(old))
+    after = build(page(old, BUBBLE, hint=HINT_BACK), taken_at=5.0)
+    record = dataclasses.replace(RECORD, before=before)
+    hold = held(("full", full(after), GUARD_MS), before=before)
+    result = judge(hold, record=record, patterns=clear((7, 21), (7, 31)))
+    assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 31),))
+
+
+def test_pick_evidence_is_the_final_reads_qualifying_elements() -> None:
+    picked = pick_evidence(
+        BEFORE, full(AFTER), sent=SENT, span=SPAN, scope_document=(7, 1), patterns=clear((7, 31))
+    )
+    assert [e.runtime_id for e in picked.elements] == [(7, 31)]
+    assert picked.tokens == ()
+
+
+def test_the_allow_list_is_text_group_and_list_item() -> None:
+    assert frozenset({"Text", "Group", "ListItem"}) == EVIDENCE_ROLES
+
+
+# ---- [V2.172] (1): every read of the hold ---------------------------------------------------
+
+
+def test_a_bubble_removed_and_mounted_again_is_not_proven() -> None:
+    first = (("b3", "Group", "", (7, 30), "thread"), ("t3", "Text", "ok thanks", (7, 70), "b3"))
+    mid = build(page(first, hint=HINT_BACK), taken_at=1.0)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)))
+    assert not result.proven
+    assert result.tokens == ("extra_effect",)
+
+
+def test_exemptions_on_earlier_reads_are_by_the_final_evidence_runtime_ids() -> None:
+    """The same bubble seen on a poll and a mid-hold full read is exempt there too."""
+    mid = dataclasses.replace(AFTER, taken_at=1.0)
+    hold = hold_on(AFTER, ("poll", poll_tier(mid), 1000), ("full", full(mid), 1500))
+    assert judge(hold).proven
+
+
+def test_extra_effects_on_a_mid_hold_full_read_count() -> None:
+    banner = (("banner", "Text", "Sending failed", (7, 71), "main"),)
+    mid = build(page(BUBBLE, banner, hint=HINT_BACK), taken_at=1.0)
+    result = judge(hold_on(AFTER, ("full", full(mid), 1500)))
+    assert result.tokens == ("extra_effect",)
+
+
+def test_a_placeholder_on_a_poll_read_is_exempt_only_when_the_final_value_is_raw_empty() -> None:
+    mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
+    hold = hold_on(AFTER, ("poll", poll_tier(mid), 1000))
+    assert judge(hold).proven
+    spaces = RawValueRead(raw_empty=False, fact=ValueFact(filled=False, digest="e"))
+    assert "extra_effect" in judge(hold, raw=spaces).tokens
+
+
+def test_a_placeholder_changed_on_a_poll_read_is_an_extra_effect() -> None:
+    error = (("hint", "Text", "Couldn't send", (7, 41), "edit"),)
+    mid = build(page(BUBBLE, hint=error), taken_at=1.0)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)))
+    assert result.tokens == ("extra_effect",)
+
+
+def test_a_window_fact_on_a_mid_hold_full_read_is_not_proven() -> None:
+    mid = full(dataclasses.replace(AFTER, taken_at=1.0), windows=(16, 17))
+    result = judge(hold_on(AFTER, ("full", mid, 1500)))
+    assert "windows_changed" in result.tokens
+
+
+def test_another_window_on_any_read_is_not_proven() -> None:
+    other = dataclasses.replace(AFTER, taken_at=1.0, hwnd=0x20)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(other), 1000)))
+    assert "window_changed" in result.tokens
+
+
+def test_a_scope_document_gone_on_any_read_is_not_proven() -> None:
+    gone = build([("doc2", "Document", "Other", (8, 1), None)], taken_at=1.0)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(gone), 1000)))
+    assert "anchor_vanished" in result.tokens
+
+
+# ---- the hold itself, O9 and the #556 note ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("stable", "still"), [(False, False), (True, True)], ids=["unstable", "growing"]
+)
+def test_an_unstable_or_still_changing_final_read_is_not_proven(stable: bool, still: bool) -> None:
+    hold = held(("full", full(AFTER), GUARD_MS), stable=stable, still=still)
+    result = judge(hold)
+    assert not result.proven
+    assert "unstable" in result.tokens
+
+
+def test_a_hold_that_did_not_reach_the_guard_is_not_proven() -> None:
+    """#556 review: `timed_out` is always True on a held watch; the final read's time decides."""
+    result = judge(held(("full", full(AFTER), GUARD_MS - 1)))
+    assert not result.proven
+    assert "evaluate_failed" in result.tokens
+
+
+@pytest.mark.parametrize(
+    "final",
+    [full(AFTER, url=None), full(AFTER, windows=None)],
+    ids=["url_unread", "windows_unread"],
+)
+def test_an_unread_fact_on_the_final_report_is_not_proven(final: Observed) -> None:
+    """O9: the proven verdict needs the final report to close `delivered` for a commit."""
+    result = judge(held(("full", final, GUARD_MS)))
+    assert not result.proven
+    assert result.tokens[0] in {"evaluate_failed", "windows_unread"}
+
+
+def test_a_record_not_dispatched_is_no_record() -> None:
+    result = judge(hold_on(AFTER), record=dataclasses.replace(RECORD, phase="written"))
+    assert "no_record" in result.tokens
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [None, dataclasses.replace(SENT, read_back=None), dataclasses.replace(SENT, span=None)],
+    ids=["missing", "unread", "generated"],
+)
+def test_a_pending_text_record_not_holding_the_span_is_param_not_sent(sent: Sent | None) -> None:
+    result = judge(hold_on(AFTER), sent=sent)
+    assert "param_not_sent" in result.tokens
+
+
+# ---- [V2.172] (2), Q-G, SA-11: the composer rule; O8 as one matrix ---------------------------
+
+
+def test_an_unread_composer_value_is_composer_unreadable() -> None:
+    result = judge(hold_on(AFTER), raw=RawValueRead(raw_empty=None, fact=None))
+    assert not result.proven
+    assert "composer_unreadable" in result.tokens
+
+
+def test_a_composer_gone_from_the_final_read_is_composer_unreadable() -> None:
+    send = ("send", "Button", "Send", (7, 11), "region")
+    after = build([*NAV, *THREAD, *BUBBLE, REGION, send], taken_at=5.0)
+    result = judge(hold_on(after))
+    assert "composer_unreadable" in result.tokens
+
+
+SPACES = RawValueRead(raw_empty=False, fact=ValueFact(filled=False, digest="e"))
+FILLED = RawValueRead(raw_empty=False, fact=ValueFact(filled=True, digest="f"))
+ZWSP_BUBBLE: tuple[Row, ...] = (
+    ("b4", "Group", "", (7, 32), "thread"),
+    ("t4", "Text", "ok thanks\u200b", (7, 33), "b4"),
+)
+REMOUNT: Row = ("edit2", "Edit", "ok thanks", (7, 80), "region")
+
+
+@pytest.mark.parametrize(
+    ("after", "raw", "patterns", "wanted"),
+    [
+        (AFTER, FILLED, clear((7, 31)), "composer_not_cleared"),
+        (AFTER, SPACES, clear((7, 31)), "composer_not_cleared"),
+        (
+            build(page(BUBBLE, edit=REMOUNT), taken_at=5.0),
+            EMPTIED,
+            clear((7, 31), (7, 80)),
+            "extra_effect",
+        ),
+        (
+            build(page(BUBBLE, ZWSP_BUBBLE, hint=HINT_BACK), taken_at=5.0),
+            EMPTIED,
+            clear((7, 31), (7, 33)),
+            "duplicate_effect",
+        ),
+        (build(page(), taken_at=5.0), FILLED, {}, "composer_not_cleared"),
+    ],
+    ids=[
+        "span_and_newline_left",
+        "only_newline_or_spaces",
+        "remounted_composer_named_the_span",
+        "zwsp_copy_beside_the_bubble",
+        "gs20_enter_inserted_a_newline",
+    ],
+)
+def test_o8_must_not_prove(
+    after: Snapshot,
+    raw: RawValueRead,
+    patterns: Mapping[tuple[int, ...], PatternRead | None],
+    wanted: str,
+) -> None:
+    """Packet O8, SA-11 ([V2.141]), one matrix: a newline or spaces left in the composer read
+    not filled but not raw-empty; a re-mounted composer named the span is an Edit (off the
+    allow-list); a bubble named the span plus a zero-width space folds EQUAL (VF-24: format
+    characters are decoration), so beside the honest bubble it is a second Text of the span
+    (one per role, [V2.171] Q-I); an Enter that inserted a newline sent nothing."""
+    result = judge(hold_on(after), raw=raw, patterns=patterns)
+    assert not result.proven
+    assert wanted in result.tokens
+
+
+def test_a_zwsp_bubble_alone_folds_equal_and_is_evidence() -> None:
+    """Pinned: by the existing fold a ZWSP is invisible decoration, so a lone bubble named the
+    span plus a ZWSP is the span."""
+    after = build(page(ZWSP_BUBBLE, hint=HINT_BACK), taken_at=5.0)
+    assert judge(hold_on(after), patterns=clear((7, 33))).proven
+
+
+# ---- the verdict's shape and purity -----------------------------------------------------------
+
+
+def test_a_proven_verdict_has_qualifying_evidence_and_no_token() -> None:
+    with pytest.raises(ValueError, match="evidence"):
+        SendVerdict(proven=True, tokens=(), evidence=())
+    with pytest.raises(ValueError, match="token"):
+        SendVerdict(proven=False, tokens=(), evidence=())
+    with pytest.raises(ValueError, match="token"):
+        SendVerdict(proven=True, tokens=("no_match",), evidence=((7, 31),))
+
+
+def test_the_verdict_is_pure() -> None:
+    """Same inputs, same output; the module reads no clock and calls no port."""
+    hold = scripted_hold(AFTER, acted=SEND)
+    assert judge(hold) == judge(hold)
+    tree = ast.parse(Path(inspect.getfile(verdict_module)).read_text(encoding="utf-8"))
+    imported = {
+        alias.name.split(".")[0]
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for alias in (
+            node.names if isinstance(node, ast.Import) else [ast.alias(node.module or "")]
+        )
+    }
+    assert imported.isdisjoint({"time", "datetime", "random", "os", "threading"})
+    params = inspect.signature(send_verdict).parameters.values()
+    assert not [p for p in params if "Callable" in str(p.annotation)]
+
+
+def test_every_token_the_verdict_returns_is_a_closed_strict_token() -> None:
+    from tests.loop2.test_taught_tokens import STRICT_TIER  # noqa: PLC0415
+
+    shared = {"no_scope", "too_short", "landmarks_unread", "too_much_evidence"}
+    assert STRICT_TIER | shared >= verdict_module.VERDICT_TOKENS
+    assert set(get_args(ClaimToken)) >= verdict_module.VERDICT_TOKENS
+
+
+def test_the_strict_tier_marks_stay_pending_and_step_4_is_not_ready() -> None:
+    assert {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} <= PENDING
+    assert ready(4) is False
+
+
+def test_nothing_in_the_runner_calls_the_verdict_yet() -> None:
+    """4c.4d3 wires it; d2 is pure functions only."""
+    package = Path(inspect.getfile(verdict_module)).parent
+    callers = [
+        p.name
+        for p in package.rglob("*.py")
+        if p.name not in {"send_verdict.py", "__init__.py"}
+        and "send_verdict" in p.read_text(encoding="utf-8")
+    ]
+    assert callers == []
