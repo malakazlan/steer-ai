@@ -24,7 +24,7 @@ import pytest
 from pydantic import BaseModel
 
 from steerai.action.dispositions import Delivery
-from steerai.loop2 import claims, consent, gate_ledger, record, runner, wal
+from steerai.loop2 import act_port, claims, consent, gate_key, gate_ledger, record, runner, wal
 from steerai.loop2.decision import Claim, Decision, SubgoalDoc
 from steerai.loop2.loop import TaskOutcome
 from steerai.loop2.runner import run_task
@@ -241,6 +241,7 @@ STEP_4_ENTRIES = (
     (gate_ledger, "DispatchClose"),
     (record, "close_caution"),  # 4c.4c2c
     (record, "caution_state"),
+    (gate_key, "GateKeys"),
 )
 STEP_4_METHODS = (
     (runner._Run, "send_record"),
@@ -276,6 +277,19 @@ STEP_4_METHODS = (
     (runner._Run, "_own_query"),
     (runner._Run, "_caution_bound"),
     (runner._Run, "_count_close"),
+    # 4c.4c2d: the act port's second layer (packet c2d O32, [V2.141] SA-13)
+    (runner._Run, "_stopped_before_send"),
+    (gate_key.GateKeys, "arm"),
+    (gate_key.GateKeys, "take"),
+    (gate_key.GateKeys, "returned"),
+    (act_port.ActPort, "_take_key"),
+    # #549 review ([V2.154], [V2.158])
+    (runner._Run, "_input_checked"),
+    (runner._Run, "_count_details"),
+    (runner._Run, "_unbound_after_arm"),
+    (gate_key.GateKeys, "input_after_check"),
+    (act_port.ActPort, "_input_since_check"),
+    (act_port.ActPort, "_uncertain"),
 )
 """[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 

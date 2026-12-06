@@ -24,12 +24,19 @@ from steerai.action.tree import ExpandDecision
 from steerai.loop2.act_guards import SECOND_REFUSED, SECOND_UNCERTAIN, SETTLED, InputGuard
 from steerai.loop2.act_port import ActPort
 from steerai.loop2.focus_hit import FOCUS_WOULD_ACTIVATE
+from steerai.loop2.gate_key import (
+    COVERED_BEFORE_SEND,
+    ERROR_BEFORE_SEND,
+    GATE_UNBOUND,
+    INTERRUPTED_BEFORE_SEND,
+)
 from steerai.loop2.history import HIDDEN_DETAILS
 from steerai.loop2.loop import PORT_DETAILS
 from steerai.session.hook_classifier import TAKEOVER_TOKENS
 
 ROOT = Path(__file__).resolve().parents[2] / "steerai"
 ALL = REFUSAL_DETAILS | PORT_DETAILS
+GATED_DETAILS = {GATE_UNBOUND, INTERRUPTED_BEFORE_SEND, COVERED_BEFORE_SEND, ERROR_BEFORE_SEND}
 PRODUCERS = {"RefusalError": 1, "_Refused": 1, "_not_sent": 2, "_choose_result": 1}
 """Each refusal producer and the position of its detail argument."""
 
@@ -80,9 +87,15 @@ DYNAMIC = Counter(
         ("loop2/act_guards.py", "_OneSubstitution._second", "SETTLED"): 1,
         ("loop2/act_port.py", "ActPort._boundary", "tap"): 1,  # `GuardDesk.tap_refusal`
         ("loop2/act_port.py", "ActPort._physical_send", "detail"): 1,
-        ("loop2/act_port.py", "ActPort._proven_just_now", "self._desk.takeover_token()"): 1,
+        ("loop2/act_port.py", "ActPort._idle_now", "self._desk.takeover_token()"): 1,
+        ("loop2/act_port.py", "ActPort._input_since_check", "self._desk.takeover_token()"): 1,
         ("loop2/act_port.py", "ActPort._wait_for_idle", "detail"): 1,  # wall_budget, takeover
-        ("loop2/act_port.py", "ActPort.act", "refused.detail"): 1,
+        ("loop2/act_port.py", "ActPort._act_once", "refused.detail"): 1,
+        ("loop2/act_port.py", "ActPort._take_key", "GATE_UNBOUND"): 1,  # c2d O32
+        ("loop2/act_port.py", "_before_send", "COVERED_BEFORE_SEND"): 1,  # SA-13
+        ("loop2/act_port.py", "_before_send", "INTERRUPTED_BEFORE_SEND"): 1,  # SA-13
+        ("loop2/act_port.py", "ActPort._uncertain", "detail"): 1,  # AG-07, a refusal's own
+        ("loop2/act_port.py", "_error_before_send", "ERROR_BEFORE_SEND"): 1,  # AG-12
         ("loop2/act_port.py", "_not_sent", "detail"): 1,
         ("loop2/act_port.py", "_one_toggle", "SECOND_REFUSED"): 1,
         ("loop2/act_port.py", "_one_toggle", "SETTLED"): 1,
@@ -245,8 +258,20 @@ def test_each_dynamic_detail_value_is_in_the_shared_set() -> None:
 def test_the_only_hit_check_refuses_with_a_hidden_detail() -> None:
     """[V2.122] SL-02: `PhysicalAction.hit_check` is passed only by the v2 focus
     (`focus_hit`); its one refusal is a detail the trace records and the history never shows."""
-    assert {FOCUS_WOULD_ACTIVATE} == HIDDEN_DETAILS
+    assert {FOCUS_WOULD_ACTIVATE} | GATED_DETAILS == HIDDEN_DETAILS
     assert not HIDDEN_DETAILS & ALL
+
+
+def test_the_gated_acts_refusals_are_hidden_details() -> None:
+    """Packet c2d O32, [V2.141] SA-13: step 4 only; step 3's wording is frozen, so the history
+    shows each as `refused:not_delivered` and the trace records it as itself."""
+    assert {
+        "gate_unbound",
+        "interrupted_before_send",
+        "covered_before_send",
+        "error_before_send",
+    } == GATED_DETAILS
+    assert GATED_DETAILS <= HIDDEN_DETAILS
 
 
 def test_the_two_sets_name_no_token_twice() -> None:

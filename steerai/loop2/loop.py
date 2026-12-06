@@ -551,6 +551,19 @@ class ReadEditablePort(Protocol):
     def __call__(self, element: Element, /) -> bool | None: ...
 
 
+class ArmKeyPort(Protocol):
+    """Packet v2-step4c4c2 O32, [V2.135] Q13: the act port's armed key, as the gate's ledger
+    adapter sets it (`gate_key.GateKeys`): armed with the record just marked `acting`, disarmed
+    once that record has an outcome. The act port takes the same object's key."""
+
+    @property
+    def armed(self) -> bool: ...
+
+    def arm(self, record: V2Record, *, checked_at: float | None) -> None: ...
+
+    def disarm(self) -> None: ...
+
+
 @dataclass(frozen=True)
 class Step4Ports:
     """[V2.88], [V2.103] Q15: the ports only a step 4 task has, as the final protocol (packet
@@ -566,6 +579,9 @@ class Step4Ports:
     foreground: ForegroundPort
     same_foreground: SameForegroundPort
     read_editable: ReadEditablePort
+    gate_key: ArmKeyPort
+    """Packet c2d O32: the arming side of the key the act port takes for an R2 or R3 act; the
+    live builder (4c.5) passes the same `gate_key.GateKeys` to the act port."""
 
 
 STEP_PORTS_MISMATCH: Final = "step_ports_mismatch"
@@ -906,6 +922,9 @@ class Step4Outcome(TaskOutcome):
     unnamed_drafts: int = 0
     """[V2.122] SL-03/SL-04, [V2.135] Q12: unnamed activations raised to R2 while a field of
     their scope Document held text (refused `commit_target_unnamed`, never asked)."""
+    port_details: tuple[tuple[str, int], ...] = ()
+    """[V2.158] (7) AG-18: the act port's gated details (`gate_key.GATED_PORT_DETAILS`) on the
+    gate passes' calls, per detail, in the order first seen."""
 
 
 def type_refusal(

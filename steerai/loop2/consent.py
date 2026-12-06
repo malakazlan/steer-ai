@@ -615,9 +615,10 @@ def _last_check(steps: GateSteps) -> GateEnd | None:
     return None
 
 
-def _retried(result: ActionResult) -> bool:
+def retry_allowed(result: ActionResult) -> bool:
     """[V2.25] (c), [V2.92] W3: v1's one local retry, only for nothing sent: not delivered,
-    a retry code, and no step tried (`orchestrator/loop.py` `_act`)."""
+    a retry code, and no step tried (`orchestrator/loop.py` `_act`). The act port's armed key
+    allows its one retry by this same rule (`gate_key.GateKeys`, packet c2d O32)."""
     return (
         result.delivery is Delivery.NOT_DELIVERED
         and result.code in RETRY_CODES
@@ -720,7 +721,7 @@ def _dispatch(decision: GateDecision, steps: GateSteps) -> GateEnd:
         steps.ledger.void(decision)
         return stopped
     result = steps.dispatch(decision)
-    if _retried(result):
+    if retry_allowed(result):
         stopped = _last_check(steps)
         if stopped is not None:
             return dataclasses.replace(stopped, result=result)

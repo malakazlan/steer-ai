@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from typing import Final
 
 from steerai.action.dispositions import ActionResult, Delivery
-from steerai.loop2.loop import Step4Ledger
+from steerai.errors import ErrorCode, SteerError
+from steerai.loop2.gate_key import KEY_ALREADY_ARMED
+from steerai.loop2.loop import ArmKeyPort, Step4Ledger
 from steerai.loop2.record import DispatchEvent, Kind, V2Record, close_dispatch
 from steerai.loop2.wal import WalError
 from steerai.orchestrator.contracts import GateDecision
@@ -50,11 +52,16 @@ class RecordFacts:
 
 class GateRecordLedger:
     """`consent.GateLedger` over the v2 ledger. One adapter serves one gate pass and its one
-    record ([V2.138] (2)); the runner reads its counts after the pass and sums them."""
+    record ([V2.138] (2)); the runner reads its counts after the pass and sums them. Packet c2d
+    O32: it arms the act port's key (`keys`) once the record is `acting` and disarms it at the
+    record's outcome or any void attempt, so an R2 or R3 act goes only under that record."""
 
-    def __init__(self, ledger: Step4Ledger, facts: RecordFacts) -> None:
+    def __init__(self, ledger: Step4Ledger, facts: RecordFacts, keys: ArmKeyPort) -> None:
         self._ledger = ledger
         self._facts = facts
+        self._keys = keys
+        self._input_checked: float | None = None
+        self._key_armed = False
         self._acting: V2Record | None = None
         self._written: V2Record | None = None
         self._dispatch_called = False
@@ -90,6 +97,16 @@ class GateRecordLedger:
         a dispatch close, or a settle ([V2.138] (3)). None also before the acting mark."""
         return self._acting
 
+    @property
+    def key_armed(self) -> bool:
+        """[V2.158] (4) AG-05: this adapter armed the act port's key in its pass."""
+        return self._key_armed
+
+    def note_input_checked(self, at: float) -> None:
+        """[V2.158] (1): the gate's input check that began at `at` (the act port's clock) found
+        no input since the answer; the key armed next carries the latest such instant."""
+        self._input_checked = at
+
     def note_dispatch_call(self) -> None:
         """[V2.138] (1): a dispatch call is being made for the record; from here on the
         record is never voided (`DispatchClose` calls it before each call)."""
@@ -97,7 +114,8 @@ class GateRecordLedger:
 
     def note_outcome_written(self) -> None:
         """[V2.138] (3): an outcome of the record was written (a close or a settle): it is no
-        longer acting, so nothing settles or closes it again."""
+        longer acting, so nothing settles or closes it again, and nothing acts under it."""
+        self._keys.disarm()
         self._acting = None
         self._written = None
 
@@ -147,12 +165,19 @@ class GateRecordLedger:
 
     def mark_acting(self, decision: GateDecision) -> bool:
         """[V2.92] W5: the record for `decision` moves to `acting`; False when that could not
-        be written ([V2.97] (4): nothing is dispatched, the record stays open)."""
+        be written ([V2.97] (4): nothing is dispatched, the record stays open). [V2.158] (7)
+        AG-14: a key still armed refuses before anything is written (`SteerError`, the pass
+        ends gate_internal; the written record is voided by the settle)."""
+        if self._keys.armed:
+            raise SteerError(ErrorCode.GATE_BLOCKED, KEY_ALREADY_ARMED)
         try:
             self._acting = self._ledger.mark_acting(self._ledger.record_for(decision.decision_id))
         except WalError:
             return False
         self._written = None
+        # c2d O32: only now may the act port send it; [V2.158] (1) with the last clean check
+        self._keys.arm(self._acting, checked_at=self._input_checked)
+        self._key_armed = True
         return True
 
     def void(self, decision: GateDecision) -> None:
@@ -160,7 +185,9 @@ class GateRecordLedger:
         refused is counted (`void_failed`) and returns, so the gate's end stands (every void in
         `consent._gate_pass` is followed by its return: nothing is dispatched after it); the
         record stays open, so the next start refuses. [V2.138] (1): after a dispatch call the
-        act may have happened: nothing is written, counted `void_refused`."""
+        act may have happened: nothing is written, counted `void_refused`. c2d O32: whatever
+        the void writes, nothing acts under the record after it (the key is disarmed first)."""
+        self._keys.disarm()
         if self._dispatch_called:
             self._void_refused += 1
             return

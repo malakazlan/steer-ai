@@ -36,7 +36,7 @@ from tests.loop2.step4_fakes import (
 )
 from tests.loop2.test_commit_scan import MARK4
 from tests.loop2.test_gate_ledger import FACTS as LEDGER_FACTS
-from tests.loop2.test_gate_ledger import _yes
+from tests.loop2.test_gate_ledger import _keys, _yes
 from tests.loop2.test_wal import FAKE
 from tests.loop2.world_fakes import (
     FIELD,
@@ -415,7 +415,8 @@ def test_a_not_delivered_call_with_an_executed_step_closes_unknown_on_a_caution_
     call keeps its release ([V2.141] (3), [V2.147]: no activating input was sent)."""
     ledger = SpyLedger(open_ledger(tmp_path))
     try:
-        gate = GateRecordLedger(ledger, dataclasses.replace(LEDGER_FACTS, kind=kind))
+        facts = dataclasses.replace(LEDGER_FACTS, kind=kind)
+        gate = GateRecordLedger(ledger, facts, _keys(ledger))
         decision = _yes(ledger)
         assert gate.write_ahead(decision) is True
         assert gate.mark_acting(decision) is True

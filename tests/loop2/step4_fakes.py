@@ -12,8 +12,11 @@ from typing import Any, Literal
 
 import pytest
 
+from steerai.action.dispositions import ActionResult, Delivery
+from steerai.errors import ErrorCode
 from steerai.loop2.consent import GoalRow, InputClass
 from steerai.loop2.decision import ActionDoc
+from steerai.loop2.gate_key import GATE_UNBOUND, GATED_RISKS, GateKeys
 from steerai.loop2.loop import (
     ActResult,
     Dispatch,
@@ -163,6 +166,13 @@ class Gate:
     rows: list[GoalRow] = field(default_factory=list)
     yeses: set[str] = field(default_factory=set)
     """The decision ids answered yes."""
+    armed: GateKeys = field(init=False)
+    """Packet c2d O32: the act port's key, armed and disarmed by the runner's real ledger
+    adapter through `Step4Ports.gate_key`, keyed as the runner keys a request."""
+
+    def __post_init__(self) -> None:
+        ledger = self.ledger
+        self.armed = GateKeys(lambda action, target: ledger.key_for(action, target, text=None))
 
     def _ask(self, ask: Ask) -> str:
         self.world.events.append("ask")
@@ -226,6 +236,7 @@ class Gate:
             foreground=self._front,
             same_foreground=self._same,
             read_editable=lambda element: self.editable.get(element.runtime_id),
+            gate_key=self.armed,
         )
 
     def full(self) -> Ports:
@@ -238,10 +249,23 @@ class Gate:
             return "killed" if self.killed else base.interrupted()
 
         def act(sent: Dispatch) -> ActResult:
+            # c2d O32: the act port's second layer, as `ActPort._take_key`: an R2 or R3 act
+            # goes only under the key the runner's adapter armed, on the element it resolves to
+            gated = sent.risk in GATED_RISKS
+            if gated and not self.armed.take(sent, _seen(self.world, sent.runtime_id)):
+                unbound = ActionResult(
+                    sent.action.verb,
+                    Delivery.NOT_DELIVERED,
+                    code=ErrorCode.GATE_BLOCKED,
+                    evidence={"detail": GATE_UNBOUND},
+                )
+                return ActResult(unbound, None)
             result = base.act(sent)
-            if self.kill_on == "act" and sent.risk in ("R2", "R3"):
+            if self.kill_on == "act" and gated:
                 self.killed = True
                 raise PortInterrupted("killed")
+            if gated:
+                self.armed.returned(result.action)
             return result
 
         def watch(before: Observed, sent: Dispatch) -> Watched:
