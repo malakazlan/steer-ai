@@ -521,3 +521,29 @@ def test_an_undelivered_own_send_type_does_not_take_the_one_send_field(tmp_path:
     assert [d.runtime_id for d in world.dispatched if d.action.verb == "type"][-1] == (
         REPLY_TWO.runtime_id
     )
+
+
+# ---- the tester's missing tests ----------------------------------------------------------------
+
+SECRET = element(97, "Edit", "PIN", (9, 97), 84, secure=True)
+
+
+def test_a_secure_field_in_the_document_raises_an_unnamed_target(tmp_path: Path) -> None:
+    """Tester test A: a secure field cannot be read, so it counts as text in the Document."""
+    world = _world(act("click", target=ICON.id, subgoal="s2"),
+                   screen=_page(BOX, ICON, SIDE, SECRET, marks=True))  # fmt: skip
+    gate, outcome = _go(world, tmp_path)
+    assert _sent(world) == []
+    assert gate.asks == []
+    assert _refusals(outcome) == {"commit_target_unnamed": 1}
+    assert _s4(outcome).unnamed_drafts == 1
+
+
+def test_the_foreign_draft_record_is_written_of_kind_caution(tmp_path: Path) -> None:
+    world = _world(CLICK_GO, screen=_page())
+    world.values[FIELD.runtime_id] = DRAFT
+    gate = gate_for(world, tmp_path)
+    run_task(dataclasses.replace(task(), step=4, id=TASK_ID), gate.full())
+    (entry,) = gate.ledger.inner._state.entries
+    gate.ledger.inner.close()
+    assert (entry.record.kind, entry.record.verb, entry.record.digest) == ("caution", "click", None)

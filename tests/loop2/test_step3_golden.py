@@ -240,6 +240,7 @@ STEP_4_ENTRIES = (
     (gate_ledger, "GateRecordLedger"),
     (gate_ledger, "DispatchClose"),
     (record, "close_caution"),  # 4c.4c2c
+    (record, "caution_state"),
 )
 STEP_4_METHODS = (
     (runner._Run, "send_record"),
@@ -271,6 +272,10 @@ STEP_4_METHODS = (
     (runner._Run, "_foreign_in_scope"),
     (runner._Run, "_text_in_document"),
     (runner._Run, "_list_open"),
+    (runner._Run, "_scope_values"),
+    (runner._Run, "_own_query"),
+    (runner._Run, "_caution_bound"),
+    (runner._Run, "_count_close"),
 )
 """[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 

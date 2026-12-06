@@ -749,3 +749,11 @@ def test_the_gate_legend_does_not_speak_only_of_sends() -> None:
     assert "never send it again" not in SYSTEM_RULES_S4
     assert "declare the send again to be asked again" not in SYSTEM_RULES_S4
     assert "refused:done_already: that action was already made" in SYSTEM_RULES_S4
+
+
+def test_the_state_verb_record_is_written_of_kind_caution(tmp_path: Path) -> None:
+    gate = gate_for(_state(CHECK), tmp_path)
+    run_task(dataclasses.replace(task(), step=4, id=TASK_ID), gate.full())
+    (entry,) = gate.ledger.inner._state.entries
+    gate.ledger.inner.close()
+    assert (entry.record.kind, entry.record.verb, entry.record.digest) == ("caution", "check", None)
