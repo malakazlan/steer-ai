@@ -374,6 +374,8 @@ SendTypeWhy = Literal[
     "not_send_subgoal",
 ]
 """[V2.130] (2): why the send's own typing into a send-class-raised target stayed refused."""
+DraftCause = Literal["secure", "filled", "unread", "not_ready"]
+"""[V2.160] (11) CA-12: why an activation was raised to `foreign_draft`."""
 SendConflict = Literal["outside_send_class", "money", "no_send_word", "control_in_scope"]
 """[V2.116] GR-07, [V2.129] (3), [V2.130] (7), (8): why a declared send's target conflicts
 (`Step4Outcome.send_conflicts`)."""
@@ -564,7 +566,7 @@ class _Step4Counts:
     gate_passes: int = 0
     ledger_errors: int = 0
     url_unread: int = 0
-    foreign_drafts: int = 0
+    foreign_drafts: dict[DraftCause, int] = field(default_factory=dict)
     unnamed_drafts: int = 0
 
 
@@ -1058,7 +1060,7 @@ class _Run:
             gate_passes=self.step4.gate_passes,
             ledger_errors=self.step4.ledger_errors,
             url_unread=self.step4.url_unread,
-            foreign_drafts=self.step4.foreign_drafts,
+            foreign_drafts=tuple(self.step4.foreign_drafts.items()),
             unnamed_drafts=self.step4.unnamed_drafts,
         )
 
@@ -2641,21 +2643,28 @@ class _Run:
             return verdict
         if action_class(action, element.role) != "activation":
             return verdict
-        if unnamed(element.name):
+        cause: DraftCause | None
+        if not _complete(observed):
+            cause = "not_ready"  # [V2.160] (2): a field may be missing from this read
+        elif unnamed(element.name):
             if not self._text_in_document(element, observed):
                 return verdict
             self.step4.unnamed_drafts += 1
+            cause = None
         else:
-            if not self._foreign_in_scope(element, observed):
+            cause = self._foreign_in_scope(element, observed)
+            if cause is None:
                 return verdict
-            self.step4.foreign_drafts += 1
+        if cause is not None:
+            counts = self.step4.foreign_drafts
+            counts[cause] = counts.get(cause, 0) + 1
         return dataclasses.replace(verdict, risk="R2", why="foreign_draft")
 
-    def _foreign_in_scope(self, target: Element, observed: Observed) -> bool:
+    def _foreign_in_scope(self, target: Element, observed: Observed) -> DraftCause | None:
         """GR-03: a field in the activation's [V2.22] scope (`scope_fields`, a missing fact
         reads as in it) that is secure or its secure flag unread (its fill state is unknown),
         or whose value reads filled or unread, other than one of Steer's pending fields still
-        holding exactly what Steer typed (the submit rule judges those)."""
+        holding exactly what Steer typed (the submit rule judges those). The cause, or None."""
         mine = {
             p.element.runtime_id
             for p in self.pending
@@ -2663,25 +2672,32 @@ class _Run:
         }
         for held in scope_fields(observed, target):
             if held.secure or held.id in observed.snapshot.unread_secure:
-                return True
+                return "secure"
             if held.runtime_id in mine:
                 continue
             value = self._read_value(held, observed)
-            if value is None or value.filled:
-                return True
-        return False
+            if value is None:
+                return "unread"
+            if value.filled:
+                return "filled"
+        return None
 
     def _text_in_document(self, target: Element, observed: Observed) -> bool:
         """SL-03/SL-04: a field (an Edit or a ComboBox) anywhere in the target's scope Document
         (its outermost Document, else the top one) that is secure or unread, or holds text,
-        whoever typed it."""
+        whoever typed it. [V2.160] (1) CA-01: a field the read cannot place (a broken parent
+        chain) counts as inside, and a broken chain above the target never narrows the scope to
+        an inner Document (the top one is scanned)."""
         snapshot = observed.snapshot
-        scope = _scope_document(snapshot, target.runtime_id) or top_document(snapshot)
+        by_id = {e.id: e for e in snapshot.elements}
+        inner = (
+            None if _placed(target, by_id) is None else _scope_document(snapshot, target.runtime_id)
+        )
+        scope = inner or top_document(snapshot)
         if scope is None:
             return True  # no Document read: nothing proves the page holds no text
-        by_id = {e.id: e for e in snapshot.elements}
         for held in snapshot.elements:
-            if held.role not in ENTER_FIELDS or not _inside(held, by_id, scope.runtime_id):
+            if held.role not in ENTER_FIELDS or _placed(held, by_id, scope.id) is False:
                 continue
             if held.secure or held.id in snapshot.unread_secure:
                 return True
@@ -4178,6 +4194,27 @@ def _landmark_at(observed: Observed, field: RuntimeId) -> RuntimeId | NoLandmark
         return None
     mark = marks[field]
     return "no_landmark" if mark is None else mark.runtime_id
+
+
+def _placed(
+    element: Element, by_id: Mapping[int, Element], ancestor: int | None = None
+) -> bool | None:
+    """[V2.160] (1): whether `ancestor` (an element id; None: any root) is at or above
+    `element`; None when the parent chain breaks in the read (a parent it names is missing, or
+    a cycle), so the caller reads a missing fact as it must (inside, for a draft scan)."""
+    seen: set[int] = set()
+    current = element
+    while current.id not in seen:
+        if ancestor is not None and current.id == ancestor:
+            return True
+        seen.add(current.id)
+        if current.parent_id is None:
+            return ancestor is None
+        parent = by_id.get(current.parent_id)
+        if parent is None:
+            return None
+        current = parent
+    return None
 
 
 def _complete(observed: Observed) -> bool:

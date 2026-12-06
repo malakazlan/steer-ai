@@ -895,9 +895,11 @@ class Step4Outcome(TaskOutcome):
     url_unread: int = 0
     """[V2.145] (1): gate recomputes refused because the address was not read on the request's
     read or the fresh one (a navigation would be invisible)."""
-    foreign_drafts: int = 0
-    """[V2.118] (11) GR-03, packet c2c O26: named activations raised to R2 (`foreign_draft`,
-    asked) by a foreign or unread draft, or a secure field, in their [V2.22] submit scope."""
+    foreign_drafts: tuple[tuple[str, int], ...] = ()
+    """[V2.118] (11) GR-03, packet c2c O26, [V2.160] (2), (11): activations raised to R2
+    (`foreign_draft`), by sub-cause: `secure`, `filled`, `unread` (a field in a named
+    activation's [V2.22] submit scope), `not_ready` (decided on a read that is not complete,
+    named or unnamed; then refused `before_not_ready`)."""
     unnamed_drafts: int = 0
     """[V2.122] SL-03/SL-04, [V2.135] Q12: unnamed activations raised to R2 while a field of
     their scope Document held text (refused `commit_target_unnamed`, never asked)."""

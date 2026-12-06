@@ -113,7 +113,7 @@ def test_a_click_with_a_prefilled_field_in_its_form_is_asked_foreign_draft(tmp_p
     assert (ask.verb, ask.target_name, ask.params) == ("click", "Go", {})
     assert (outcome.status, outcome.reason) == ("blocked", "user_declined")
     assert _sent(world) == []
-    assert _s4(outcome).foreign_drafts == 1
+    assert dict(_s4(outcome).foreign_drafts) == {"filled": 1}
 
 
 def test_a_yes_to_a_foreign_draft_click_dispatches_once_and_its_record_stays_unsettled(
@@ -144,7 +144,7 @@ def test_a_field_of_unknown_fill_state_in_scope_raises_the_click(
     gate, outcome = _go(world, tmp_path, answers=["no"])
     assert len(gate.asks) == 1
     assert "foreign_draft" in gate.asks[0].reasons
-    assert _s4(outcome).foreign_drafts == 1
+    assert dict(_s4(outcome).foreign_drafts) == {("unread" if unread else "secure"): 1}
 
 
 def test_steers_own_verified_text_is_not_a_foreign_draft(tmp_path: Path) -> None:
@@ -154,7 +154,7 @@ def test_steers_own_verified_text_is_not_a_foreign_draft(tmp_path: Path) -> None
     gate, outcome = _go(world, tmp_path)
     assert _sent(world) == ["type", "click"]
     assert gate.asks == []
-    assert _s4(outcome).foreign_drafts == 0
+    assert dict(_s4(outcome).foreign_drafts) == {}
 
 
 def test_a_click_with_empty_fields_in_scope_is_not_raised(tmp_path: Path) -> None:
@@ -162,7 +162,7 @@ def test_a_click_with_empty_fields_in_scope_is_not_raised(tmp_path: Path) -> Non
     gate, outcome = _go(world, tmp_path)
     assert _sent(world) == ["click"]
     assert gate.asks == []
-    assert _s4(outcome).foreign_drafts == 0
+    assert dict(_s4(outcome).foreign_drafts) == {}
 
 
 def test_a_named_click_with_a_draft_outside_its_scope_is_not_raised(tmp_path: Path) -> None:
@@ -372,3 +372,59 @@ def test_a_foreign_draft_never_lifts_the_send_text_guard(tmp_path: Path) -> None
     assert gate.asks == []
     assert _sent(world) == []
     assert _refusals(outcome) == {"commit_undeclared": 1}
+
+
+# ---- [V2.160] (1) CA-01, (2) CA-02, (11) CA-12: broken chains, incomplete reads, sub-causes ----
+
+LOST = element(87, "Edit", "Lost", (9, 87), 999)
+"""A field whose parent the read does not hold: its place in the page is unknown."""
+FRAME = element(88, "Document", "Frame", (9, 88), 990)
+"""An inner Document whose own parent the read does not hold."""
+FRAMED_ICON = element(89, "Button", "", (9, 89), 88)
+
+
+def test_an_unnamed_click_with_a_draft_on_a_broken_chain_is_refused_unnamed(
+    tmp_path: Path,
+) -> None:
+    """CA-01: a field the read cannot place counts as inside the Document."""
+    world = _world(act("click", target=ICON.id, subgoal="s2"), screen=_page(BOX, ICON, LOST))
+    world.values[LOST.runtime_id] = DRAFT
+    gate, outcome = _go(world, tmp_path)
+    assert _sent(world) == []
+    assert gate.asks == []
+    assert _refusals(outcome) == {"commit_target_unnamed": 1}
+
+
+def test_an_unnamed_click_whose_own_chain_breaks_scans_the_top_document(tmp_path: Path) -> None:
+    """CA-01: a broken chain above the target never narrows its scope to an inner Document."""
+    world = _world(act("click", target=FRAMED_ICON.id, subgoal="s2"),
+                   screen=_page(FRAME, FRAMED_ICON, SIDE, NOTE, marks=True))  # fmt: skip
+    world.values[NOTE.runtime_id] = DRAFT
+    gate, outcome = _go(world, tmp_path)
+    assert _sent(world) == []
+    assert gate.asks == []
+    assert _refusals(outcome) == {"commit_target_unnamed": 1}
+
+
+@pytest.mark.parametrize("target", [GO, ICON], ids=["named", "unnamed"])
+def test_an_activation_on_an_incomplete_read_is_held_not_ready(
+    tmp_path: Path, target: Any
+) -> None:
+    """CA-02: the draft field may be missing from a read that is not complete: never judged
+    'no draft'; refused before_not_ready (world, no strike), counted apart."""
+    screen = dataclasses.replace(_page(BOX, ICON), young=True)
+    world = _world(act("click", target=target.id, subgoal="s2"), screen=screen)
+    gate, outcome = _go(world, tmp_path)
+    assert _sent(world) == []
+    assert gate.asks == []
+    assert _refusals(outcome) == {"before_not_ready": 1}
+    assert dict(_s4(outcome).foreign_drafts) == {"not_ready": 1}
+    assert outcome.strikes == ()
+
+
+def test_a_type_on_an_incomplete_read_is_not_held(tmp_path: Path) -> None:
+    screen = dataclasses.replace(_page(), young=True)
+    world = _world(act("type", target=FIELD.id, param="text", subgoal="s2"), screen=screen)
+    _gate, outcome = _go(world, tmp_path)
+    assert _sent(world) == ["type"]
+    assert dict(_s4(outcome).foreign_drafts) == {}
