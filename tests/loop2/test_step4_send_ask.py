@@ -58,6 +58,7 @@ from tests.loop2.test_step4_gate_refusals import (
 )
 from tests.loop2.test_wal import FAKE
 from tests.loop2.world_fakes import (
+    URL,
     World,
     act,
     act_result,
@@ -1084,6 +1085,7 @@ UNREAD_URL: dict[str, dict[str, Any]] = {  # Any: `Observed` fields
     "unobserved": {"url": None, "document_url": None, "url_observed": False},
     "observed_none": {"url": None, "document_url": None},
     "observed_empty": {"url": "", "document_url": ""},
+    "unobserved_with_a_url": {"url_observed": False},
 }
 
 
@@ -1128,3 +1130,22 @@ def test_a_failed_acting_mark_voids_the_written_record(
     gate.ledger.inner.close()
     assert _closed(tmp_path) == ["not_delivered"]
     assert isinstance(_restart(tmp_path), V2Ledger)
+
+
+def test_an_address_unread_on_the_requests_read_only_asks_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read the request was built on has no address; the fresh read has one."""
+    world = _typed_then(DECLARED_SEND, screen=_screen(**UNREAD_URL["unobserved"]))
+    gate = gate_for(world, tmp_path)
+    real = _Run._recompute
+
+    def address_back(self: _Run, pass_: Any) -> Any:  # Any: the runner's private pass
+        _moved_to(url=URL, document_url=URL, url_observed=True)(world)
+        return real(self, pass_)
+
+    monkeypatch.setattr(_Run, "_recompute", address_back)
+    outcome = _go(gate)
+    assert gate.asks == []
+    assert _s4(outcome).url_unread == 1
+    assert "write" not in gate.world.events
