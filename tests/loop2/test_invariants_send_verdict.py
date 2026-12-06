@@ -637,8 +637,7 @@ def test_an_unstable_or_still_changing_final_read_is_not_proven(stable: bool, st
 def test_a_hold_that_did_not_reach_the_guard_is_not_proven() -> None:
     """#556 review: `timed_out` is always True on a held watch; the final read's time decides."""
     result = judge(held(("full", full(AFTER), GUARD_MS - 1)))
-    assert not result.proven
-    assert "evaluate_failed" in result.tokens
+    assert result == SendVerdict(proven=False, tokens=("hold_short",), evidence=((7, 31),))
 
 
 @pytest.mark.parametrize(
@@ -647,10 +646,11 @@ def test_a_hold_that_did_not_reach_the_guard_is_not_proven() -> None:
     ids=["url_unread", "windows_unread"],
 )
 def test_an_unread_fact_on_the_final_report_is_not_proven(final: Observed) -> None:
-    """O9: the proven verdict needs the final report to close `delivered` for a commit."""
+    """O9 as narrowed by [V2.183] (2): a final report that closes `unknown` (anything unread)
+    is `report_unclean`, its own token ([V2.183] (4))."""
     result = judge(held(("full", final, GUARD_MS)))
     assert not result.proven
-    assert result.tokens[0] in {"evaluate_failed", "windows_unread"}
+    assert result.tokens[0] == "report_unclean"
 
 
 def test_a_record_not_dispatched_is_no_record() -> None:
@@ -681,7 +681,7 @@ def test_a_composer_gone_from_the_final_read_is_composer_unreadable() -> None:
     send = ("send", "Button", "Send", (7, 11), "region")
     after = build([*NAV, *THREAD, *BUBBLE, REGION, send], taken_at=5.0)
     result = judge(hold_on(after))
-    assert "composer_unreadable" in result.tokens
+    assert result.tokens == ("composer_unreadable", "composer_gone")
 
 
 SPACES = RawValueRead(raw_empty=False, fact=ValueFact(filled=False, digest="e"))
@@ -773,12 +773,20 @@ def test_the_verdict_is_pure() -> None:
     assert not [p for p in params if "Callable" in str(p.annotation)]
 
 
-def test_every_token_the_verdict_returns_is_a_closed_strict_token() -> None:
+def test_every_token_the_verdict_returns_is_closed() -> None:
+    """[V2.183] (4): the verdict's own tokens are a closed set outside `ClaimToken` (the model
+    never sees a verdict token, so they have no legend line); the rest are strict-tier claim
+    tokens passed through."""
     from tests.loop2.test_taught_tokens import STRICT_TIER  # noqa: PLC0415
 
+    own = set(get_args(verdict_module.VerdictToken))
+    assert own.isdisjoint(get_args(ClaimToken))
+    assert own == set(verdict_module.OWN_TOKENS)
     shared = {"no_scope", "too_short", "landmarks_unread", "too_much_evidence"}
-    assert STRICT_TIER | shared >= verdict_module.VERDICT_TOKENS
-    assert set(get_args(ClaimToken)) >= verdict_module.VERDICT_TOKENS
+    claims = verdict_module.VERDICT_TOKENS - own
+    assert STRICT_TIER | shared >= claims
+    assert set(get_args(ClaimToken)) >= claims
+    assert claims | own == verdict_module.VERDICT_TOKENS
 
 
 def test_the_strict_tier_marks_stay_pending_and_step_4_is_not_ready() -> None:

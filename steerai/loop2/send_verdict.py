@@ -53,8 +53,18 @@ from steerai.world.elements import Element
 from steerai.world.model import Snapshot
 from steerai.world.watch import HeldWatch, HoldRead
 
-VERDICT_TOKENS: Final[frozenset[ClaimToken]] = frozenset(
+VerdictToken = Literal["hold_short", "report_unclean", "composer_gone"]
+"""[V2.183] (4): the verdict's own closed tokens, outside `ClaimToken` (the model never sees a
+verdict token: not proven ends the task, so none has a legend line): `hold_short`, the hold's
+final full read came before the guard (or the watch did not time out, [V2.176]);
+`report_unclean`, the final report closes `unknown` (anything unread, an `unknown` class or
+cause, O9); `composer_gone`, the sent field is not listed on the final read (counted apart from
+an unread value; it comes with `composer_unreadable`)."""
+Reason = ClaimToken | VerdictToken
+OWN_TOKENS: Final[tuple[VerdictToken, ...]] = ("hold_short", "report_unclean", "composer_gone")
+VERDICT_TOKENS: Final[frozenset[Reason]] = frozenset(
     {
+        *OWN_TOKENS,
         "no_scope",
         "no_record",
         "param_not_sent",
@@ -85,13 +95,11 @@ VERDICT_TOKENS: Final[frozenset[ClaimToken]] = frozenset(
         "composer_unreadable",
     }
 )
-"""Every reason the verdict can give, all existing strict-tier tokens (no new token):
-`evaluate_failed` here also means the hold is not one the verdict can judge (its final full read
-came before the guard, [V2.176]; or the final report does not close `delivered` for a commit,
-O9: an unread URL, window list or capability, an `unknown` class, nothing or only weak changes
-seen), `unstable` a final read that was unstable, still growing or still changing at the
-guard ([V2.172] (1)), and `no_match` no qualifying evidence on the final read; T1's reasons come
-through `claims._template` unchanged."""
+"""Every reason the verdict can give: its own (`OWN_TOKENS`), then strict-tier claim tokens
+passed through: `unstable` is a final read that was unstable, still growing or still changing at
+the guard ([V2.172] (1)), `no_match` no qualifying evidence on the final read, `evaluate_failed`
+a final report of nothing or of weak changes only (until [V2.183] (2)) or a template T1 could not
+build; T1's reasons come through `claims._template` unchanged."""
 INTERACTIVE: Final = ("invoke", "toggle", "selection", "expand", "value")
 """[V2.104] (2), [V2.172] (3): the patterns an evidence element must not support."""
 
@@ -103,7 +111,7 @@ class SendVerdict:
     the final read is kept either way, record-only)."""
 
     proven: bool
-    tokens: tuple[ClaimToken, ...]
+    tokens: tuple[Reason, ...]
     evidence: tuple[RuntimeId, ...]
 
     def __post_init__(self) -> None:
@@ -220,7 +228,7 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     document = _scope(final.seen.snapshot, scope_document)
     if document is None:
         return SendVerdict(False, ("no_scope",), ())
-    tokens: list[ClaimToken] = []
+    tokens: list[Reason] = []
     if record.phase not in DISPATCHED:
         tokens.append("no_record")
     if sent is None or sent.span != span or sent.read_back is not True:
@@ -277,17 +285,21 @@ def _scope(snapshot: Snapshot, scope_document: RuntimeId | None) -> RuntimeId | 
     return None if top is None else top.runtime_id
 
 
-def _hold(held: HeldWatch, final: HoldRead, guard_ms: int) -> list[ClaimToken]:
-    """[V2.176], [V2.172] (1), O9: the hold ran to its guard, its final read is stable and the
-    screen had stopped, and the final report closes `delivered` for a commit."""
-    tokens: list[ClaimToken] = []
+def _hold(held: HeldWatch, final: HoldRead, guard_ms: int) -> list[Reason]:
+    """[V2.176], [V2.172] (1), O9: the hold ran to its guard (`hold_short`), its final read is
+    stable and the screen had stopped (`unstable`), and the final report is clean
+    (`report_unclean`) and closes `delivered` for a commit."""
+    tokens: list[Reason] = []
     if not held.timed_out or final.at_ms < guard_ms:
-        tokens.append("evaluate_failed")
+        tokens.append("hold_short")
     unstable = "unknown:unstable" in final.report.tokens
     if not held.final_stable or held.still_changing or unstable:
         tokens.append("unstable")
-    if close_token(final.report, kind="commit", full_hold=True) != "delivered":
-        tokens.append("windows_unread" if "windows" in final.report.unread else "evaluate_failed")
+    close = close_token(final.report, kind="commit", full_hold=True)
+    if close == "unknown":
+        tokens.append("report_unclean")
+    elif close != "delivered":
+        tokens.append("evaluate_failed")
     return tokens
 
 
@@ -409,10 +421,13 @@ def _extra(  # noqa: PLR0913 - one read of the hold and the facts it is judged o
     return new_named(snapshot, before, document, exempt)
 
 
-def _composer(after: Snapshot, field: RuntimeId, raw: RawValueRead) -> list[ClaimToken]:
+def _composer(after: Snapshot, field: RuntimeId, raw: RawValueRead) -> list[Reason]:
     """[V2.172] (2), Q-G, SA-11: the sent field listed on the final read and raw-empty (its
-    text of length zero, no fold): unread or gone is `composer_unreadable`; anything left in
-    it, a newline or spaces included, is `composer_not_cleared`."""
-    if all(e.runtime_id != field for e in after.elements) or raw.raw_empty is None:
+    text of length zero, no fold): unread is `composer_unreadable`, gone is that and
+    `composer_gone` ([V2.183] (3), counted apart); anything left in it, a newline or spaces
+    included, is `composer_not_cleared`."""
+    if all(e.runtime_id != field for e in after.elements):
+        return ["composer_unreadable", "composer_gone"]
+    if raw.raw_empty is None:
         return ["composer_unreadable"]
     return [] if raw.raw_empty else ["composer_not_cleared"]
