@@ -1110,3 +1110,21 @@ def test_an_address_unread_on_the_fresh_read_only_writes_nothing(
     assert _s4(outcome).url_unread == 1
     assert "write" not in gate.world.events
     assert len(gate.asks) == (0 if when == "during_goal" else 1)
+
+
+def test_a_failed_acting_mark_voids_the_written_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[V2.145] (3): one void attempt after a failed acting mark; the next start is accepted."""
+    gate = _enter(tmp_path)
+
+    def broken(_record: object) -> object:
+        raise WalError("wal_unavailable", "no durable write")
+
+    monkeypatch.setattr(gate.ledger.inner, "mark_acting", broken)
+    outcome = _go(gate)
+    assert _end(outcome) == ("blocked", "wal_unavailable")
+    assert _sends(gate.world) == []
+    gate.ledger.inner.close()
+    assert _closed(tmp_path) == ["not_delivered"]
+    assert isinstance(_restart(tmp_path), V2Ledger)

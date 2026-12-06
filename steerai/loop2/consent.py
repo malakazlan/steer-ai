@@ -403,8 +403,8 @@ class GateLedger(Protocol):
     def mark_acting(self, decision: GateDecision) -> bool:
         """[V2.92] W5: the record for `decision` moves to `acting` just before the dispatch is
         called. False when it could not be written: nothing is dispatched (blocked
-        `wal_unavailable`), no further write is tried ([V2.97] (4)) and the record stays open,
-        so the next start refuses."""
+        `wal_unavailable`) and the pass makes one void attempt on the written record ([V2.145]
+        (3) amends [V2.97] (4)); a failed void leaves it open, so the next start refuses."""
         ...
 
     def void(self, decision: GateDecision) -> None:
@@ -633,11 +633,11 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     class when there was input since the answer, never relabelled), write-ahead (a failed
     write ends blocked `wal_unavailable`), the input check (any input since the answer ends
     the task stopped with its class, voids the record and dispatches nothing), the acting mark
-    (a failed one ends blocked `wal_unavailable`), the last cheap check ([V2.92] W5, [V2.93]
-    Q7: input, then the foreground window handle, a change voids the record) and the kill flag
-    ([V2.92] W4: set, the void is written in-process and the task ends stopped `killed`), one
-    dispatch. v1's one local retry repeats the last check under the same decision and record
-    ([V2.92] W3); once a dispatch was called nothing is voided.
+    (a failed one voids the record once and ends blocked `wal_unavailable`), the last cheap check
+    ([V2.92] W5, [V2.93] Q7: input, then the foreground window handle, a change voids the record)
+    and the kill flag ([V2.92] W4: set, the void is written in-process and the task ends stopped
+    `killed`), one dispatch. v1's one local retry repeats the last check under the same decision and
+    record ([V2.92] W3); once a dispatch was called nothing is voided.
     [V2.88] L2: a commit ask shows the full request (`goal`) and the closed reason
     `recipient_unchecked` (Steer did not check the recipient)."""
     if request.commit in NOT_IN_STEP_COMMITS:  # a correct declaration: a step limit, no strike
@@ -693,6 +693,7 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
         steps.ledger.void(decision)
         return GateEnd("ended", who, "stopped")
     if not steps.ledger.mark_acting(decision):
+        steps.ledger.void(decision)  # [V2.145] (3): nothing was dispatched; one void attempt
         return GateEnd("ended", "wal_unavailable", "blocked")
     return _dispatch(decision, steps)
 

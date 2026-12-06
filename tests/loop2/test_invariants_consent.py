@@ -656,11 +656,13 @@ def test_the_kill_flag_is_read_after_the_acting_mark_and_right_before_the_dispat
 
 
 def test_a_failed_acting_mark_ends_blocked_wal_unavailable_and_dispatches_nothing() -> None:
-    """Fail closed: the record stays open on disk, so the next start refuses ([V2.93] Q1)."""
+    """[V2.145] (3) amends [V2.97] (4): nothing was dispatched, so the pass makes one void
+    attempt on the written record (a failed void leaves it open and the next start refuses)."""
     script = Script(acting=False)
     end = run(script)
     assert (end.kind, end.status, end.token) == ("ended", "blocked", "wal_unavailable")
-    assert script.events[-1] == "mark_acting", "[V2.97] (4): no further write is tried"
+    assert script.events[-2:] == ["mark_acting", "void"]
+    assert script.dispatched == []
     assert script.dispatched == []
 
 
