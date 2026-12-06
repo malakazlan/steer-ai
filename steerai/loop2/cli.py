@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import time
 import traceback
@@ -37,8 +38,11 @@ from steerai.errors import (
     SteerError,
 )
 from steerai.loop2 import ready as ready_step
+from steerai.loop2.claims import ClaimToken, Withheld
 from steerai.loop2.controller import AUDIT_PROMPT_VERSION_BY_STEP, PROMPT_VERSION_BY_STEP
 from steerai.loop2.decide_port import TaskGenerations
+from steerai.loop2.gate_key import GATED_PORT_DETAILS
+from steerai.loop2.history import UIA_CONTROL_TYPES
 from steerai.loop2.live_world import (
     LIVE_STEPS,
     LiveConfig,
@@ -51,11 +55,21 @@ from steerai.loop2.loop import (
     AUDIT_COUNTS,
     INTAKE_COUNTS,
     STEP_PORTS_MISMATCH,
+    RiskWhy,
     Step4Outcome,
     TaskOutcome,
 )
 from steerai.loop2.price import STALE_DAYS, PriceFile, load_price
-from steerai.loop2.runner import SendOutcome, run_task
+from steerai.loop2.query import CommitText, GuardRule
+from steerai.loop2.record import OUTCOMES
+from steerai.loop2.runner import (
+    DraftCause,
+    SendConflict,
+    SendOutcome,
+    SendTypeWhy,
+    UnboundWhy,
+    run_task,
+)
 from steerai.loop2.task import Budgets, Envelope, Step, Task
 from steerai.orchestrator.console import escape_text
 from steerai.orchestrator.contracts import RISKS
@@ -139,6 +153,27 @@ STEP4_LINE: Final[Mapping[str, Step4Form]] = MappingProxyType(
 and how the final line writes it. Closed: a field with no row fails a test, and no field is
 written by a default."""
 SEND_OUTCOMES: Final = frozenset(get_args(SendOutcome))
+TALLY_KEYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "withheld": frozenset(get_args(Withheld)),
+        "selectable_cited": UIA_CONTROL_TYPES,
+        "latched_high": frozenset(get_args(RiskWhy)),
+        # the runner counts two words beyond `SendTypeWhy` at its counting sites
+        "send_types": frozenset(get_args(SendTypeWhy)) | {"allowed", "focus_allowed"},
+        "send_conflicts": frozenset(get_args(SendConflict)),
+        "unbound_sends": frozenset(get_args(UnboundWhy)),
+        "commit_guards": frozenset(get_args(CommitText)) | frozenset(get_args(GuardRule)),
+        "foreign_drafts": frozenset(get_args(DraftCause)),
+        "caution_closes": OUTCOMES,
+        "port_details": frozenset(GATED_PORT_DETAILS),
+        "verdict_tokens": frozenset(get_args(ClaimToken)),
+    }
+)
+"""[V2.184] (2): each tally's closed keys, from its producer's closed set; a key outside it is
+a `FinalLineError`. `caution_closes` keeps the ledger's own outcome words ([V2.184])."""
+NUMERIC_ROLE: Final = re.compile(r"[0-9]+")
+"""[V2.184] (2): `selectable_cited` may also hold plain decimal digits, the snapshot's role for a
+control type id it has no name for (`probes.uia_snapshot`)."""
 LedgerRoot = Literal["default", "override"]
 """[V2.180] Q6, [V2.181] (4): the ledger root on step 4's final line, never its path."""
 DETAIL_FINAL_LINE_INVALID: Final = "final_line_invalid"
@@ -802,6 +837,15 @@ def _step4_value(form: Step4Form, value: object, *, name: str = "?") -> Any:  # 
     assert_never(form)
 
 
+def _closed_key(name: str, token: str) -> bool:
+    keys = TALLY_KEYS.get(name)
+    if keys is None:  # a tally with no closed set writes nothing
+        return False
+    if token in keys:
+        return True
+    return name == "selectable_cited" and NUMERIC_ROLE.fullmatch(token) is not None
+
+
 def _whole(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -819,6 +863,8 @@ def _tally(value: object, *, name: str) -> dict[str, int]:
             raise FinalLineError(
                 name, f"step 4 tally {name} holds a pair that is not (token, count)"
             )
+        if not _closed_key(name, token):
+            raise FinalLineError(name, f"step 4 tally {name} holds a key outside its closed set")
         counts[token] = counts.get(token, 0) + count
     return dict(sorted(counts.items()))
 

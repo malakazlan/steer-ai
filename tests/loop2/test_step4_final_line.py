@@ -10,6 +10,7 @@ import ast
 import dataclasses
 import inspect
 import json
+import re
 from pathlib import Path
 from typing import Any, cast, get_args
 
@@ -17,6 +18,7 @@ import pytest
 
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2 import cli
+from steerai.loop2 import runner as runner_module
 from steerai.loop2.claims import ClaimToken, Withheld
 from steerai.loop2.decision import Decision, SubgoalDoc
 from steerai.loop2.gate_key import GATED_PORT_DETAILS
@@ -77,9 +79,9 @@ DELIVER_TOKENS_ALLOWED = {
         | {"not_delivered"}
     ),
 }
-"""Packet F3 ("no step 4 key or value contains deliver") meets the ledger's closed record
-outcomes, which `caution_closes` counts verbatim ([V2.159] (6)); renaming them on the line is
-a wording ruling this PR does not make. Pinned here so any other such token fails."""
+"""[V2.184]: the deliver rule covers ending reasons, `send_outcome`'s values, field names and
+the legend's send lines; `caution_closes` keeps the ledger's own closed outcome words
+([V2.159] (6)). Pinned here so any other such token fails."""
 
 
 def _bare(**fields: Any) -> Step4Outcome:  # Any: Step4Outcome's own field values
@@ -128,12 +130,19 @@ def test_a_tally_is_an_object_with_its_keys_sorted() -> None:
     assert list(block["caution_closes"]) == ["delivered", "unknown", "weak_only"]
 
 
+def _two(name: str) -> tuple[str, str]:
+    """The first and last token of a tally's closed set, in sorted order."""
+    tokens = sorted(VOCABULARY[name])
+    return tokens[0], tokens[-1]
+
+
 def test_every_tally_field_is_sorted_by_key() -> None:
-    pairs = (("zz", 1), ("aa", 2))
     tallies = [n for n, form in cli.STEP4_LINE.items() if form == "tally"]
-    block = cli._result(_bare(**dict.fromkeys(tallies, pairs)), task().budgets, {})["step4"]
+    given = {n: ((_two(n)[1], 1), (_two(n)[0], 2)) for n in tallies}
+    block = cli._result(_bare(**given), task().budgets, {})["step4"]
     for name in tallies:
-        assert list(block[name].items()) == [("aa", 2), ("zz", 1)], name
+        first, last = _two(name)
+        assert list(block[name].items()) == [(first, 2), (last, 1)], name
 
 
 def test_a_repeated_tally_key_is_summed_never_dropped() -> None:
@@ -145,7 +154,7 @@ SAMPLES: dict[str, tuple[Any, Any]] = {  # Any: one sample input and its JSON pe
     "count": (4, 4),
     "flag": (True, True),
     "seconds": (1.23456, 1.235),
-    "tally": ((("b", 2), ("a", 1)), {"a": 1, "b": 2}),
+    "tally": ((), {}),
     "send_outcome": ("dispatched_not_confirmed", "dispatched_not_confirmed"),
     "text_left": (2, 2),
 }
@@ -155,6 +164,9 @@ SAMPLES: dict[str, tuple[Any, Any]] = {  # Any: one sample input and its JSON pe
 def test_each_field_round_trips_through_the_line(name: str) -> None:
     form = cli.STEP4_LINE[name]
     given, written = SAMPLES[form]
+    if form == "tally":
+        first, last = _two(name)
+        given, written = ((last, 2), (first, 1)), {first: 1, last: 2}
     assert _line(_bare(**{name: given}))["step4"][name] == written
 
 
@@ -194,7 +206,10 @@ def test_a_flag_is_a_boolean(value: Any) -> None:
         cli._result(_bare(latch_lifted=value), task().budgets, {})
 
 
-@pytest.mark.parametrize("value", [(("a", "1"),), (("a", True),), ((1, 1),), (("a", -1),)])
+@pytest.mark.parametrize(
+    "value",
+    [(("typed_words", "1"),), (("typed_words", True),), ((1, 1),), (("typed_words", -1),)],
+)
 def test_a_tally_holds_tokens_and_whole_counts(value: Any) -> None:
     with pytest.raises(ValueError, match="tally"):
         cli._result(_bare(withheld=value), task().budgets, {})
@@ -458,3 +473,61 @@ def test_the_fault_names_a_closed_field_never_the_value() -> None:
         cli._result(_bare(text_left_in_field=LEAK), task().budgets, {})
     assert raised.value.field == "text_left_in_field"
     assert LEAK not in str(raised.value)
+
+
+# ---- [V2.184] (2): each tally's keys are a closed set in the product --------------------------
+
+
+def test_the_products_vocabularies_are_the_producers_closed_sets() -> None:
+    assert dict(cli.TALLY_KEYS) == VOCABULARY
+
+
+@pytest.mark.parametrize("name", sorted(VOCABULARY))
+def test_a_key_outside_its_tallys_set_is_a_fault_naming_the_field(name: str) -> None:
+    with pytest.raises(cli.FinalLineError) as raised:
+        cli._result(_bare(**{name: (("qzcanarykeyqz", 1),)}), task().budgets, {})
+    assert raised.value.field == name
+    assert "qzcanarykeyqz" not in str(raised.value)
+
+
+@pytest.mark.parametrize("name", sorted(VOCABULARY))
+def test_every_key_of_a_tallys_set_is_written(name: str) -> None:
+    pairs = tuple((token, 1) for token in sorted(VOCABULARY[name]))
+    assert _line(_bare(**{name: pairs}))["step4"][name] == dict.fromkeys(VOCABULARY[name], 1)
+
+
+@pytest.mark.parametrize("key", ["50000", "7", "0"])
+def test_a_cited_role_may_be_the_snapshots_numeric_fallback(key: str) -> None:
+    assert _line(_bare(selectable_cited=((key, 1),)))["step4"]["selectable_cited"] == {key: 1}
+
+
+@pytest.mark.parametrize(
+    "key", ["", "-1", "1.5", " 1", "1 ", chr(0x661) + chr(0x662), "0x10", "button", "Button "]
+)
+def test_any_other_cited_role_is_a_fault(key: str) -> None:
+    with pytest.raises(cli.FinalLineError) as raised:
+        cli._result(_bare(selectable_cited=((key, 1),)), task().budgets, {})
+    assert raised.value.field == "selectable_cited"
+
+
+@pytest.mark.parametrize("name", sorted(set(VOCABULARY) - {"selectable_cited"}))
+def test_digits_are_not_a_key_of_any_other_tally(name: str) -> None:
+    with pytest.raises(cli.FinalLineError):
+        cli._result(_bare(**{name: (("123", 1),)}), task().budgets, {})
+
+
+def test_a_latch_refusal_whose_why_was_none_is_an_error_line() -> None:
+    """Finding for 4c.4d3: runner `_step4_refused` counts `str(rated.why)`, and `why` may be
+    None, which would be the key "None". It is not a `RiskWhy`, so the line names the field."""
+    with pytest.raises(cli.FinalLineError) as raised:
+        cli._result(_bare(latched_high=(("None", 1),)), task().budgets, {})
+    assert raised.value.field == "latched_high"
+
+
+def test_every_send_type_the_runner_counts_by_literal_is_in_the_set() -> None:
+    """The two words beyond `SendTypeWhy` are written as literals at the runner's counting
+    sites; read them from its source."""
+    source = inspect.getsource(runner_module)
+    literals = set(re.findall(r'self\.step4\.send_types\["([a-z_]+)"\]', source))
+    assert literals == {"allowed", "focus_allowed"}
+    assert literals <= cli.TALLY_KEYS["send_types"]
