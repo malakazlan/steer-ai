@@ -1,22 +1,24 @@
 """#514, [V2.137]: what a real send looks like to UIA, recorded observe-only, one JSON line a send.
 
-    uv run python -m steerai.loop2.send_shape --app <opaque label> --out <new dir>
+    uv run python -m steerai.loop2.send_shape --app <opaque label> --out <new dir> [--hold-s 10]
 
 Packet v2-step4-remaining-packets section 1, with the lead's answers ([V2.137]). Per send the
 owner, in the app's window:
 
 1. clicks into the empty composer and presses Ctrl+Alt+1 (the foreground window is bound; the
    focused element is the composer; its empty digest and landmark are recorded);
-2. types the message and presses Ctrl+Alt+2 (the before read; the composer's value is read and
-   held in memory only, never written);
+2. types the message and presses Ctrl+Alt+2 (the before read; the composer's Value, or else its
+   Text-pattern text ([V2.139] (5)), is read and held in memory only, never written);
 3. optionally rests the pointer on the control they will send with and presses Ctrl+Alt+3 (the
    send control, item 11); with no third hotkey the send is recorded as `enter`;
-4. sends by hand, then does not touch the mouse or keyboard for 10 s.
+4. sends by hand, then does not touch the mouse or keyboard for the hold (`--hold-s`, 10 s).
 
-The probe reads the window about every 0.3 s. The send moment is the last input before 10 s of
+The probe reads the window about every 0.3 s. The send moment is the last input before a hold of
 quiet (`GetLastInputInfo`: "the time of the last input event", a tick count for this session
 only, "not guaranteed to be incremental"; Microsoft Learn, GetLastInputInfo function); the reads
-after it, to 10 s, are the after reads. Ctrl+Alt+0 quits. It lives in `loop2` because only
+after it, to the hold, are the after reads. Reads before a later input are dropped and counted;
+one that already held the message makes the send moment ambiguous ([V2.139] (1)). Ctrl+Alt+0
+quits. It lives in `loop2` because only
 `loop2` may import `loop2` ([V2.11] decision 8).
 
 The hotkeys are registered hotkeys (`RegisterHotKey` with no window posts `WM_HOTKEY` to the
@@ -41,7 +43,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Any, Final, TypeVar
+from typing import IO, Any, Final, Literal, TypeVar
 
 from steerai.errors import SteerError
 from steerai.loop2.claims import NoLandmark, _in_landmark, composer_digest
@@ -60,6 +62,7 @@ from steerai.world.elements import INTERACTIVE_ROLES, Element
 from steerai.world.model import Snapshot
 
 RuntimeId = tuple[int, ...]
+TextRead = Literal["value", "text_pattern", "unread"]
 Mark = RuntimeId | NoLandmark | None
 """The composer's nearest landmark at hotkey 1 (`runner._landmark_at`); None: unread."""
 T = TypeVar("T")
@@ -75,6 +78,8 @@ APP_LABEL: Final = re.compile(r"[A-Za-z0-9_-]{1,32}")
 OUT_NAME: Final = "send_shape.jsonl"
 READ_EVERY_S: Final = 0.3
 WINDOW_MS: Final = 10_000
+"""The default hold: the after reads run this long from the send moment."""
+MAX_HOLD_S: Final = 30
 ARMED_CAP_S: Final = 120.0
 """An armed send with no 10 s of quiet in this long is recorded as `no_quiet_window`."""
 PUMP_S: Final = 0.02
@@ -130,6 +135,100 @@ class SendReads:
     afters: Sequence[After]
     control: ControlMark | None = None
     composer_editable: bool | None = None
+    text_read: TextRead = "value"
+    """[V2.139] (5): which read gave `text` (`value`, `text_pattern`) or that neither did."""
+    hold_ms: int = WINDOW_MS
+    inputs_after_arm: int = 0
+    """[V2.139] (1): input changes seen after the hotkey's own keys (the send is one)."""
+    dropped_reads: int = 0
+    """Reads taken before the last input, so not after the send moment."""
+    match_before_send_moment: bool = False
+    """A dropped read already held a new element with the message's name: the send moment is
+    ambiguous and the record is excluded from every rule decision."""
+
+
+@dataclass(frozen=True)
+class Taken:
+    """One read while armed, stamped with the input tick clock (`GetTickCount`)."""
+
+    tick: int
+    observed: Observed | None
+    filled: bool | None
+    patterns: Mapping[RuntimeId, frozenset[str] | None]
+    error: str | None = None
+
+
+class SendWindow:
+    """[V2.139] (1): the send moment is the last input before `hold_ms` of quiet. A read older
+    than a newer input is dropped from the after reads, never silently: it is counted, and a
+    dropped read that already held a new element named as the message makes the moment
+    ambiguous (the bubble appeared before an input the probe took for the send)."""
+
+    def __init__(self, *, before: Snapshot, text: str | None, hold_ms: int) -> None:
+        self._before, self._text, self._hold = before, text, hold_ms
+        self._taken: list[Taken] = []
+        self.send_tick: int | None = None
+        self.inputs_after_arm = 0
+        self.dropped_reads = 0
+        self.match_before_send_moment = False
+
+    def input_at(self, tick: int) -> None:
+        """The last input tick as read now; the first reading is the hotkey's own keys."""
+        if tick == self.send_tick:
+            return
+        if self.send_tick is not None:
+            self.inputs_after_arm += 1
+        self.send_tick = tick
+        kept = [t for t in self._taken if _since(t.tick, tick) is not None]
+        for gone in self._taken:
+            if gone in kept:
+                continue
+            self.dropped_reads += 1
+            seen = gone.observed
+            if seen is not None and self._text is not None:
+                self.match_before_send_moment |= bool(
+                    equal_new(self._before, seen.snapshot, self._text)
+                )
+        self._taken = kept
+
+    def add(self, taken: Taken) -> None:
+        self._taken.append(taken)
+
+    def quiet(self, now_tick: int) -> bool:
+        """`hold_ms` have passed since the send moment."""
+        if self.send_tick is None:
+            return False
+        since = _since(now_tick, self.send_tick)
+        return since is not None and since >= self._hold
+
+    def afters(self) -> list[After]:
+        """The reads from the send moment to `hold_ms` after it, as after reads."""
+        if self.send_tick is None:
+            return []
+        out: list[After] = []
+        for t in self._taken:
+            since = _since(t.tick, self.send_tick)
+            if since is None or since > self._hold:
+                continue
+            out.append(After(since, t.observed, t.filled, t.patterns, error=t.error))
+        return out
+
+
+def _since(tick: int, origin: int) -> int | None:
+    """ms from `origin` to `tick` on the wrapping 32-bit tick clock; None when `tick` is before
+    `origin`."""
+    gap = (tick - origin) & TICK_MASK
+    return None if gap >= 2**31 else gap
+
+
+def composer_text(value: str | None, text: str | None) -> tuple[str | None, TextRead]:
+    """[V2.139] (5): the composer's text for the equality match: its Value, else the Text
+    pattern's document range; a read that is missing or blank once folded does not count."""
+    if value is not None and comparable(value):
+        return value, "value"
+    if text is not None and comparable(text):
+        return text, "text_pattern"
+    return None, "unread"
 
 
 def shadow_verdict() -> str:
@@ -175,6 +274,13 @@ def record_send(reads: SendReads) -> dict[str, Any]:  # Any: JSON
         "rules": RULES,
         "app": reads.app,
         "kind": "enter" if reads.control is None else "control",
+        "hold_ms": reads.hold_ms,
+        "send_moment": {
+            "state": "ambiguous" if reads.match_before_send_moment else "clear",
+            "inputs_after_arm": reads.inputs_after_arm,
+            "dropped_reads": reads.dropped_reads,
+            "match_before_send_moment": reads.match_before_send_moment,
+        },
         "verdict": shadow_verdict(),
     }
     try:
@@ -202,18 +308,19 @@ def _record(reads: SendReads) -> dict[str, Any]:  # Any: JSON
     text = reads.text
     if text is None or not comparable(text):
         return out | {
-            "text": {"error": "text_unread"},
+            "text": {"error": "text_unread", "read": "unread"},
             "timing": {"error": "text_unread"},
             "final": {"error": "text_unread"},
             "first_match": None,
         }
     words = text.split()
     out["text"] = {
+        "read": reads.text_read,
         "words": len(words),
         "url": any("://" in w or w.startswith("www.") for w in words),
     }
     digest = composer_digest(reads.empty.snapshot, reads.composer)
-    timing = _guarded(lambda: _timing(reads.before, afters, text, mark))
+    timing = _guarded(lambda: _timing(reads.before, afters, text, mark, reads.hold_ms))
     out["timing"] = timing
     first = timing.get("first_equal_ms")
     hit = next((i for i, a in enumerate(afters) if a.at_ms == first), None)
@@ -409,9 +516,56 @@ def _bubble(  # noqa: PLR0913 - one equal-named element and the facts it is judg
         "new_named_other_descendants": sum(_is_new(d, old) for d in others),
         "unnamed_descendants": sum(not _named(d) for d in below),
         "parent_role": _role(parent),
+        **_ancestors(element, below, now, old),
         "siblings_named": sum(_named(s) for s in siblings),
         "siblings_named_new": sum(_named(s) and _is_new(s, old) for s in siblings),
     }
+
+
+MAX_ANCESTORS: Final = 3
+"""[V2.139] (2): how many levels above the bubble are read for new named elements."""
+
+
+def _ancestors(
+    element: Element, below: Sequence[Element], now: Observed, old: Mapping[RuntimeId, Element]
+) -> dict[str, Any]:  # Any: JSON
+    """[V2.139] (2), #514: for each ancestor of the bubble up to `MAX_ANCESTORS` levels, the new
+    named elements of its subtree outside the bubble, by role; the walk stops before the scope
+    Document (`scope`) or a landmark (`landmark`), at a broken chain (`chain_broken`), or after
+    the last level (`depth`)."""
+    snapshot = now.snapshot
+    by_id = {e.id: e for e in snapshot.elements}
+    children: dict[int, list[Element]] = {}
+    for e in snapshot.elements:
+        if e.parent_id is not None:
+            children.setdefault(e.parent_id, []).append(e)
+    top = top_document(snapshot)
+    marks = {m.runtime_id for m in (now.landmarks or {}).values() if m is not None}
+    bubble = {element.id, *(d.id for d in below)}
+    levels: list[dict[str, Any]] = []  # Any: JSON
+    node, stop = element, "depth"
+    for level in range(1, MAX_ANCESTORS + 1):
+        parent = None if node.parent_id is None else by_id.get(node.parent_id)
+        if parent is None:
+            stop = "chain_broken"
+            break
+        if top is not None and parent.runtime_id == top.runtime_id:
+            stop = "scope"
+            break
+        if parent.runtime_id in marks:
+            stop = "landmark"
+            break
+        subtree = [parent, *_descendants(parent, children)]
+        outside = [d for d in subtree if d.id not in bubble and _named(d) and _is_new(d, old)]
+        levels.append(
+            {
+                "level": level,
+                "role": _role(parent),
+                "new_named_outside": _count(_role(d) for d in outside),
+            }
+        )
+        node = parent
+    return {"ancestors": levels, "ancestors_stop": stop}
 
 
 def _descendants(element: Element, children: Mapping[int, list[Element]]) -> list[Element]:
@@ -608,7 +762,7 @@ def _window(
 
 
 def _timing(
-    before: Observed, afters: Sequence[After], text: str, mark: Mark
+    before: Observed, afters: Sequence[After], text: str, mark: Mark, hold_ms: int
 ) -> dict[str, Any]:  # Any: JSON
     """Item 8: ms from the send to the first read holding an equal-named new element (and one
     in the composer's landmark), and to the first read with the composer empty."""
@@ -629,7 +783,7 @@ def _timing(
         "first_equal_ms": first,
         "first_equal_in_landmark_ms": in_mark,
         "first_composer_empty_ms": empty,
-        "window_ms": WINDOW_MS,
+        "hold_ms": hold_ms,
     }
 
 
@@ -696,10 +850,25 @@ def _app_label(text: str) -> str:
     return text
 
 
+def _hold_s(text: str) -> int:
+    """[V2.139] (6): the hold in whole seconds, 1 to `MAX_HOLD_S` (the offline-failure session
+    uses a longer hold in its own --out)."""
+    try:
+        seconds = int(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("hold: whole seconds, 1-30") from exc
+    if not 1 <= seconds <= MAX_HOLD_S:
+        raise argparse.ArgumentTypeError("hold: whole seconds, 1-30")
+    return seconds
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--app", required=True, type=_app_label, help="an opaque label")
     parser.add_argument("--out", required=True, type=Path, help="a directory that does not exist")
+    parser.add_argument(
+        "--hold-s", type=_hold_s, default=WINDOW_MS // 1000, help="seconds of quiet, 1-30"
+    )
     args = parser.parse_args(argv)
     if args.out.exists():
         parser.error("out_exists: --out must be a new directory")
@@ -707,7 +876,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stdout.write(json.dumps({"skipped": "windows only"}) + "\n")
         return 0
     args.out.mkdir(parents=True)
-    return _run(args.app, args.out / OUT_NAME)  # pragma: no cover - live
+    return _run(args.app, args.out / OUT_NAME, args.hold_s * 1000)  # pragma: no cover - live
 
 
 class _Win32:  # pragma: no cover - live, Windows only
@@ -843,6 +1012,37 @@ class _Live:  # pragma: no cover - live, Windows only
     def value(self, observed: Observed, runtime_id: RuntimeId) -> str | None:
         return self._read(observed, runtime_id, self._elements.value)
 
+    def text_of(self, observed: Observed, runtime_id: RuntimeId) -> str | None:
+        """[V2.139] (5): the element's text through the UIA Text pattern, read only:
+        `GetCurrentPattern(UIA_TextPatternId)`, its `DocumentRange` ("a text range that
+        encloses the main text of a document") and `GetText(-1)` ("the plain text of the text
+        range", -1: no limit); Microsoft Learn, IUIAutomationTextPattern::get_DocumentRange and
+        IUIAutomationTextRange::GetText. In memory only; None when unread."""
+        from _ctypes import COMError  # noqa: PLC0415 - CPython on Windows
+
+        from steerai.loop2.focus_hit import UIA_TEXT_PATTERN  # noqa: PLC0415
+        from steerai.probes.uia_snapshot import load_uia_module  # noqa: PLC0415
+
+        handle = self._handle(observed, runtime_id)
+        if handle is None:
+            return None
+        try:
+            raw = handle.GetCurrentPattern(UIA_TEXT_PATTERN)
+            if not raw:
+                return None
+            pattern = raw.QueryInterface(load_uia_module().IUIAutomationTextPattern)
+            text = pattern.DocumentRange.GetText(-1)
+        except (COMError, OSError):  # unread; the error's text is never kept
+            return None
+        return None if text is None else str(text)
+
+    def composer_text(self, observed: Observed, composer: RuntimeId) -> tuple[str | None, TextRead]:
+        """The composer's Value, else its Text-pattern text ([V2.139] (5))."""
+        value = self.value(observed, composer)
+        if value is not None and comparable(value):
+            return composer_text(value, None)
+        return composer_text(value, self.text_of(observed, composer))
+
     def filled(self, observed: Observed, runtime_id: RuntimeId) -> bool | None:
         from steerai.world.model import normalise_name  # noqa: PLC0415
 
@@ -877,20 +1077,12 @@ class _Live:  # pragma: no cover - live, Windows only
         return editable_target(element, observed.snapshot, Reads())
 
 
-@dataclass
-class _Taken:
-    tick: int
-    observed: Observed | None
-    filled: bool | None
-    patterns: dict[RuntimeId, frozenset[str] | None]
-    error: str | None = None
-
-
 class _Probe:  # pragma: no cover - live, Windows only
     """The hotkeys' state machine for one send at a time; every step's exception is a token."""
 
-    def __init__(self, live: _Live, win: _Win32, app: str, sink: IO[str]) -> None:
+    def __init__(self, live: _Live, win: _Win32, app: str, sink: IO[str], hold_ms: int) -> None:
         self._live, self._win, self._app, self._sink = live, win, app, sink
+        self._hold = hold_ms
         self.sends = 0
         self._reset()
 
@@ -901,11 +1093,11 @@ class _Probe:  # pragma: no cover - live, Windows only
         self._composer: RuntimeId = ()
         self._before: Observed | None = None
         self._text: str | None = None
+        self._text_read: TextRead = "unread"
         self._editable: bool | None = None
         self._control: ControlMark | None = None
         self._armed_at = 0.0
-        self._taken: list[_Taken] = []
-        self._input: int | None = None
+        self._window: SendWindow | None = None
         self._next = 0.0
 
     def _status(self, token: str) -> None:
@@ -933,7 +1125,7 @@ class _Probe:  # pragma: no cover - live, Windows only
         """One line for this send holding only `token`; the send's state is dropped."""
         self.sends += 1
         line = {"probe": "send_shape", "rules": RULES, "app": self._app, "send": self.sends}
-        self._write(line | {"error": token, "verdict": shadow_verdict()})
+        self._write(line | {"hold_ms": self._hold, "error": token, "verdict": shadow_verdict()})
         self._status(token)
         self._reset()
 
@@ -964,10 +1156,11 @@ class _Probe:  # pragma: no cover - live, Windows only
             self.fail("composer_not_in_before")
             return
         self._before = seen
-        self._text = self._live.value(seen, self._composer)
+        self._text, self._text_read = self._live.composer_text(seen, self._composer)
         self._editable = self._live.editable(seen, self._composer)
         self._armed_at = time.monotonic()
-        self._status("armed_send_now")
+        self._window = SendWindow(before=seen.snapshot, text=self._text, hold_ms=self._hold)
+        self._status("armed_send_now" if self._text is not None else "armed_text_unread")
 
     def _on_control(self) -> None:
         if self._before is None:
@@ -985,9 +1178,10 @@ class _Probe:  # pragma: no cover - live, Windows only
         self._status("control_recorded")
 
     def tick(self) -> None:
-        """While armed: one read every `READ_EVERY_S`; reads older than the last input are
-        dropped; 10 s of quiet after an input ends the send."""
-        if self._before is None:
+        """While armed: one read every `READ_EVERY_S` into the send window; `hold_ms` of quiet
+        after the last input ends the send."""
+        window = self._window
+        if window is None:
             return
         now = time.monotonic()
         if now - self._armed_at > ARMED_CAP_S:
@@ -997,19 +1191,24 @@ class _Probe:  # pragma: no cover - live, Windows only
             return
         self._next = now + READ_EVERY_S
         last = self._win.last_input()
-        if last is not None and last != self._input:
-            self._input = last
-            self._taken = [t for t in self._taken if (t.tick - last) & TICK_MASK < 2**31]
-        self._taken.append(self._take())
-        if self._input is not None and (self._win.tick() - self._input) & TICK_MASK >= WINDOW_MS:
-            self._finish(self._input)
+        if last is not None:
+            window.input_at(last)
+        window.add(self._take())
+        if window.quiet(self._win.tick()):
+            self._finish(window)
 
-    def _take(self) -> _Taken:
+    def _composer_filled(self, seen: Observed) -> bool | None:
+        if self._text_read == "text_pattern":
+            text = self._live.text_of(seen, self._composer)
+            return None if text is None else bool(comparable(text))
+        return self._live.filled(seen, self._composer)
+
+    def _take(self) -> Taken:
         tick = self._win.tick()
         try:
             seen = self._live.read(self._hwnd)
         except Exception as exc:  # noqa: BLE001 - [V2.137]: a failed read is a token
-            return _Taken(tick, None, None, {}, error=f"read_failed:{type(exc).__name__}")
+            return Taken(tick, None, None, {}, error=f"read_failed:{type(exc).__name__}")
         before, text = self._before, self._text
         found = (
             []
@@ -1019,31 +1218,25 @@ class _Probe:  # pragma: no cover - live, Windows only
         patterns = {
             e.runtime_id: self._live.patterns(seen, e.runtime_id) for e in found[:MAX_BUBBLES]
         }
-        return _Taken(tick, seen, self._live.filled(seen, self._composer), patterns)
+        return Taken(tick, seen, self._composer_filled(seen), patterns)
 
-    def _finish(self, sent: int) -> None:
+    def _finish(self, window: SendWindow) -> None:
         if self._empty is None or self._before is None:
             return
-        afters = [
-            After(
-                at_ms=(t.tick - sent) & TICK_MASK,
-                observed=t.observed,
-                composer_filled=t.filled,
-                patterns=t.patterns,
-                error=t.error,
-            )
-            for t in self._taken
-            if (t.tick - sent) & TICK_MASK <= WINDOW_MS
-        ]
         reads = SendReads(
             app=self._app,
             empty=self._empty,
             composer=self._composer,
             before=self._before,
             text=self._text,
-            afters=afters,
+            afters=window.afters(),
             control=self._control,
             composer_editable=self._editable,
+            text_read=self._text_read,
+            hold_ms=self._hold,
+            inputs_after_arm=window.inputs_after_arm,
+            dropped_reads=window.dropped_reads,
+            match_before_send_moment=window.match_before_send_moment,
         )
         self.sends += 1
         self._write({"send": self.sends, **record_send(reads)})
@@ -1051,7 +1244,7 @@ class _Probe:  # pragma: no cover - live, Windows only
         self._reset()
 
 
-def _run(app: str, path: Path) -> int:  # pragma: no cover - live, Windows only
+def _run(app: str, path: Path, hold_ms: int) -> int:  # pragma: no cover - live, Windows only
     win = _Win32()
     registered: list[int] = []
     try:
@@ -1063,7 +1256,7 @@ def _run(app: str, path: Path) -> int:  # pragma: no cover - live, Windows only
         live = _Live()
         try:
             with path.open("x", encoding="utf-8") as sink:
-                probe = _Probe(live, win, app, sink)
+                probe = _Probe(live, win, app, sink, hold_ms)
                 sys.stderr.write(json.dumps({"status": "ready"}) + "\n")
                 while (pressed := win.hotkey()) != HOTKEY_QUIT:
                     if pressed is not None:

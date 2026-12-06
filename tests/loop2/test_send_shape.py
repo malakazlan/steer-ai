@@ -9,7 +9,8 @@ import dataclasses
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 
@@ -350,7 +351,7 @@ def test_a_url_bubble_that_is_a_hyperlink_is_marked_and_interactive() -> None:
     assert final["bubbles"][0]["hyperlink"] is True
     assert final["bubbles"][0]["interactive_role"] is True
     assert final["bubbles"][0]["patterns"] == ["invoke", "value"]
-    assert record["text"] == {"words": 1, "url": True}
+    assert record["text"] == {"read": "value", "words": 1, "url": True}
 
 
 def test_a_bubble_whose_patterns_were_not_read_is_unread() -> None:
@@ -545,8 +546,41 @@ FORBIDDEN_CALLS = frozenset(
         "set_window_placement",
         "SetForegroundWindow",
         "SetCursorPos",
+        # [V2.139] (3): every UIA action verb
+        "Invoke",
+        "SetValue",
+        "SetFocus",
+        "Select",
+        "AddToSelection",
+        "RemoveFromSelection",
+        "Toggle",
+        "Expand",
+        "Collapse",
+        "ScrollIntoView",
+        "Scroll",
+        "SetScrollPercent",
+        "DoDefaultAction",
+        "Move",
+        "Resize",
+        "SetWindowVisualState",
+        "Close",
     }
 )
+SYSTEM_FUNCTIONS = frozenset(
+    {
+        "RegisterHotKey",
+        "UnregisterHotKey",
+        "PeekMessageW",
+        "GetForegroundWindow",
+        "GetCursorPos",
+        "GetLastInputInfo",
+        "GetTickCount",
+    }
+)
+"""[V2.139] (3): the exact user32 and kernel32 functions the probe binds."""
+UIA_READS = frozenset({"GetCurrentPattern", "QueryInterface", "GetText"})
+"""The UIA reads the probe's own Text-pattern read makes ([V2.139] (5)): reads, never verbs;
+`GetText` returns the range's plain text and changes nothing."""
 FORBIDDEN_MODULES = (
     "steerai.action.physical",
     "steerai.action.keyboard",
@@ -611,5 +645,227 @@ def test_main_refuses_an_out_dir_that_exists(tmp_path: Path) -> None:
 def test_main_refuses_an_app_label_that_is_not_opaque(tmp_path: Path, label: str) -> None:
     with pytest.raises(SystemExit) as refused:
         send_shape.main(["--app", label, "--out", str(tmp_path / "new")])
+    assert refused.value.code == 2
+    assert not (tmp_path / "new").exists()
+
+
+def _bound(tree: ast.AST) -> set[str]:
+    """The functions read off the user32 / kernel32 handles (`u.X`, `k.X`, `self._u.X`)."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Attribute):
+            continue
+        owner = node.value
+        if (isinstance(owner, ast.Name) and owner.id in {"u", "k"}) or (
+            isinstance(owner, ast.Attribute) and owner.attr in {"_u", "_k"}
+        ):
+            found.add(node.attr)
+    return found
+
+
+def test_the_probe_binds_exactly_the_allowed_system_functions() -> None:
+    tree = ast.parse(SOURCE)
+    assert _bound(tree) == SYSTEM_FUNCTIONS
+    dlls = {
+        node.args[0].value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "WinDLL"
+        and isinstance(node.args[0], ast.Constant)
+    }
+    assert dlls == {"user32", "kernel32"}
+    assert "windll" not in SOURCE
+
+
+def test_the_text_pattern_read_is_allowed_and_no_verb() -> None:
+    assert not UIA_READS & FORBIDDEN_CALLS
+    assert {"GetText", "GetCurrentPattern"} <= _called(ast.parse(SOURCE))
+
+
+# ---- [V2.139] (1): the send moment ------------------------------------------------------------
+
+
+def taken(tick: int, elements: Sequence[Element] | None) -> Any:  # Any: send_shape.Taken
+    seen = None if elements is None else observed(elements)
+    return send_shape.Taken(tick=tick, observed=seen, filled=False, patterns={})
+
+
+def window() -> Any:  # Any: send_shape.SendWindow
+    before = observed(with_typed(page())).snapshot
+    return send_shape.SendWindow(before=before, text=TEXT, hold_ms=10_000)
+
+
+def test_reads_before_the_send_are_dropped_and_counted() -> None:
+    clock = window()
+    clock.input_at(1000)  # the hotkey's own keys
+    clock.add(taken(1100, with_typed(page())))
+    clock.input_at(1500)  # the send
+    clock.add(taken(1600, [*page(), *bubble_row()]))
+    clock.add(taken(1900, [*page(), *bubble_row()]))
+    assert not clock.quiet(11_000)
+    assert clock.quiet(11_500)
+    assert [a.at_ms for a in clock.afters()] == [100, 400]
+    assert (clock.inputs_after_arm, clock.dropped_reads) == (1, 1)
+    assert clock.match_before_send_moment is False
+
+
+def test_a_pointer_move_after_the_bubble_appeared_makes_the_send_moment_ambiguous() -> None:
+    clock = window()
+    clock.input_at(1000)
+    clock.input_at(1500)
+    clock.add(taken(1800, [*page(), *bubble_row()]))
+    clock.input_at(3500)  # the pointer moved two seconds after the send
+    clock.add(taken(3600, [*page(), *bubble_row()]))
+    assert (clock.inputs_after_arm, clock.dropped_reads) == (2, 1)
+    assert clock.match_before_send_moment is True
+    sent = dataclasses.replace(
+        reads(clock.afters()),
+        inputs_after_arm=clock.inputs_after_arm,
+        dropped_reads=clock.dropped_reads,
+        match_before_send_moment=clock.match_before_send_moment,
+    )
+    record = record_send(sent)
+    assert record["send_moment"] == {
+        "state": "ambiguous",
+        "inputs_after_arm": 2,
+        "dropped_reads": 1,
+        "match_before_send_moment": True,
+    }
+
+
+def test_a_clean_send_moment_is_clear() -> None:
+    record = record_send(reads([after([*page(), *bubble_row()])]))
+    assert record["send_moment"]["state"] == "clear"
+    assert record["hold_ms"] == 10_000
+
+
+def test_the_window_keeps_only_reads_within_the_hold() -> None:
+    clock = send_shape.SendWindow(before=observed(page()).snapshot, text=TEXT, hold_ms=30_000)
+    clock.input_at(0)
+    clock.add(taken(29_900, page()))
+    clock.add(taken(30_200, page()))
+    assert clock.quiet(30_000)
+    assert [a.at_ms for a in clock.afters()] == [29_900]
+
+
+# ---- [V2.139] (2): new named elements beside the bubble, by ancestor -------------------------
+
+
+def nested_row(*extra: Element) -> list[Element]:
+    """row Group (30) > cell Group (31) > bubble Text (32)."""
+    return [
+        el(30, "Group", "", THREAD),
+        el(31, "Group", "", 30),
+        el(32, "Text", TEXT, 31),
+        *extra,
+    ]
+
+
+def test_a_status_at_the_grandparent_level_is_counted_outside_the_bubble() -> None:
+    status = el(33, "Text", f"{CANARY}-failed to send", 30)
+    final = record_send(reads([after([*page(), *nested_row(status)])]))["final"]
+    bubble = final["bubbles"][0]
+    assert [a["level"] for a in bubble["ancestors"]] == [1, 2, 3]
+    assert [a["role"] for a in bubble["ancestors"]] == ["Group", "Group", "List"]
+    assert [a["new_named_outside"] for a in bubble["ancestors"]] == [{}, {"Text": 1}, {"Text": 1}]
+    assert bubble["ancestors_stop"] == "depth"
+
+
+def test_a_status_shown_only_in_the_final_read_is_in_final_not_first_match() -> None:
+    status = el(33, "Text", f"{CANARY}-failed to send", 30)
+    record = record_send(
+        reads([after([*page(), *nested_row()], 600), after([*page(), *nested_row(status)], 4000)])
+    )
+    first = record["first_match"]["bubbles"][0]["ancestors"]
+    final = record["final"]["bubbles"][0]["ancestors"]
+    assert first[1]["new_named_outside"] == {}
+    assert final[1]["new_named_outside"] == {"Text": 1}
+
+
+def test_the_ancestor_walk_stops_at_the_landmark() -> None:
+    bubble = el(30, "Text", TEXT, THREAD)
+    final = record_send(reads([after([*page(), bubble])]))["final"]
+    walked = final["bubbles"][0]
+    assert [a["role"] for a in walked["ancestors"]] == ["List"]
+    assert walked["ancestors_stop"] == "landmark"
+
+
+# ---- [V2.139] (4): the probe's field walk is the runner's ------------------------------------
+
+
+def _runner_counts(observed_: Observed, field: Element) -> bool:
+    """The runner's own walk (`_Run._other_text_in_scope`), every value read empty: True when
+    it reaches `field` (an empty Edit or ComboBox is read; a Document or secure one refuses)."""
+    from steerai.loop2.runner import _Run  # noqa: PLC0415 - this test only
+    from steerai.world.effects import ValueFact  # noqa: PLC0415
+
+    asked: list[Element] = []
+
+    def read(held: Element, _seen: Observed) -> ValueFact:
+        asked.append(held)
+        return ValueFact(filled=False, digest="empty")
+
+    fake = cast(Any, SimpleNamespace(_read_value=read))
+    target = next(e for e in observed_.snapshot.elements if e.id == SEND)
+    hit = _Run._other_text_in_scope(fake, target, COMPOSER_RID, observed_)
+    return hit or field in asked
+
+
+ITEM_11_FIELDS = (
+    el(60, "Edit", f"{CANARY}-subject", FOOTER),
+    el(62, "Edit", f"{CANARY}-pin", FOOTER, secure=True),
+    el(63, "ComboBox", f"{CANARY}-to", FOOTER),
+    el(64, "Document", f"{CANARY}-rich", FOOTER),
+    el(65, "Edit", f"{CANARY}-search", CHATS),
+    el(66, "Edit", f"{CANARY}-address", None),
+    el(67, "Edit", f"{CANARY}-thread-field", THREAD),
+)
+
+
+@pytest.mark.parametrize("field", ITEM_11_FIELDS, ids=lambda f: f"field{f.id}")
+@pytest.mark.parametrize("wide", [False, True], ids=["narrow", "wide"])
+def test_scope_fields_of_is_the_runners_other_field_walk(field: Element, wide: bool) -> None:
+    base = page(composer_parent=DOC) if wide else page()
+    now = observed([*with_typed(base), field])
+    probe = field in scope_fields_of(now, COMPOSER_RID, rid(SEND))
+    assert probe == _runner_counts(now, field)
+
+
+# ---- [V2.139] (5): the composer's text read ----------------------------------------------------
+
+
+def test_a_text_pattern_read_is_recorded_and_its_text_never_reaches_the_record() -> None:
+    sent = dataclasses.replace(
+        reads([after([*page(), *bubble_row()])], text=f"{CANARY}-rich hello"),
+        text_read="text_pattern",
+    )
+    record = record_send(sent)
+    assert record["text"]["read"] == "text_pattern"
+    assert CANARY not in json.dumps(record)
+
+
+def test_a_composer_read_by_neither_is_text_unread() -> None:
+    sent = dataclasses.replace(reads([after(page())], text=None), text_read="unread")
+    record = record_send(sent)
+    assert record["text"] == {"error": "text_unread", "read": "unread"}
+
+
+def test_composer_text_prefers_the_value_then_the_text_pattern() -> None:
+    pick = send_shape.composer_text
+    assert pick("hi", "there") == ("hi", "value")
+    assert pick(None, "there") == ("there", "text_pattern")
+    assert pick("  ", "there") == ("there", "text_pattern")
+    assert pick(None, None) == (None, "unread")
+    assert pick(None, "  ") == (None, "unread")
+
+
+# ---- [V2.139] (6): the hold --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("hold", ["0", "31", "x"])
+def test_main_refuses_a_hold_outside_1_to_30_s(tmp_path: Path, hold: str) -> None:
+    with pytest.raises(SystemExit) as refused:
+        send_shape.main(["--app", "a1", "--out", str(tmp_path / "new"), "--hold-s", hold])
     assert refused.value.code == 2
     assert not (tmp_path / "new").exists()
