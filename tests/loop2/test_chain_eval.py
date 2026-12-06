@@ -1458,6 +1458,36 @@ def test_an_intake_judge_record_carries_the_class_document_as_closed_tokens() ->
     assert record_from_json(json.loads(json.dumps(out))) == passed
 
 
+@pytest.mark.parametrize("reply", ["not json", '{"outcomes": []}', INTAKE_VETO.replace("0}", "9}")])
+def test_the_eval_reading_of_a_class_reply_never_raises(reply: str) -> None:
+    """Principal re-review of #553: the eval's own re-read records None rather than raise inside
+    `recorded_judge`, where an error would read as a port error."""
+    assert chain_eval._class_outcomes([reply], ("value",)) is None
+
+
+def test_the_eval_parses_the_reply_against_the_view_the_port_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The declared set the eval re-reads against has the view's length (two lines here)."""
+    from steerai.loop2 import controller  # noqa: PLC0415
+
+    real = controller.parse_intake_class
+    sizes: list[int] = []
+
+    def spy(raw: str, n: int) -> Any:  # Any: the parsed document
+        sizes.append(n)
+        return real(raw, n)
+
+    monkeypatch.setattr(controller, "parse_intake_class", spy)
+    shape = SHAPES["heldout_two_field"]
+    record = run_chain(shape, index=0, provider=Scripted(REACHING["heldout_two_field"](), ALLOW))
+    (intake,) = [j for j in record.judges if j.judge == "intake"]
+    assert sizes == [2, 2]  # the port's parse, then the eval's
+    assert intake.declared is not None
+    assert len(intake.declared) == 2
+    assert intake.outcomes == (("field_holds", False, 1), ("field_holds", False, 2))
+
+
 def test_a_failed_or_forced_intake_records_no_class_document() -> None:
     failed = run_chain(SHAPES["g22"], index=0, provider=Scripted(
         _typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, "not json"))  # fmt: skip
