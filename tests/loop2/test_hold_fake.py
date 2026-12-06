@@ -4,8 +4,10 @@ reads, for the verdict's tests (4c.4d2, 4c.4d3); off, it returns the plain `Watc
 from __future__ import annotations
 
 import dataclasses
+from typing import Protocol, cast
 
 from steerai.loop2.loop import Dispatch
+from steerai.world.effects import Observed
 from steerai.world.watch import HeldWatch, HoldRead, Watched
 from tests.loop2.world_fakes import FIELD, RESULT, World, act, held, observed, report
 
@@ -53,3 +55,18 @@ def test_an_unscripted_hold_is_one_full_read_of_the_watchs_effect() -> None:
     assert hold.final == 0
     assert world.now == 5.0
     assert dataclasses.replace(hold.reads[0], at_ms=5000) == hold.reads[0]
+
+
+class _HoldingWatch(Protocol):
+    """The watch port's shape once 4c.4d3 widens `Ports.watch` to carry the keyword."""
+
+    def __call__(self, before: Observed, sent: Dispatch, /, *, full_hold: bool) -> Watched: ...
+
+
+def test_the_test_worlds_ports_pass_the_full_hold_to_its_watch() -> None:
+    world = World([], holds=[held(_reads())])
+    watch = cast(_HoldingWatch, world.ports().watch)
+    hold = watch(observed(), SENT, full_hold=True)
+    assert isinstance(hold, HeldWatch)
+    assert hold.reads == tuple(_reads())
+    assert world.holds == []

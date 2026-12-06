@@ -211,6 +211,7 @@ def test_on_a_composer_that_empties_at_0_3_s_still_holds_the_full_guard() -> Non
     assert clock.t >= SUBMIT_GUARD_S
     assert result.timed_out is True
     assert result.conclusive_ms == 590, "the first conclusive read is still logged"
+    assert result.weak_reads == 0, "a kept conclusive read is not a weak read"
     assert page.log == TIMED_OUT_LOG, "the same reads as a hold with nothing conclusive"
 
 
