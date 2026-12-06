@@ -361,3 +361,23 @@ def test_the_runner_marks_a_gated_send_and_the_trace_is_clear(tmp_path: Path) ->
     sends = [a for r in records[1:] for a in r["decision"]["actions"] if a.get("commit") == "send"]
     assert [{k: a.get(k) for k in CONSENTED} for a in sends] == [CONSENTED]
     assert scan_turns(records).clear
+
+
+@pytest.mark.parametrize(("answer", "end"), [("no", "user_declined"), ("unanswered", "unanswered")])
+def test_a_pass_with_no_dispatch_is_never_marked_consented(
+    tmp_path: Path, answer: str, end: str
+) -> None:
+    """O23: `consented` only when a dispatch call was made after a yes."""
+    from tests.loop2.step4_fakes import gate_for  # noqa: PLC0415 - one test
+    from tests.loop2.test_step3_commit_r1 import REPLY_GOAL  # noqa: PLC0415
+    from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, _typed_then  # noqa: PLC0415
+
+    gate = gate_for(_typed_then(DECLARED_SEND), tmp_path, answers=[answer])
+    records: list[dict[str, Any]] = [MARK4]  # Any: JSON values
+    ports = dataclasses.replace(gate.full(), turn_trace=lambda r: records.append(dict(r)))
+    try:
+        run_task(dataclasses.replace(task(), goal=REPLY_GOAL, step=4, id="t-1"), ports)
+    finally:
+        gate.ledger.inner.close()
+    sends = [a for r in records[1:] for a in r["decision"]["actions"] if a.get("commit") == "send"]
+    assert [(a.get("gate_end"), "consented" in a) for a in sends] == [(end, False)]
