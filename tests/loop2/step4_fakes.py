@@ -12,9 +12,11 @@ from typing import Any, Literal
 
 import pytest
 
+from steerai.action.dispositions import ActionResult, Delivery
+from steerai.errors import ErrorCode
 from steerai.loop2.consent import GoalRow, InputClass
 from steerai.loop2.decision import ActionDoc
-from steerai.loop2.gate_key import GateKeys
+from steerai.loop2.gate_key import GATE_UNBOUND, GATED_RISKS, GateKeys
 from steerai.loop2.loop import (
     ActResult,
     Dispatch,
@@ -245,10 +247,23 @@ class Gate:
             return "killed" if self.killed else base.interrupted()
 
         def act(sent: Dispatch) -> ActResult:
+            # c2d O32: the act port's second layer, as `ActPort._take_key`: an R2 or R3 act
+            # goes only under the key the runner's adapter armed, on the element it resolves to
+            gated = sent.risk in GATED_RISKS
+            if gated and not self.armed.take(sent, _seen(self.world, sent.runtime_id)):
+                unbound = ActionResult(
+                    sent.action.verb,
+                    Delivery.NOT_DELIVERED,
+                    code=ErrorCode.GATE_BLOCKED,
+                    evidence={"detail": GATE_UNBOUND},
+                )
+                return ActResult(unbound, None)
             result = base.act(sent)
-            if self.kill_on == "act" and sent.risk in ("R2", "R3"):
+            if self.kill_on == "act" and gated:
                 self.killed = True
                 raise PortInterrupted("killed")
+            if gated:
+                self.armed.returned(result.action)
             return result
 
         def watch(before: Observed, sent: Dispatch) -> Watched:
