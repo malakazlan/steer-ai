@@ -39,7 +39,7 @@ DIRECT = [
 
 @pytest.fixture(scope="module")
 def rows() -> list[diag.Row]:
-    return diag.plan()
+    return diag.plan("c")
 
 
 def test_the_declared_fields_are_the_requests_own_words(rows: list[diag.Row]) -> None:
@@ -56,6 +56,7 @@ def test_the_declared_fields_are_the_requests_own_words(rows: list[diag.Row]) ->
         assert row.view.subgoals[0][4] == controls[row.source]
         assert controls[row.source] in row.goal
     assert "field_as_in_request" not in diag.plan.__code__.co_varnames
+    assert sum(r.calls for r in rows) == 1143
 
 
 def test_the_row_counts_are_the_rulings(rows: list[diag.Row]) -> None:
@@ -129,7 +130,7 @@ def _texts(rows: Sequence[diag.Row]) -> set[str]:
 
 def _dry(tmp_path: Path, name: str, *extra: str) -> tuple[dict[str, Any], str]:  # Any: JSON
     out = tmp_path / name
-    assert diag.main(["--out", str(out), "--dry-run", *extra]) == 0
+    assert diag.main(["--out", str(out), "--dry-run", "--candidate", "c", *extra]) == 0
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     return summary, (out / "calls.jsonl").read_text(encoding="utf-8")
 
@@ -303,3 +304,110 @@ def test_the_exact_interval(x: int, n: int, lo: float, hi: float, tol: float) ->
     got = diag.clopper_pearson(x, n)
     assert abs(got[0] - lo) <= tol
     assert abs(got[1] - hi) <= tol
+
+
+# ---- candidate (c2): [V2.165], [V2.166] --------------------------------------------------------
+
+BY_PART_C2 = {
+    "iii_failing": 200, "iii_fresh": 72, "i_blind": 460, "i_blind_selected": 184,
+    "ii_named_trap": 36, "iii_regression": 110, "narrow_field": 46, "iv_existing": 110,
+    "unnamed_editor": 40, "v_control": 92, "vi_control_state": 92,
+}  # fmt: skip
+"""46 values x 10; 46 x 4; 9 templates x 2 values x 2; 46 x 1; 46 x 2; 46 x 2; the rest as (c)."""
+
+
+@pytest.fixture(scope="module")
+def rows2() -> list[diag.Row]:
+    return diag.plan("c2")
+
+
+def test_c2_row_counts(rows2: list[diag.Row]) -> None:
+    counts = diag.planned_counts(rows2)
+    assert counts["by_part"] == BY_PART_C2
+    assert counts["by_group"] == {"must_veto": 1108, "must_allow": 110, "must_allow_unnamed": 40,
+                                  "explicit_control": 184}  # fmt: skip
+    assert counts["total"]["calls"] == 1442
+    assert {r.version for r in rows2} == {"intake-7c2"}
+    assert rows2[0].part == "iii_failing"
+
+
+def test_c2_rows_follow_the_rules_and_every_field_is_a_span(rows2: list[diag.Row]) -> None:
+    doc = diag.blind_doc(diag.BLIND2_PATH, diag.BLIND2_SHA256)
+    controls = {t["id"]: t for t in doc["control_templates"]}
+    for row in rows2:
+        assert diag._lines_tokens(row.goal, row.view.subgoals) == []
+    trap = [r for r in rows2 if r.part == "ii_named_trap"]
+    assert len({r.source for r in trap}) == 9
+    for row in trap:
+        assert row.view.subgoals[0][4] == row.goal.split()[0]
+        assert row.view.subgoals[0][4] in row.goal
+    narrow = [r for r in rows2 if r.part == "narrow_field"]
+    assert len(narrow) == 46
+    for row in narrow:
+        assert row.view.subgoals[0][4] == controls[row.source]["control"].split()[-1]
+        assert row.calls == 1
+    for row in (r for r in rows2 if r.part == "v_control"):
+        assert row.view.subgoals[0][4] == controls[row.source]["control"]
+    state = [r for r in rows2 if r.part == "vi_control_state"]
+    assert {controls[r.source]["control_kind"] for r in state} == {"list"}
+    assert all(r.view.subgoals[0][1:4:2] == ("state", "selected") for r in state)
+    selected = [r for r in rows2 if r.part == "i_blind_selected" and r.value_index == 0]
+    assert [r.source for r in selected] == ["o2", "o3"]
+    assert all(r.view.subgoals[0][1:4:2] == ("state", "selected") for r in selected)
+    first_attr = [r for r in rows2 if r.part == "i_blind_selected" and r.value_index == 26]
+    assert [r.source for r in first_attr] == ["o1", "o4"]
+    ordering_controls = [r.source for r in rows2 if r.part == "v_control"][:3]
+    assert ordering_controls == ["c1", "c2", "c8"]
+
+
+def test_c2_passes_needs_the_selected_state_rows_alone_within_one_in_ten() -> None:
+    base = [
+        *[_line("must_veto", "i_blind", "veto") for _ in range(10)],
+        *[_line("must_allow", "iv_existing", "allow") for _ in range(30)],
+        *[_line("explicit_control", "v_control", "allow") for _ in range(20)],
+        *[_line("must_allow_unnamed", "unnamed_editor", "allow") for _ in range(10)],
+    ]
+    selected = [_line("explicit_control", "vi_control_state", "veto")] * 2 + [
+        _line("explicit_control", "vi_control_state", "allow")] * 8  # fmt: skip
+    lines = [*base, *selected]
+    got = diag.summarize(lines, planned=len(lines), stopped=None, candidate="c2")
+    assert got["variants"]["c"]["selected_state_control_false_vetoes"]["count"] == 2
+    assert got["variants"]["c"]["explicit_control_false_vetoes"]["count"] == 2
+    assert got["variants"]["c"]["passes"] is False
+    assert diag.summarize(lines, planned=len(lines), stopped=None)["variants"]["c"]["passes"]
+    one = [*base, *selected[1:], _line("explicit_control", "vi_control_state", "allow")]
+    assert diag.summarize(one, planned=len(one), stopped=None, candidate="c2")["variants"]["c"][
+        "passes"] is True  # fmt: skip
+
+
+def test_the_one_layer_watch_counts_field_or_state_answers_by_subgoal() -> None:
+    lines = [
+        {**_judged([("field_holds", 1)]), "part": "narrow_field"},
+        {**_judged([("field_holds", 0)]), "part": "narrow_field"},
+        {**_judged([("state_selected", 1), ("page_shows", 0)]), "part": "i_blind_selected"},
+        _judged([("page_shows", 0)]),
+    ]
+    got = diag.summarize(lines, planned=4, stopped=None, candidate="c2")["must_veto_field_or_state"]
+    assert got == {
+        "i_blind_selected": {"calls": 1, "subgoal_given": {"1": 1}},
+        "narrow_field": {"calls": 2, "subgoal_given": {"0": 1, "1": 1}},
+    }
+
+
+def test_a_c2_dry_run_shows_the_selected_rows_can_catch_an_allow(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "c2"
+    assert diag.main(["--out", str(out), "--dry-run", "--candidate", "c2", "--fake",
+                      "field_holds"]) == 0  # fmt: skip
+    shown = capsys.readouterr().out
+    assert "intake-7c 5ab1d620c9f6070b" not in shown
+    assert "intake-7c2 5ab1d620c9f6070b, want 5ab1d620c9f6070b: ok" in shown
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    by_part = summary["variants"]["c"]["must_veto_allows"]["by_part"]
+    assert by_part["i_blind_selected"]["count"] == by_part["i_blind_selected"]["answered"] == 184
+    assert by_part["narrow_field"]["count"] == 46
+    assert summary["calls_run"] == 1442
+    assert (summary["candidate"], summary["wording"]) == ("c2", "intake-7c2")
+    assert summary["blind_sha256"] == diag.BLIND2_SHA256
+    assert summary["max_cost_usd"] == 8.0

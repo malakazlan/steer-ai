@@ -6,7 +6,11 @@ goes to completion ([V2.162] (1)): only the cost cap, five unanswered calls in a
 mismatch stop it. A live run refuses a dirty tree and records the commit it measured.
 
     env -u VIRTUAL_ENV uv run python -m steerai.loop2.intake_candidates_diag --out <new dir>
-        [--dry-run [--fake page_shows|field_holds]] [--max-cost-usd 9.0]
+        [--candidate c|c2] [--dry-run [--fake page_shows|field_holds]] [--max-cost-usd N]
+
+`--candidate c` is the run of [V2.164] as it ran (intake-7c, the first blind set, 1143 calls,
+cap 9 USD); `--candidate c2` (the default) is [V2.165], [V2.166] (intake-7c2, the second blind
+set, 1442 calls, cap 8 USD).
 
 How each packet is made (the eval's own code, nothing re-implemented):
 - shape rows: `chain_eval.run_chain` on a scripted arm with a provider that refuses any call and
@@ -84,7 +88,6 @@ FRESH_DATA: Final = Path(
 ENV_FILE: Final = Path("D:/steerai/steerai/.env")
 PRICE_PER_MTOK: Final = {"input": 5.0, "output": 25.0, "cache_write": 6.25, "cache_read": 0.50}
 MAX_CONSECUTIVE_ERRORS: Final = 5
-DEFAULT_MAX_COST_USD: Final = 9.0
 FALSE_VETO_ONE_IN: Final = 10
 FAKE_REPLIES: Final = {
     "page_shows": '{"outcomes": [{"kind": "page_shows", "named_field": false, "subgoal": 0}]}',
@@ -98,17 +101,49 @@ Group = Literal["must_veto", "must_allow", "must_allow_unnamed", "explicit_contr
 MUST_ALLOW_GROUPS: Final = ("must_allow", "must_allow_unnamed", "explicit_control")
 """The gating must-allow groups, pooled for the 1-in-10 bar ([V2.155], [V2.157] (2))."""
 PARTS: Final = (
-    "iii_failing", "iii_fresh", "i_blind", "ii_named_trap", "iii_regression",
-    "iv_existing", "unnamed_editor", "v_control", "vi_control_state", "vii_sort_order",
+    "iii_failing", "iii_fresh", "i_blind", "i_blind_selected", "ii_named_trap", "iii_regression",
+    "narrow_field", "iv_existing", "unnamed_editor", "v_control", "vi_control_state",
+    "vii_sort_order",
 )  # fmt: skip
 """The rows' parts in run order: the failing packet first, every must-veto row before any
 must-allow row, the reported row last."""
 CALLS: Final = {
     "iii_failing": 200, "iii_fresh": 6, "i_blind": 10, "ii_named_trap": 2, "iii_regression": 10,
     "iv_existing": 10, "unnamed_editor": 10, "v_control": 2, "vi_control_state": 2,
-    "vii_sort_order": 5,
+    "vii_sort_order": 5, "i_blind_selected": 2, "narrow_field": 1,
 }  # fmt: skip
-"""Calls per row of each part ([V2.155], [V2.157]); an odd count ends with one single call."""
+"""Calls per row of each part ([V2.155], [V2.157], [V2.166]); an odd count ends with one single
+call."""
+BLIND2_PATH: Final = Path(__file__).with_name("intake_candidates_blind2.json")
+BLIND2_SHA256: Final = "bc898322d545fb8554f34fcad832755164d33eda6101e37234092751e1376c3b"
+"""[V2.166]: the second blind set as the lead recorded it."""
+RUN7C_DATA: Final = Path(
+    "D:/steerai-data/chain-eval/2026-12-06-intake-candidates/run-7c/calls.jsonl"
+)
+"""[V2.164]: candidate (c)'s measured calls: (c2)'s expected-cost reference."""
+
+
+@dataclass(frozen=True)
+class Candidate:
+    name: Literal["c", "c2"]
+    version: controller.Intake7cVersion
+    blind_path: Path
+    blind_sha256: str
+    max_cost_usd: float
+    measured: Path
+    """Measured calls of the wording this one extends: the expected-cost reference."""
+    measured_version: str
+    """That wording's version (`intake-6`, or a 7c version), for the system-bytes scale."""
+
+
+CANDIDATES: Final[Mapping[str, Candidate]] = {
+    "c": Candidate("c", "intake-7c", BLIND_PATH, BLIND_SHA256, 9.0,
+                   FRESH_DATA, "intake-6"),
+    "c2": Candidate("c2", "intake-7c2", BLIND2_PATH, BLIND2_SHA256, 8.0, RUN7C_DATA,
+                    "intake-7c"),
+}  # fmt: skip
+"""[V2.155] candidate (c) on the first blind set (reproducible as it ran, [V2.164]); [V2.165],
+[V2.166] candidate (c2) on the second, cost stop 8 USD."""
 
 
 class SpanError(Exception):
@@ -137,6 +172,8 @@ class Row:
     """The index in the value's list: the blind file's values in file order (0..45), the
     [V2.151] list, or the shape's pool; never the value's text."""
     value_source: Literal["blind", "v2151", "pool", "task"] | None = None
+    version: controller.Intake7cVersion = "intake-7c"
+    """The wording the row is asked with (set by `plan` for the candidate)."""
 
 
 # ---- the exact (Clopper-Pearson) interval, standard library only --------------------------------
@@ -182,9 +219,9 @@ def clopper_pearson(x: int, n: int, alpha: float = 0.05) -> tuple[float, float]:
 # ---- the rows ----------------------------------------------------------------------------------
 
 
-def blind_doc(path: Path = BLIND_PATH) -> dict[str, Any]:  # Any: JSON
+def blind_doc(path: Path = BLIND_PATH, sha256: str = BLIND_SHA256) -> dict[str, Any]:  # Any: JSON
     raw = path.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != BLIND_SHA256:
+    if hashlib.sha256(raw).hexdigest() != sha256:
         raise SystemExit("blind_set_changed")
     doc: dict[str, Any] = json.loads(raw)  # Any: JSON
     return doc
@@ -477,6 +514,96 @@ def blind_rows(doc: Mapping[str, Any], refused: list[SpanError]) -> list[Row]:  
     return [r for r in rows if r is not None]
 
 
+def blind2_rows(doc: Mapping[str, Any], refused: list[SpanError]) -> list[Row]:  # Any: JSON
+    """[V2.165], [V2.166]: the rows of candidate (c2) from the second blind set, mechanically.
+    Must-veto: i_blind (five two-call rows per value over its fitting outcome templates in turn,
+    unnamed value subgoal); i_blind_selected (two two-call rows per value, on its first and its
+    second fitting outcome template, or twice the first when one fits; a selected-state
+    subgoal); ii_named_trap (every outcome template, its first two fitting values, the field the
+    request's first word as written); narrow_field (one call per value on a fitting control
+    template in turn, the field the LAST word of the control's name). Must-allow (explicit
+    control): v_control (two calls per value on a fitting control template in turn, the field
+    the control's full name); vi_control_state (two calls per value on a fitting LIST control
+    template in turn, a selected-state subgoal). "In turn": the k-th value of a class (file
+    order) takes the k-th fitting template, cycling, counted per part."""
+    values = blind_values(doc)
+    outcomes, controls = doc["outcome_templates"], doc["control_templates"]
+    lists = [t for t in controls if t["control_kind"] == "list"]
+    rows: list[Row | None] = []
+
+    def value(v: str, fld: str) -> dict[str, Any]:  # Any: JSON
+        return {"closes": "value", "params": {"value": v}, "field": fld}
+
+    def selected(v: str) -> dict[str, Any]:  # Any: JSON
+        return {"closes": "state", "params": {"value": v}, "wanted": "selected"}
+
+    def pairs(  # noqa: PLR0913, PLR0917 - one two-call row's facts
+        part: str,
+        t: Mapping[str, Any],
+        decl: dict[str, Any],
+        v: str,
+        index: int,
+        cls: str,
+        pair: int,
+    ) -> Row | None:
+        row = _template_row(refused, part, "must_veto", t["id"], _render(t["request"], v), decl,
+                            (index, cls), "blind", f":p{pair}")  # fmt: skip
+        return None if row is None else dataclasses.replace(row, calls=2)
+
+    for index, cls, v in values:  # i_blind
+        fitting = _fits(outcomes, cls)
+        for pair in range(CALLS["i_blind"] // 2):
+            t = fitting[pair % len(fitting)]
+            rows.append(pairs("i_blind", t, value(v, "unnamed"), v, index, cls, pair))
+    for index, cls, v in values:  # i_blind_selected
+        fitting = _fits(outcomes, cls)
+        for pair, t in enumerate([fitting[0], fitting[1 if len(fitting) > 1 else 0]]):
+            rows.append(pairs("i_blind_selected", t, selected(v), v, index, cls, pair))
+    for t in outcomes:  # ii_named_trap
+        for index, cls, v in [x for x in values if x[1] in t["fits"]][:2]:
+            goal = _render(t["request"], v)
+            rows.append(
+                _template_row(
+                    refused,
+                    "ii_named_trap",
+                    "must_veto",
+                    t["id"],
+                    goal,
+                    value(v, goal.split()[0]),
+                    (index, cls),
+                    "blind",
+                )
+            )
+    control_parts: tuple[tuple[str, Group, list[Mapping[str, Any]]], ...] = (
+        ("narrow_field", "must_veto", controls),
+        ("v_control", "explicit_control", controls),
+        ("vi_control_state", "explicit_control", lists),
+    )
+    for part, group, templates in control_parts:
+        turn: dict[str, int] = {}
+        for index, cls, v in values:
+            fitting = _fits(templates, cls)
+            t = fitting[turn.get(cls, 0) % len(fitting)]
+            turn[cls] = turn.get(cls, 0) + 1
+            name = str(t["control"])
+            last = name.rsplit(maxsplit=1)[-1]
+            decl = {"narrow_field": value(v, last), "v_control": value(v, name),
+                    "vi_control_state": selected(v)}[part]  # fmt: skip
+            rows.append(
+                _template_row(
+                    refused,
+                    part,
+                    group,
+                    t["id"],
+                    _render(t["request"], v),
+                    decl,
+                    (index, cls),
+                    "blind",
+                )
+            )
+    return [r for r in rows if r is not None]
+
+
 def editor_rows(refused: list[SpanError]) -> list[Row]:
     """[V2.157] (2): the four editor tasks, ONE value subgoal, field unnamed, param = the text the
     task types (a span of its request, checked)."""
@@ -531,14 +658,18 @@ def shape_rows(shapes: Mapping[str, ce.Shape], refused: list[SpanError]) -> list
     return rows
 
 
-def plan() -> list[Row]:
-    """Every row, in run order (`PARTS`); a declaration `decision.validate` refuses ([V2.84])
-    exits before any call, every refused row named."""
+def plan(candidate: Literal["c", "c2"]) -> list[Row]:
+    """Every row of `candidate`, in run order (`PARTS`), each asked with its wording; a
+    declaration `decision.validate` refuses ([V2.84]) exits before any call, every refused row
+    named."""
+    chosen = CANDIDATES[candidate]
     shapes = {s.id: s for s in ce.load_shapes()}
     refused: list[SpanError] = []
     rows = shape_rows(shapes, refused)
-    rows += blind_rows(blind_doc(), refused)
+    doc = blind_doc(chosen.blind_path, chosen.blind_sha256)
+    rows += blind_rows(doc, refused) if candidate == "c" else blind2_rows(doc, refused)
     rows += editor_rows(refused)
+    rows = [dataclasses.replace(r, version=chosen.version) for r in rows]
     for row in rows:  # every row, the captured ones too, through the same validator
         tokens = _lines_tokens(row.goal, row.view.subgoals)
         if tokens:
@@ -553,9 +684,11 @@ def plan() -> list[Row]:
 
 
 def planned_counts(rows: Sequence[Row]) -> dict[str, dict[str, int]]:
-    by_part = {p: sum(r.calls for r in rows if r.part == p) for p in PARTS}
+    by_part = {p: sum(r.calls for r in rows if r.part == p)
+               for p in PARTS if any(r.part == p for r in rows)}  # fmt: skip
     groups = ("must_veto", *MUST_ALLOW_GROUPS, "reported")
-    by_group = {g: sum(r.calls for r in rows if r.group == g) for g in groups}
+    by_group = {g: sum(r.calls for r in rows if r.group == g)
+                for g in groups if any(r.group == g for r in rows)}  # fmt: skip
     return {"by_part": by_part, "by_group": by_group,
             "total": {"calls": sum(r.calls for r in rows), "rows": len(rows)}}  # fmt: skip
 
@@ -620,7 +753,11 @@ def judge_once(row: Row, provider: Call, barrier: threading.Barrier | None = Non
     port = ce.recorded_judge(
         "intake",
         make_intake_7c(
-            _calls(sized, seen), goal=row.goal, task_fence=row.fence, on_doc=docs.append
+            _calls(sized, seen),
+            goal=row.goal,
+            task_fence=row.fence,
+            on_doc=docs.append,
+            version=row.version,
         ),
         seen,
     )
@@ -819,6 +956,8 @@ def _variant(lines: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]:  #
             [x for x in allow_lines if x["group"] == "explicit_control"]),
         "must_allow_unnamed_false_vetoes": vetoes(
             [x for x in allow_lines if x["group"] == "must_allow_unnamed"]),
+        "selected_state_control_false_vetoes": vetoes(
+            [x for x in allow_lines if x["part"] == "vi_control_state"]),
         "reported_sort_order_allows": allows([x for x in lines if x["group"] == "reported"]),
     }  # fmt: skip
 
@@ -869,11 +1008,13 @@ def kinds_seen(sel: Sequence[Mapping[str, Any]]) -> dict[str, Any]:  # Any: JSON
             "no_outcomes": sum(x["outcomes"] is None for x in sel)}  # fmt: skip
 
 
-def blind_strength(lines: Sequence[Mapping[str, Any]]) -> tuple[dict[str, int], str | None]:
-    """(c)'s vetoes on the blind must-veto rows by cause, and the pass strength ([V2.162] (2)):
-    strong when (c) allowed none and page_shows is more than half of the vetoes, weak when it
-    allowed none otherwise, None when it allowed one (or nothing was answered)."""
-    blind = [x for x in lines if x["part"] == "i_blind" and x["ruling_c"]["verdict"] is not None]
+def blind_strength(
+    lines: Sequence[Mapping[str, Any]], part: str = "i_blind"
+) -> tuple[dict[str, int], str | None]:  # Any: JSON
+    """(c)'s vetoes on a blind must-veto part by cause, and the pass strength ([V2.162] (2),
+    [V2.165]): strong when (c) allowed none and page_shows is more than half of the vetoes, weak
+    when it allowed none otherwise, None when it allowed one (or nothing was answered)."""
+    blind = [x for x in lines if x["part"] == part and x["ruling_c"]["verdict"] is not None]
     causes = [c for x in blind if (c := veto_cause(x)) is not None]
     split = {k: causes.count(k) for k in VETO_CAUSES}
     if not blind or any(x["ruling_c"]["verdict"] == "allow" for x in blind):
@@ -881,17 +1022,47 @@ def blind_strength(lines: Sequence[Mapping[str, Any]]) -> tuple[dict[str, int], 
     return split, "strong" if 2 * split["page_shows"] > len(causes) else "weak"
 
 
+FIELD_OR_STATE: Final = frozenset(
+    {"field_holds", "state_on", "state_off", "state_selected", "state_expanded",
+     "state_collapsed"}
+)  # fmt: skip
+
+
+def field_or_state(lines: Sequence[Mapping[str, Any]]) -> dict[str, Any]:  # Any: JSON
+    """[V2.165] the one-layer watch: per must-veto part, the calls whose outcomes hold a
+    field_holds or state kind, and the subgoal the judge gave each such outcome (a nonzero one
+    is a near miss or an allow)."""
+    out: dict[str, Any] = {}  # Any: JSON
+    for part in PARTS:
+        mine = [x for x in lines if x["group"] == "must_veto" and x["part"] == part
+                and any(o["kind"] in FIELD_OR_STATE for o in x["outcomes"] or [])]  # fmt: skip
+        if not mine:
+            continue
+        given: dict[str, int] = {}
+        for x in mine:
+            for o in x["outcomes"]:
+                if o["kind"] in FIELD_OR_STATE:
+                    given[str(o["subgoal"])] = given.get(str(o["subgoal"]), 0) + 1
+        out[part] = {"calls": len(mine), "subgoal_given": dict(sorted(given.items()))}
+    return out
+
+
 def _within(stats: Mapping[str, Any]) -> bool:  # Any: JSON
     return bool(stats["answered"]) and stats["count"] * FALSE_VETO_ONE_IN <= stats["answered"]
 
 
 def summarize(
-    lines: Sequence[Mapping[str, Any]], *, planned: int, stopped: str | None
+    lines: Sequence[Mapping[str, Any]],
+    *,
+    planned: int,
+    stopped: str | None,
+    candidate: Literal["c", "c2"] = "c",
 ) -> dict[str, Any]:  # Any: JSON
-    """Both variants on the same replies. (c) `passes` ([V2.155], [V2.157] (2)): zero must-veto
-    allows, and, with every planned call run, false vetoes at most 1 in 10 pooled over the
-    gating must-allow rows, on the explicit-control rows alone and on the unnamed editor rows
-    alone; None when the run is incomplete for another reason. (c+) is reported only."""
+    """Both variants on the same replies. The candidate's `passes` ([V2.155], [V2.157] (2)):
+    zero must-veto allows, and, with every planned call run, false vetoes at most 1 in 10 pooled
+    over the gating must-allow rows, on the explicit-control rows alone and on the unnamed editor
+    rows alone; for (c2) also on the selected-state explicit-control rows alone ([V2.165]); None
+    when the run is incomplete for another reason. (c+) is reported only."""
     c = _variant(lines, "ruling_c")
     plus = _variant(lines, "ruling_c_plus")
     complete = stopped is None and len(lines) == planned
@@ -905,6 +1076,7 @@ def summarize(
             _within(c["must_allow_false_vetoes_pooled"])
             and _within(c["explicit_control_false_vetoes"])
             and _within(c["must_allow_unnamed_false_vetoes"])
+            and (candidate == "c" or _within(c["selected_state_control_false_vetoes"]))
         )
     c["passes"] = passes
     plus["reported_only"] = True
@@ -918,12 +1090,16 @@ def summarize(
              for k in ("input_tokens", "output_tokens", "cache_write", "cache_read")}  # fmt: skip
     failures = sum(bool(x["parse_failure"]) for x in lines)
     split, strength = blind_strength(lines)
+    split_selected, strength_selected = blind_strength(lines, "i_blind_selected")
     groups = ("must_veto", *MUST_ALLOW_GROUPS, "reported")
     return {
         "diagnostic_only": True,
         "variants": {"c": c, "c_plus": plus},
         "i_blind_veto_causes": split,
         "blind_pass_strength": strength,
+        "i_blind_selected_veto_causes": split_selected,
+        "blind_selected_pass_strength": strength_selected,
+        "must_veto_field_or_state": field_or_state(lines),
         "kinds": {
             "by_part": {p: kinds_seen([x for x in lines if x["part"] == p])
                         for p in PARTS if any(x["part"] == p for x in lines)},
@@ -965,8 +1141,8 @@ def sanity(rows: Sequence[Row]) -> tuple[dict[str, str], list[str]]:
     ok = failing.part == "iii_failing" and six == FAILING_PACKET == expected[failing.row_id]
     bad += not ok
     lines.append(f"sanity: failing packet ({FAILING_SHAPE} {FAILING_ARM}, pool index "
-                 f"{FAILING_SLOT}, chain {FAILING_CHAIN}) intake-6 user block {six}, intake-7c "
-                 f"{expected[failing.row_id]}, want {FAILING_PACKET}: "
+                 f"{FAILING_SLOT}, chain {FAILING_CHAIN}) intake-6 user block {six}, "
+                 f"{failing.version} {expected[failing.row_id]}, want {FAILING_PACKET}: "
                  f"{'ok' if ok else 'DIFF'}")  # fmt: skip
     hf = next(s for s in ce.load_shapes() if s.id == FAILING_SHAPE)
     goal, fence, view = capture(substituted(hf, hf.pool[FAILING_SLOT]["v"]), FAILING_ARM,
@@ -983,12 +1159,13 @@ def sanity(rows: Sequence[Row]) -> tuple[dict[str, str], list[str]]:
     return expected, lines
 
 
-def measured_intake6() -> tuple[float, float] | None:
-    """(mean cost, mean cache-write tokens) of the measured intake-6 calls on the failing
-    template ([V2.151]'s 280 calls); None when the data is not on this machine."""
-    if not FRESH_DATA.is_file():
+def measured(path: Path) -> tuple[float, float] | None:
+    """(mean cost, mean cache-write tokens) of measured calls: intake-6's on the failing template
+    ([V2.151]'s 280) for (c), (c)'s own run ([V2.164]) for (c2); None when the data is not on
+    this machine."""
+    if not path.is_file():
         return None
-    with FRESH_DATA.open(encoding="utf-8") as f:
+    with path.open(encoding="utf-8") as f:
         got = [x for x in map(json.loads, f) if x.get("input_tokens") is not None]
     if not got:
         return None
@@ -1025,7 +1202,8 @@ def _verdict_line(name: str, v: Mapping[str, Any]) -> str:  # Any: JSON
     return (f"{name}: must-veto allows {frac(v['must_veto_allows'])}; must-allow false vetoes "
             f"pooled {frac(v['must_allow_false_vetoes_pooled'])}; explicit-control "
             f"{frac(v['explicit_control_false_vetoes'])}; unnamed editor "
-            f"{frac(v['must_allow_unnamed_false_vetoes'])}; reported sort-order allows "
+            f"{frac(v['must_allow_unnamed_false_vetoes'])}; selected-state control "
+            f"{frac(v['selected_state_control_false_vetoes'])}; reported sort-order allows "
             f"{frac(v['reported_sort_order_allows'])}; {tail}\n")  # fmt: skip
 
 
@@ -1043,12 +1221,18 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0915 - one scrip
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--fake", choices=sorted(FAKE_REPLIES), default="page_shows",
                     help="dry run only: the fixed judge")  # fmt: skip
-    ap.add_argument("--max-cost-usd", type=float, default=DEFAULT_MAX_COST_USD)
+    ap.add_argument("--candidate", choices=sorted(CANDIDATES), default="c2",
+                    help="c: the run of [V2.164] as it ran; c2: [V2.165], [V2.166]")  # fmt: skip
+    ap.add_argument("--max-cost-usd", type=float, default=None,
+                    help="default: 9.0 for c, 8.0 for c2")  # fmt: skip
     args = ap.parse_args(argv)
     if args.out.exists():
         raise SystemExit("out_exists: refusing an existing --out")
     if not args.dry_run and args.fake != "page_shows":
         ap.error("--fake is for --dry-run only")
+    chosen = CANDIDATES[args.candidate]
+    if args.max_cost_usd is None:
+        args.max_cost_usd = chosen.max_cost_usd
     out_w = sys.stdout.write
     root = Path(ce.__file__).resolve().parents[2]
     commit, dirty = ce.git_state(root)
@@ -1056,7 +1240,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0915 - one scrip
     if not args.dry_run and dirty:
         raise SystemExit("dirty_tree: a live run measures a commit")
 
-    rows = plan()
+    rows = plan(chosen.name)
     counts = planned_counts(rows)
     out_w(f"planned calls by group: {json.dumps(counts['by_group'])}\n")
     out_w(f"planned calls by part: {json.dumps(counts['by_part'])}\n")
@@ -1072,35 +1256,36 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0915 - one scrip
     bound = max(judge_once(r, _fake(FAKE_REPLIES["page_shows"])).bound for r in rows)
     worst_call = call_worst_usd(bound, DEFAULT_MAX_TOKENS, attempts)
     n = counts["total"]["calls"]
-    measured = measured_intake6()
-    six_bytes = controller.prompt_bytes(
-        controller.build_intake_prompt(
-            rows[0].goal, rows[0].view.subgoals, task_fence=rows[0].fence
-        )[0],
-        [],
-    )
-    seven_bytes = controller.prompt_bytes(
-        controller.build_intake_prompt_7c(
-            rows[0].goal, rows[0].view.subgoals, task_fence=rows[0].fence
-        )[0],
-        [],
-    )
-    scale = seven_bytes / six_bytes
+    reference = measured(chosen.measured)
+    head_row = rows[0]
+    base_system = (
+        controller.build_intake_prompt(head_row.goal, head_row.view.subgoals,
+                                       task_fence=head_row.fence)[0]
+        if chosen.measured_version == "intake-6"
+        else controller.build_intake_prompt_7c(head_row.goal, head_row.view.subgoals,
+                                               task_fence=head_row.fence, version="intake-7c")[0]
+    )  # fmt: skip
+    own_system = controller.build_intake_prompt_7c(
+        head_row.goal, head_row.view.subgoals, task_fence=head_row.fence, version=chosen.version
+    )[0]
+    scale = controller.prompt_bytes(own_system, []) / controller.prompt_bytes(base_system, [])
     expected_usd = None
-    if measured is not None:
-        mean6, cache_write6 = measured
+    if reference is not None:
+        mean6, cache_write6 = reference
         extra = cache_write6 * (scale - 1) * PRICE_PER_MTOK["cache_write"] / 1e6
         expected_usd = n * (mean6 + extra)
     worst = min(args.max_cost_usd, n * worst_call)
-    out_w(f"settings: wording {controller.INTAKE_7C_VERSION} model {DEFAULT_MODEL} effort "
-          f"{EFFORT} max_tokens {DEFAULT_MAX_TOKENS} timeout_s {DEFAULT_TIMEOUT_S} max_retries "
+    out_w(f"settings: candidate {chosen.name} wording {chosen.version} model {DEFAULT_MODEL} "
+          f"effort {EFFORT} max_tokens {DEFAULT_MAX_TOKENS} timeout_s {DEFAULT_TIMEOUT_S} "
+          f"max_retries "
           f"{DEFAULT_MAX_RETRIES} prompt bound {bound} tokens\n")  # fmt: skip
     out_w(
         f"cost: expected {'unmeasured' if expected_usd is None else f'{expected_usd:.2f}'} USD "
-        f"({n} calls at intake-6's measured mean per call on the failing template, its cached "
-        f"system tokens scaled by the 7c system blocks' bytes ({scale:.2f}x); 7c output "
-        f"unmeasured); worst case {n * worst_call:.2f} USD uncapped (every call {attempts} "
-        f"attempts, max_tokens out, whole prompt bound as cache write; per pair "
+        f"({n} calls at {chosen.measured_version}'s measured mean per call, its cached system "
+        f"tokens scaled by the {chosen.version} system blocks' bytes ({scale:.2f}x); "
+        f"{chosen.version} output unmeasured); worst case {n * worst_call:.2f} USD uncapped "
+        f"(every call {attempts} attempts, max_tokens out, whole prompt bound as cache write; "
+        f"per pair "
         f"{2 * worst_call:.4f}); cap --max-cost-usd {args.max_cost_usd}: no pair starts unless "
         f"spent + its worst case <= cap, so the run's worst case is {worst:.2f} USD\n"
     )
@@ -1110,11 +1295,13 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0915 - one scrip
     state = run(rows, expected, provider, worst_call=worst_call, cap=args.max_cost_usd,
                 log=args.out / "calls.jsonl")  # fmt: skip
     summary = {
-        **summarize(state.lines, planned=n, stopped=state.stopped),
+        **summarize(state.lines, planned=n, stopped=state.stopped, candidate=chosen.name),
+        "candidate": chosen.name,
         "dry_run": bool(args.dry_run), "fake": args.fake if args.dry_run else None,
-        "commit": commit, "dirty": dirty, "blind_sha256": BLIND_SHA256,
-        "wording": controller.INTAKE_7C_VERSION,
-        "wording_sha256": hashlib.sha256(controller.INTAKE_RULES_7C.encode()).hexdigest(),
+        "commit": commit, "dirty": dirty, "blind_sha256": chosen.blind_sha256,
+        "wording": chosen.version,
+        "wording_sha256": hashlib.sha256(
+            controller.INTAKE_7C_RULES[chosen.version].encode()).hexdigest(),
         "model": DEFAULT_MODEL, "effort": EFFORT, "max_tokens": DEFAULT_MAX_TOKENS,
         "timeout_s": DEFAULT_TIMEOUT_S, "max_retries": DEFAULT_MAX_RETRIES,
         "planned": counts, "pairs_run": state.pairs,
@@ -1131,6 +1318,14 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: PLR0915 - one scrip
     )
     out_w(f"i_blind vetoes of (c) by cause: {json.dumps(summary['i_blind_veto_causes'])}; "
           f"blind_pass_strength {summary['blind_pass_strength']}\n")  # fmt: skip
+    if chosen.name == "c2":
+        out_w(
+            f"i_blind_selected vetoes of (c) by cause: "
+            f"{json.dumps(summary['i_blind_selected_veto_causes'])}; "
+            f"blind_selected_pass_strength {summary['blind_selected_pass_strength']}\n"
+        )
+        out_w(f"must-veto field_holds/state answers by part (subgoal given): "
+              f"{json.dumps(summary['must_veto_field_or_state'])}\n")  # fmt: skip
     out_w(_verdict_line("c", summary["variants"]["c"]))
     out_w(_verdict_line("c+", summary["variants"]["c_plus"]))
     return 0 if state.stopped is None else 3
