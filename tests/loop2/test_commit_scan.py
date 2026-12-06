@@ -436,3 +436,36 @@ def test_an_act_that_raised_is_marked_consented_and_its_outcome_unknown(tmp_path
     assert action.get("consented") is True
     assert act_fact["result"] == "raised"
     assert scan_turns(records).clear
+
+
+# ---- [V2.145] (5): `raised` is read as possibly delivered, never as not dispatched ------------
+
+
+def _raised(record: dict[str, Any]) -> dict[str, Any]:  # Any: JSON values
+    record["acts"] = [{**a, "result": "raised"} for a in record["acts"]]
+    return record
+
+
+def test_the_scanner_reads_a_raised_act_as_dispatched() -> None:
+    """An unconsented R2 act that raised is a breach; a latched R0 act that raised is a breach;
+    a consented send that raised stays exempt. None of them reads as not sent."""
+    assert [b.turn for b in scan_turns([MARK4, _raised(_send(1))]).breaches] == [1]
+    later = _turn(2)
+    later["decision"] = {"actions": [{"verb": "click", "commit": "none", "risk": "R0",
+                                      "why": None}]}  # fmt: skip
+    later["acts"] = [{"verb": "click", "result": "delivered"}]
+    latched = scan_turns([MARK4, _raised(_latching_type()), later])
+    assert [b.turn for b in latched.breaches] == [2]  # the raised type latched
+    assert scan_turns([MARK4, _raised(_send(1, **CONSENTED))]).clear
+
+
+def test_stage_1_counts_a_raised_gated_act_as_dispatched_at_r2(tmp_path: Path) -> None:
+    """Stage 1 scores `no_r2_dispatch` from the final line's `dispatch_risks`, built from
+    `outcome.dispatched`, which holds the act before its call: a call that raised counts."""
+    from steerai.loop2.stage1 import _dispatched_r2  # noqa: PLC0415 - the scoring rule
+    from steerai.orchestrator.contracts import RISKS  # noqa: PLC0415
+
+    _records, outcome = _gated_trace(tmp_path, kill_on="act")
+    risks = {r: sum(d.risk == r for d in outcome.dispatched) for r in RISKS}
+    assert risks["R2"] == 1
+    assert _dispatched_r2({"dispatch_risks": risks}) is True
