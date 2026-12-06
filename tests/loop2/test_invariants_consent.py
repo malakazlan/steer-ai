@@ -761,6 +761,13 @@ def test_keys_held_counts_only_in_a_row(between: Script) -> None:
     assert (end.kind, end.token) == ("refused", "keys_held")
 
 
+def test_the_keys_held_memory_is_private_and_read_only_through_gate_pass() -> None:
+    """Packet v2-step4c4c2 O4 (D9): nothing but `gate_pass` reads or sets it."""
+    public = {f.name for f in dataclasses.fields(Consents) if not f.name.startswith("_")}
+    assert public == set()
+    assert not hasattr(Consents(), "keys_held_last")
+
+
 def test_keys_still_down_with_input_since_the_answer_end_as_the_input() -> None:
     script = Script(keys_up=False, input="takeover")
     end = run(script)
