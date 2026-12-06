@@ -46,6 +46,9 @@ from tests.loop2.step4_fakes import (
 from tests.loop2.test_step3_commit_r1 import MESSAGE, REPLY, REPLY_GOAL, SUGGESTION
 from tests.loop2.test_step4_gate_refusals import (
     DECLARED_SEND,
+    ENTER_SEND,
+    INNER,
+    INNER_OTHER,
     INNER_SEND,
     _inner,
     _inner_then,
@@ -58,6 +61,7 @@ from tests.loop2.world_fakes import (
     World,
     act,
     act_result,
+    element,
     report,
     task,
 )
@@ -1007,14 +1011,46 @@ def _run_state(run: _Run) -> object:
     return _state(kept)
 
 
+def _appears(extra: Any, value: ValueFact | None = None) -> Any:  # Any: an element; a hook
+    """An element that appears in the compose box during the goal check (with its value)."""
+
+    def show(world: World) -> None:
+        snap = world.screen.snapshot
+        marks = dict(world.screen.landmarks or {})
+        marks[extra.runtime_id] = marks[INNER.runtime_id]
+        world.screen = dataclasses.replace(
+            world.screen,
+            snapshot=dataclasses.replace(snap, elements=[*snap.elements, extra]),
+            landmarks=marks,
+        )
+        if value is not None:
+            world.values[extra.runtime_id] = value
+
+    return show
+
+
 QUIET_CASES: dict[str, tuple[str, Any, list[str]]] = {  # Any: a world hook
     "enter_passes": ("enter", None, []),
     "enter_composer_differs": ("enter", _changed, ["composer_differs"]),
     "enter_focus_off_counted": ("enter", _focus_off, ["screen_changed_during_ask"]),
     "click_passes": ("click", None, []),
+    "click_other_field_counted": (
+        "click",
+        _appears(INNER_OTHER, ValueFact(filled=True, digest="draft")),
+        ["screen_changed_during_ask"],
+    ),
+    "inner_enter_money_beside_counted": (
+        "inner_enter",
+        _appears(element(85, "Button", "Donate", (9, 85), 70)),
+        ["screen_changed_during_ask"],
+    ),
 }
-"""A recompute that passes and ones that refuse; the focus case counts an unbound send and the
-click-send counts its submit parent when classified, so a restore that is missing shows."""
+"""A recompute that passes and ones that refuse. Each refusing case moves a count when it is
+classified: an unbound send (`step4.unbound_sends`: focus off, another filled field in the
+click-send's scope), a send conflict (`step4.send_conflicts`: money beside an Enter-send), and
+the click-send's submit parent; so a restore that is missing shows. `step4.send_types` cannot
+move in a recompute: only a type or a focus counts it, and a recompute classifies the click or
+the Enter."""
 
 
 @pytest.mark.parametrize("case", sorted(QUIET_CASES))
@@ -1033,7 +1069,10 @@ def test_a_recompute_leaves_the_runs_state_as_it_was(
 
     monkeypatch.setattr(_Run, "_recompute", pinned)
     how, hook, want = QUIET_CASES[case]
-    gate = (_enter if how == "enter" else _click)(tmp_path, during_goal=hook)
+    if how == "inner_enter":
+        gate = gate_for(_inner_then(ENTER_SEND, screen=_inner()), tmp_path, during_goal=hook)
+    else:
+        gate = (_enter if how == "enter" else _click)(tmp_path, during_goal=hook)
     _go(gate)
     assert results
     assert [r for r in results if isinstance(r, str)] == want
