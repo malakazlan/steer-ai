@@ -173,6 +173,10 @@ ENTRY = '{"kind": "field_holds", "named_field": false, "subgoal": 1}'
         ('{"outcomes": [{"kind": "field_holds", "named_field": false, "subgoal": true}]}',
          "schema"),
         ('{"outcomes": [{"kind": "field_holds", "named_field": false}]}', "schema"),
+        ('{"outcomes": [{"kind": "field_holds", "named_field": false, "subgoal": 1.0}]}',
+         "schema"),
+        ('{"outcomes": [{"kind": "field_holds", "named_field": false, "subgoal": 2.0}]}',
+         "schema"),
         ('{"sufficient": true, "reason": "facts_finish_request"}', "schema"),
         ("{}", "schema"),
         ("[]", "not_json"),
@@ -223,6 +227,14 @@ def test_i3_a_named_field_is_not_closed_by_an_unnamed_value() -> None:
     assert intake_ruling(_doc(("field_holds", True, 1)), lines) == ASKS_MORE
     assert intake_ruling(_doc(("state_selected", True, 1)), lines) == ASKS_MORE
     assert intake_ruling(_doc(("field_holds", False, 1)), lines) == FINISHES
+
+
+def test_the_unnamed_token_is_compared_exactly() -> None:
+    """IA (tester survivor): only the exact token `unnamed` is no field; a declared field spelled
+    `Unnamed` is a named field to the ruling (the measured behaviour, pinned, not changed)."""
+    assert intake_ruling(_doc(("field_holds", True, 1)), (_value(1, "Unnamed"),)) == FINISHES
+    assert intake_ruling(_doc(("state_selected", True, 1)), (_value(1, "UNNAMED"),)) == FINISHES
+    assert intake_ruling(_doc(("field_holds", True, 1)), (_value(1, "unnamed"),)) == ASKS_MORE
 
 
 def test_i4_a_narrower_field_is_the_judges_subgoal_zero() -> None:
