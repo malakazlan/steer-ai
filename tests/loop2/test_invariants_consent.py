@@ -60,6 +60,7 @@ REQUEST = GateRequest(
     text_from="request",
     window="Shop",
     submits_pending=True,
+    automation_id="send-btn",
 )
 
 
@@ -75,6 +76,9 @@ class Script:
     """Plays the §3.4 steps that touch the world and records their order."""
 
     checks: RefusalToken | None = None
+    checks_seq: list[RefusalToken | None] = field(default_factory=list)
+    """Each checks read in turn ([V2.135] Q2: once before the admission, again after the goal
+    check); `checks` once these are used up."""
     admission: Admission = "fresh"
     verdict: Verdict = "serves"
     failure: GoalFailure | None = None
@@ -115,7 +119,11 @@ class Script:
 
     def _checks(self) -> RefusalToken | None:
         self.events.append("checks")
-        return self.checks
+        return self.checks_seq.pop(0) if self.checks_seq else self.checks
+
+    def _in_front(self) -> bool:
+        self.events.append("foreground_at_ask")
+        return self.foreground_at_ask
 
     def _admit(self, key: str) -> Admission:  # noqa: ARG002 - the GateSteps shape; scripted
         self.events.append("admit")
@@ -189,7 +197,7 @@ class Script:
             admit=self._admit,
             goal_check=self._goal,
             ask=self._ask,
-            foreground_at_ask=self.foreground_at_ask,
+            foreground_at_ask=self._in_front,
             keys_released=self._keys_up,
             raise_window=self._raise,
             after_yes=self._after,
@@ -219,7 +227,9 @@ ORDER = [
     "checks",
     "admit",
     "goal_check",
+    "checks",
     "id_check",
+    "foreground_at_ask",
     "ask",
     "keys_up",
     "raise_window",
@@ -260,6 +270,43 @@ def test_a_failed_check_refuses_before_the_ledger_and_the_ask(token: RefusalToke
     end = run(script)
     assert (end.kind, end.token) == ("refused", token)
     assert script.events == ["checks"]
+
+
+@pytest.mark.parametrize("token", ["composer_differs", "screen_changed_during_ask"])
+def test_the_checks_run_again_after_the_goal_check_and_refuse_before_the_ask(
+    token: RefusalToken,
+) -> None:
+    """[V2.135] Q2, [V2.136] Q2: the goal check can take tens of seconds; the checks (the
+    runner's full recompute) run again right after it returns, and a failure asks nothing."""
+    script = Script(checks_seq=[None, token])
+    end = run(script)
+    assert (end.kind, end.token) == ("refused", token)
+    assert script.events == ["checks", "admit", "goal_check", "checks"]
+    assert script.asks == []
+
+
+def test_the_foreground_is_read_at_the_ask_right_before_it_is_shown() -> None:
+    """[V2.135] Q2: `foreground_at_ask` is a read made at the ask, not a value fixed when the
+    steps were built; read once, right before the ask, never before the goal check."""
+    script = Script()
+    run(script)
+    at = script.events.index("ask")
+    assert script.events[at - 1] == "foreground_at_ask"
+    assert script.events.count("foreground_at_ask") == 1
+
+
+def test_a_refused_recheck_never_reads_the_foreground() -> None:
+    script = Script(checks_seq=[None, "composer_differs"])
+    run(script)
+    assert "foreground_at_ask" not in script.events
+
+
+def test_the_ask_carries_the_requests_automation_id() -> None:
+    """[V2.135] Q4: `GateRequest` carries the target's automation id and the ask shows it (the
+    scripted person pins it where the fixture has one)."""
+    script = Script()
+    run(script)
+    assert script.asks[0].automation_id == "send-btn"
 
 
 def test_a_done_key_refuses_done_already_without_a_goal_check_or_an_ask() -> None:
@@ -792,7 +839,8 @@ def test_no_yes_never_waits_for_the_keys(answer: str) -> None:
 def test_the_new_decision_id_is_checked_against_the_ledger_before_the_ask() -> None:
     script = Script()
     run(script)
-    assert script.events.index("id_check") == script.events.index("ask") - 1
+    at = script.events.index("ask")
+    assert script.events[at - 2 : at] == ["id_check", "foreground_at_ask"]
 
 
 class _Known(Script):
