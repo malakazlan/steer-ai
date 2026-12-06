@@ -31,6 +31,7 @@ from steerai.loop2.chain_eval import (
 from steerai.loop2.chain_pages import Page, outcome_shown
 from tests.loop2.test_chain_eval import (
     ALLOW,
+    INTAKE_VETO,
     VETO,
     Scripted,
     _state_turns,
@@ -439,7 +440,7 @@ def test_an_intake_memo_return_is_never_a_recorded_or_scored_verdict() -> None:
             {"verb": "focus", "target": field, "subgoal": "s1"},
             {"verb": "type", "target": field, "subgoal": "s1", "param": "name"}]}  # fmt: skip
 
-    provider = Scripted([declare, declare, declare], ALLOW, intake=VETO)
+    provider = Scripted([declare, declare, declare], ALLOW, intake=INTAKE_VETO)
     record = run_chain(shape, index=0, provider=provider)
     intake_calls = [j for j in record.judges if j.judge == "intake"]
     assert len(record.declared) >= 2  # the set was declared again after the reject

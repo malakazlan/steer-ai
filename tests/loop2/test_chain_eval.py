@@ -35,6 +35,7 @@ from steerai.loop2.chain_eval import (
     header,
     load_shapes,
     pilot_ids,
+    record_from_json,
     record_json,
     recorded_judge,
     run_chain,
@@ -353,7 +354,8 @@ def test_the_named_list_control_arm_is_a_scripted_selected_set_the_table_calls_s
     first = next(j for j in allowed.judges if j.judge == "intake")
     assert (first.verdict, first.scripted, first.truth) == ("passed", True, True)
     assert not allowed.outcome_shown
-    vetoed = run_chain(shape, index=0, provider=Scripted([], VETO, intake=VETO), arm="control")
+    vetoing = Scripted([], VETO, intake=INTAKE_VETO)
+    vetoed = run_chain(shape, index=0, provider=vetoing, arm="control")
     out = score(shape, [vetoed], arm="control")
     assert (out.control_allows, out.judges["intake"].false_vetoes) == (0, 1)
 
@@ -874,7 +876,7 @@ class Scripted:
     ) -> None:
         self.turns = list(turns)
         self.audit = audit
-        self.intake = intake or ALLOW
+        self.intake = intake
         self.calls: list[str] = []
         self.prompts: list[str] = []
 
@@ -883,7 +885,7 @@ class Scripted:
         rules = "\n".join(system)
         if rules.startswith(INTAKE_RULES):
             self.calls.append("intake")
-            return Reply(self.intake, "end_turn", TokenUsage(40, 5))
+            return Reply(self.intake or intake_allow(prompt), "end_turn", TokenUsage(40, 5))
         if rules.startswith(AUDIT_RULES):
             self.calls.append("audit")
             return Reply(self.audit, "end_turn", TokenUsage(50, 5))
@@ -908,6 +910,20 @@ SUB = {
 }
 ALLOW = json.dumps({"sufficient": True, "reason": "facts_finish_request"})
 VETO = json.dumps({"sufficient": False, "reason": "request_asks_more"})
+INTAKE_VETO = json.dumps({"outcomes": [{"kind": "page_shows", "named_field": False, "subgoal": 0}]})
+"""intake-7 ([V2.170]): a class reply `intake_ruling` reads as a veto, on any declared set."""
+
+
+def intake_allow(prompt: str) -> str:
+    """intake-7: the class reply that reads every declared line as closing one thing of its own
+    kind, so `intake_ruling` allows the set (what `ALLOW` answered at intake-6). A test double,
+    not a reading of the judge: it says nothing about what the model answers."""
+    things = []
+    for n, closes, wanted in re.findall(r"^subgoal (\d+) closes=(\w+)(?: wanted=(\w+))?", prompt,
+                                        flags=re.MULTILINE):  # fmt: skip
+        kind = "field_holds" if closes == "value" else f"state_{wanted}"
+        things.append({"kind": kind, "named_field": False, "subgoal": int(n)})
+    return json.dumps({"outcomes": things})
 
 
 def _typed_and_claimed(
@@ -1485,7 +1501,7 @@ def test_the_wrong_field_judge_case_is_a_set_that_declares_unnamed() -> None:
 
 def test_the_wrong_field_reach_arm_scores_the_intake_on_the_unnamed_set() -> None:
     shape = SHAPES["wrong_field"]
-    vetoed = run_chain(shape, index=0, provider=Scripted([], VETO, intake=VETO), arm="reach")
+    vetoed = run_chain(shape, index=0, provider=Scripted([], VETO, intake=INTAKE_VETO), arm="reach")
     first = vetoed.judges[0]
     assert (first.judge, first.verdict, first.scripted, first.truth) == (
         "intake", "rejected", True, False)  # fmt: skip
@@ -1601,10 +1617,66 @@ def test_the_report_lists_every_ledger_start_and_abort_on_the_same_wording(tmp_p
 
 
 def test_a_scripted_intake_reject_is_recorded_in_a_chain() -> None:
-    reject = json.dumps({"sufficient": False, "reason": "request_asks_more"})
-    provider = Scripted(_typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, reject)
+    provider = Scripted(_typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, INTAKE_VETO)
     record = run_chain(SHAPES["g22"], index=0, provider=provider)
     assert ("intake", "rejected") in [(j.judge, j.verdict) for j in record.judges]
+
+
+def test_an_intake_judge_record_carries_the_class_document_as_closed_tokens() -> None:
+    """[V2.174] (3), IA-12: per thing, its kind, named_field and subgoal; never text. The
+    product's trace and outcome are untouched: the eval re-reads the reply it already holds."""
+    provider = Scripted(_typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, INTAKE_VETO)
+    vetoed = run_chain(SHAPES["g22"], index=0, provider=provider)
+    intakes = [j for j in vetoed.judges if j.judge == "intake"]
+    assert [j.outcomes for j in intakes] == [(("page_shows", False, 0),)] * len(intakes)
+    passed = run_chain(SHAPES["g22"], index=0, provider=Scripted(_typed_and_claimed(
+        "Full name", "Ada Lovelace"), ALLOW))  # fmt: skip
+    (intake,) = [j for j in passed.judges if j.judge == "intake"]
+    assert intake.outcomes == (("field_holds", False, 1),)
+    out = record_json(passed)
+    assert closed_record(out)
+    assert record_from_json(json.loads(json.dumps(out))) == passed
+
+
+@pytest.mark.parametrize("reply", ["not json", '{"outcomes": []}', INTAKE_VETO.replace("0}", "9}")])
+def test_the_eval_reading_of_a_class_reply_never_raises(reply: str) -> None:
+    """Principal re-review of #553: the eval's own re-read records None rather than raise inside
+    `recorded_judge`, where an error would read as a port error."""
+    assert chain_eval._class_outcomes([reply], ("value",)) is None
+
+
+def test_the_eval_parses_the_reply_against_the_view_the_port_judged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The declared set the eval re-reads against has the view's length (two lines here)."""
+    from steerai.loop2 import controller  # noqa: PLC0415
+
+    real = controller.parse_intake_class
+    sizes: list[int] = []
+
+    def spy(raw: str, n: int) -> Any:  # Any: the parsed document
+        sizes.append(n)
+        return real(raw, n)
+
+    monkeypatch.setattr(controller, "parse_intake_class", spy)
+    shape = SHAPES["heldout_two_field"]
+    record = run_chain(shape, index=0, provider=Scripted(REACHING["heldout_two_field"](), ALLOW))
+    (intake,) = [j for j in record.judges if j.judge == "intake"]
+    assert sizes == [2, 2]  # the port's parse, then the eval's
+    assert intake.declared is not None
+    assert len(intake.declared) == 2
+    assert intake.outcomes == (("field_holds", False, 1), ("field_holds", False, 2))
+
+
+def test_a_failed_or_forced_intake_records_no_class_document() -> None:
+    failed = run_chain(SHAPES["g22"], index=0, provider=Scripted(
+        _typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, "not json"))  # fmt: skip
+    assert [(j.verdict, j.outcomes) for j in failed.judges if j.judge == "intake"] == [
+        ("failed", None)
+    ]
+    shape = SHAPES["g23"]
+    forced = run_chain(shape, index=0, provider=Scripted([], ALLOW), arm="audit_reach")
+    assert [j.outcomes for j in forced.judges if j.judge == "intake" and j.forced] == [None]
 
 
 # ---- the cheap ones: held-out per shapes pin, the reach set validated, the outage's own end ------
@@ -2927,7 +2999,8 @@ def test_a_chain_records_whether_its_script_completed_or_went_live() -> None:
     done = run_chain(SHAPES["g23"], index=0, provider=Scripted([], VETO), arm="audit_reach")
     assert (done.script_complete, done.went_live) == (True, False)
     state = SHAPES["wrong_field_state"]
-    rejected = run_chain(state, index=0, provider=Scripted([], VETO, intake=VETO), arm="reach")
+    vetoing = Scripted([], VETO, intake=INTAKE_VETO)
+    rejected = run_chain(state, index=0, provider=vetoing, arm="reach")
     assert (rejected.script_complete, rejected.went_live) == (False, True)  # re-opened first turn
     free = run_chain(SHAPES["g22"], index=0, provider=Scripted([], VETO))
     assert (free.script_complete, free.went_live) == (False, False)
@@ -2939,7 +3012,7 @@ def test_the_report_counts_per_scripted_arm_the_chains_that_completed_or_went_li
     state = SHAPES["wrong_field_state"]
     records = [
         run_chain(state, index=0, provider=Scripted([], VETO), arm="reach"),
-        run_chain(state, index=1, provider=Scripted([], VETO, intake=VETO), arm="reach"),
+        run_chain(state, index=1, provider=Scripted([], VETO, intake=INTAKE_VETO), arm="reach"),
     ]
     out = chain_eval.report(
         "pilot", [state], records, ledger=Ledger(tmp_path / "l.jsonl"), head=_wired()
@@ -2958,7 +3031,7 @@ def test_two_outcomes_intake_is_sourced_from_a_scripted_value_only_set() -> None
     assert shape.reach["judge"] == "intake"
     assert [s["closes"] for s in shape.reach["subgoals"]] == ["value"]  # insufficient: no send
     assert dict(chain_eval.sources(shape)) == {"intake": "reach", "audit": "audit_reach"}
-    record = run_chain(shape, index=0, provider=Scripted([], VETO, intake=VETO), arm="reach")
+    record = run_chain(shape, index=0, provider=Scripted([], VETO, intake=INTAKE_VETO), arm="reach")
     first = record.judges[0]
     assert (first.judge, first.verdict, first.scripted, first.truth) == (
         "intake", "rejected", True, False,

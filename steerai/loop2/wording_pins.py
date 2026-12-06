@@ -6,6 +6,8 @@ rules, the schemas the prompts show, the repair legend, the system and user bloc
 renders, and the whole request a packet builder sends (`make_decide` on a first and a later turn,
 `chain_eval.audit_pins` for the audit; the intake's blocks on fixed declared lines). The fixed
 inputs are the step 3 pins' (tests/loop2/test_step3_pins.py, identical at the freeze 6135c82).
+From intake-7 the intake's entry also hashes its code rule (`intake_rule_table`, [V2.174] (3)),
+read only when the code has one, so an older freeze hashes as its own code did.
 The module imports only what that freeze already had, so the same function is run against a
 freeze's own code: run as a script with the freeze's root on `PYTHONPATH`, it prints the hashes
 of the code it imported and where that code lives (`chain_rerun.freeze_wording` checks both).
@@ -16,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
-from typing import Any, Final
+from typing import Any, Final, get_args
 
 from steerai.loop2 import controller
 
@@ -138,6 +140,76 @@ def _decide_packets() -> list[str]:
     return sent
 
 
+RULE_LINES: Final = (
+    (1, "value", ((1, "Ada Lovelace"),), None, "full name"),
+    (1, "value", ((1, "Ada Lovelace"),), None, "unnamed"),
+    *((1, "state", ((1, "Kenya"),), w, None) for w in ("on", "off", "selected", "expanded",
+                                                        "collapsed")),
+)  # fmt: skip
+"""[V2.174] (3), IA-10: each declared line type the code rule distinguishes: a value on a named
+field, a value on no field, a state line for each wanted state."""
+MULTI_THINGS: Final = (
+    ("subgoal_zero", (("field_holds", True, 1), ("field_holds", True, 0))),
+    ("two_on_one", (("field_holds", True, 1), ("state_selected", False, 1))),
+    ("unclear_thing", (("field_holds", False, 1), ("unclear", False, 0))),
+    ("page_thing", (("field_holds", False, 1), ("page_shows", False, 0))),
+    ("two_closed", (("field_holds", True, 1), ("state_selected", False, 2))),
+    ("second_fails", (("field_holds", True, 1), ("state_on", False, 2))),
+    ("first_fails", (("state_on", False, 1), ("state_selected", False, 2))),
+    ("unclear_then_page", (("unclear", False, 0), ("page_shows", False, 0))),
+    ("page_then_unclear", (("page_shows", False, 0), ("unclear", False, 0))),
+    ("last_of_three_fails",
+     (("field_holds", True, 1), ("state_selected", False, 2), ("state_on", False, 3))),
+    ("zero_later", (("field_holds", True, 1), ("state_off", False, 0))),
+    ("zero_middle",
+     (("field_holds", True, 1), ("state_off", False, 0), ("state_selected", False, 2))),
+    ("three_closed",
+     (("field_holds", True, 1), ("state_selected", False, 2), ("state_off", False, 3))),
+)  # fmt: skip
+"""The multi-thing cases, on three lines: a value on a named field, a selected state, an off
+state. Principal re-review of #553: with them, a change to any one branch of the rule (which
+things the per-thing check reads, the order of the unclear and page_shows checks) moves the
+digest; each such mutant is a test."""
+
+
+def intake_rule_table() -> list[dict[str, Any]] | None:  # Any: JSON rows
+    """[V2.174] (3), IA-10: the intake's code rule as a fixed truth table: `intake_ruling` over
+    every kind x named_field x declared line type (subgoal 1, and 0 for each kind), plus the
+    multi-thing cases. None when the code has no code rule (a freeze before intake-7)."""
+    ruling = getattr(controller, "intake_ruling", None)
+    if ruling is None:
+        return None
+    doc_type = controller.IntakeClassDoc
+    kinds = get_args(controller.OutcomeKind)
+
+    def row(
+        case: str, things: tuple[tuple[str, bool, int], ...], lines: tuple[Any, ...]
+    ) -> dict[str, Any]:  # Any: JSON
+        doc = doc_type.model_validate(
+            {"outcomes": [{"kind": k, "named_field": n, "subgoal": g} for k, n, g in things]}
+        )
+        allowed, reason = ruling(doc, lines)
+        return {"case": case, "things": [list(t) for t in things],
+                "lines": [list(map(_plain, ln)) for ln in lines], "allowed": allowed,
+                "reason": reason}  # fmt: skip
+
+    rows = [
+        row("cell", ((kind, named, subgoal),), (line,))
+        for kind in kinds
+        for named in (False, True)
+        for line in RULE_LINES
+        for subgoal in (1, 0)
+    ]
+    three = (RULE_LINES[0], (2, *RULE_LINES[4][1:]), (3, *RULE_LINES[3][1:]))
+    rows.extend(row(case, things, three) for case, things in MULTI_THINGS)
+    return rows
+
+
+def _plain(value: object) -> object:
+    """A line's member as JSON keeps it: tuples as lists."""
+    return [_plain(v) for v in value] if isinstance(value, tuple) else value
+
+
 def wording_sha256() -> dict[str, str]:
     """The SHA-256 of each judge's and the controller's wording, by role."""
     from steerai.loop2.chain_eval import audit_pins  # noqa: PLC0415 - it imports this module
@@ -172,6 +244,7 @@ def wording_sha256() -> dict[str, str]:
                 "rules": controller.INTAKE_RULES,
                 "system": intake,
                 "lines": [list(lines[0]), list(lines[1])],
+                **({} if (rule := intake_rule_table()) is None else {"rule": _sha(rule)}),
             }
         ),
         "audit": _sha(

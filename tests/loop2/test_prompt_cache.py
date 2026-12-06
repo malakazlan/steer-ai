@@ -33,11 +33,11 @@ PINS: dict[str, tuple[Prompt, list[str]]] = {
             "c690da9591b6a17390c491bd30f3ef9547b56c7b431e11d8e5d3b5948f68c5a7",
         ],
     ),
-    "intake": (  # re-pinned at intake-6: [V2.89]'s narrower-field line (the rules block only)
+    "intake": (  # re-pinned at intake-7 ([V2.170]): the class rules and the class schema
         lambda: c.build_intake_prompt("g", [], task_fence=FENCE),
         [
-            "4a2e860de1b8625796c79d2aa2bbf241f0eb32f69c468571c640a9c520f279e9",
-            "d5a3af9cb3f90d3f9fbb3155c26dcbd4c9cfb22a5e9018c773f4cc6a9ae7d21a",
+            "610a6c2e52f178a34299091016c22412e64b4949485cc8a78160bcbac653c36d",
+            "c3a1b10ce2891f6b04522f1b3449a7494c78bef3e5ccc44317f6e9ef29af6842",
         ],
     ),
     "audit": (

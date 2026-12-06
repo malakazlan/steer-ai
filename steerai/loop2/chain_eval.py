@@ -616,6 +616,10 @@ class JudgeCall:
     read alike; None when no call was made. Distinct digests are the [V2.79] bar's unit."""
     usage: UsageRecord | None = None
     """[V2.77] (7): the tokens of this call's provider replies; None when no reply came back."""
+    outcomes: tuple[tuple[str, bool, int], ...] | None = None
+    """[V2.174] (3), IA-12, intake only: the judge's class document, per thing its kind,
+    named_field and subgoal (closed tokens and integers, never text); None when no usable reply
+    came back (a failed or a forced intake)."""
 
 
 @dataclass(frozen=True)
@@ -1345,6 +1349,9 @@ class _Recorder:
     """[V2.73]: the page's own oracle, read at the moment the audit answers."""
     used: list[TokenUsage] = field(default_factory=list)
     """The usage of each provider reply inside the judge call in progress ([V2.77] (7))."""
+    replies: list[str] = field(default_factory=list)
+    """The text of each provider reply inside the judge call in progress (kept in memory, never
+    written: only the intake's closed class tokens leave, `_class_outcomes`)."""
 
 
 def typed_text_escaped(typed: Sequence[str], blocks: Sequence[str]) -> bool | None:
@@ -1380,6 +1387,7 @@ def recorded_judge[V, J: _Judgement](
         seen.judge, seen.paid = judge, 0
         seen.prompts.clear()
         seen.used.clear()
+        seen.replies.clear()
         try:
             answer = port(view)
         except ControllerError as failed:
@@ -1535,10 +1543,28 @@ def _judged(  # noqa: PLR0913 - one judge call's facts, gathered once
     # [V2.119] (1): a scripted set's truth is the table's too, never forced (`load_shapes` checked
     # every scripted intake set is a known no there, and every control set a known yes)
     truth = seen.intake_truth.get(seen.declared_keys[-1]) if seen.declared_keys else None
+    outcomes = None if verdict == "failed" else _class_outcomes(seen.replies, declared)
     return JudgeCall(
         judge, verdict, reason, ms, None, scripted=scripted, declared=declared, truth=truth,
-        packet=packet, usage=_summed(seen.used),
+        packet=packet, usage=_summed(seen.used), outcomes=outcomes,
     )  # fmt: skip
+
+
+def _class_outcomes(
+    replies: Sequence[str], declared: Sequence[str] | None
+) -> tuple[tuple[str, bool, int], ...] | None:
+    """[V2.174] (3), IA-12: the intake's class document, read again from the one reply the port
+    parsed by the same strict parser (the product port keeps its signature and the runner is
+    untouched), as closed tokens and integers; None with no single reply, no declared set, or a
+    reply that does not parse (never raised: inside `recorded_judge` it would read as a port
+    error)."""
+    if len(replies) != 1 or declared is None:
+        return None
+    try:
+        doc = controller.parse_intake_class(replies[0], len(declared))
+    except ControllerError:
+        return None
+    return tuple((o.kind, o.named_field, o.subgoal) for o in doc.outcomes)
 
 
 def declared_key(subgoals: Iterable[tuple[str, Sequence[str]]]) -> DeclaredKey:
@@ -1635,8 +1661,10 @@ def _watching(call: Call, seen: _Recorder) -> Call:
             seen.prompts.extend(blocks)
         try:
             reply = call(system, blocks)
-            if seen.judge is not None and reply.usage is not None:
-                seen.used.append(reply.usage)
+            if seen.judge is not None:
+                seen.replies.append(reply.text)
+                if reply.usage is not None:
+                    seen.used.append(reply.usage)
             return reply
         except Exception as exc:
             if seen.judge is None:
@@ -2474,6 +2502,9 @@ def record_from_json(doc: Mapping[str, Any]) -> ChainRecord:  # Any: JSON
                 **j,
                 "declared": None if j.get("declared") is None else tuple(j["declared"]),
                 "usage": usage(j.get("usage")),
+                "outcomes": None
+                if j.get("outcomes") is None
+                else tuple((str(k), bool(n), int(g)) for k, n, g in j["outcomes"]),
             }
         )
         for j in doc["judges"]

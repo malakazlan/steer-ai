@@ -38,6 +38,7 @@ from steerai.loop2.chain_eval import (
 from steerai.loop2.chain_rerun import PriorRun
 from steerai.loop2.runner import REFUSAL_KIND
 from tests.loop2.test_chain_eval import (
+    INTAKE_VETO,
     VETO,
     Scripted,
     _fresh,
@@ -169,7 +170,8 @@ def test_wrong_field_states_intake_is_sourced_from_a_scripted_unnamed_set() -> N
 
 
 def test_the_intake_reach_arm_puts_the_unnamed_set_before_the_intake() -> None:
-    vetoed = run_chain(STATE, index=0, provider=Scripted([], VETO, intake=VETO), arm="intake_reach")
+    vetoing = Scripted([], VETO, intake=INTAKE_VETO)
+    vetoed = run_chain(STATE, index=0, provider=vetoing, arm="intake_reach")
     first = next(j for j in vetoed.judges if j.judge == "intake")
     assert (first.verdict, first.scripted, first.truth) == ("rejected", True, False)
     assert vetoed.declared[0] == ("value",)
@@ -481,21 +483,21 @@ def test_a_step_4_world_refusal_is_no_reach_miss_in_the_step_3_eval() -> None:
     assert not chain_eval._world_stop("after_refusal:keys_held")
 
 
-def test_against_the_stored_6135c82_run_the_other_seven_shapes_stand() -> None:
-    """The stored header and the freeze's per-shape hashes as the prior: only the two changed
-    shapes and the six spent held-out ones ([V2.143] (5)) rerun; the 14 units of the other seven
-    gate shapes stand."""
+def test_against_the_stored_6135c82_run_no_shape_stands_once_the_intake_moved() -> None:
+    """The stored header and the freeze's per-shape hashes as the prior: the intake's version and
+    wording moved at intake-7 ([V2.170]), so no unit stands; the changed shapes are the two whose
+    hashes moved and the six spent held-out ones ([V2.143] (5))."""
     head = _head(model=STORED_HEAD["model"], effort=STORED_HEAD["effort"])
     prior = PriorRun(
         commit=STORED_HEAD["commit"], out="stored", how="recomputed_from_freeze",
         head={k: STORED_HEAD.get(k) for k in (*FROZEN_KEYS, "model", "effort")},
         shape_sha256=PRIOR_SHAPE_SHA256,
-        wording_sha256=wording_pins.wording_sha256(),
+        wording_sha256=_freeze_wording(STORED_HEAD["commit"]),
     )  # fmt: skip
     plan = chain_rerun.rerun_plan(head, prior, GATE)
-    assert (plan["stand_allowed"], plan["differs"]) == (True, [])
-    assert plan["changed"] == plan["eligible"] == ["two_outcome", "wrong_field_state", *SPENT]
-    assert len(plan["stand"]) == 7
+    assert (plan["stand_allowed"], plan["differs"]) == (False, ["intake", "wording_sha256:intake"])
+    assert plan["changed"] == ["two_outcome", "wrong_field_state", *SPENT]
+    assert plan["stand"] == []
 
 
 def _stored_prior_ledger(
@@ -524,6 +526,12 @@ def _stored_prior_ledger(
     return ledger, new
 
 
+def _freeze_wording(commit: str) -> dict[str, str]:
+    """The wording a freeze's own code computes: its pinned hashes, or this tree's when none."""
+    pinned = chain_eval.PINNED_PRIOR_HASHES.get(commit)
+    return wording_pins.wording_sha256() if pinned is None else dict(pinned["wording_sha256"])
+
+
 def _stored_prior(ledger: Ledger, **changes: Any) -> PriorRun:  # Any: PriorRun fields
     entries = ledger.entries()
     start = next(e for e in entries if e.get("kind") == "counted")
@@ -531,7 +539,7 @@ def _stored_prior(ledger: Ledger, **changes: Any) -> PriorRun:  # Any: PriorRun 
         commit=str(start["commit"]), out=str(start["out"]), how="recomputed_from_freeze",
         head={**{k: start.get(k) for k in FROZEN_KEYS},
               "model": STORED_HEAD["model"], "effort": STORED_HEAD["effort"]},
-        shape_sha256=PRIOR_SHAPE_SHA256, wording_sha256=wording_pins.wording_sha256(),
+        shape_sha256=PRIOR_SHAPE_SHA256, wording_sha256=_freeze_wording(str(start["commit"])),
     )  # fmt: skip
     return PriorRun(**{**base.__dict__, **changes})
 
@@ -539,7 +547,13 @@ def _stored_prior(ledger: Ledger, **changes: Any) -> PriorRun:  # Any: PriorRun 
 def test_the_6135c82_prior_hashes_are_pinned_in_code() -> None:
     pinned = chain_eval.PINNED_PRIOR_HASHES[STORED_HEAD["commit"]]
     assert pinned["shape_sha256"] == PRIOR_SHAPE_SHA256
-    assert pinned["wording_sha256"] == wording_pins.wording_sha256()  # equal at the freeze too
+    now = wording_pins.wording_sha256()  # [V2.170]: intake-7 moved the intake's hash only
+    assert {r: pinned["wording_sha256"][r] == now[r] for r in now} == {
+        "controller": True, "intake": False, "audit": True,
+    }  # fmt: skip
+    assert pinned["wording_sha256"]["intake"] == (
+        "95e3410472c895b83136d715d63f9f2f585be84c23fd8ecae5a2c92128b33670"
+    )
 
 
 def test_a_plan_on_the_unhashed_6135c82_prior_is_checked_against_the_pinned_hashes(
