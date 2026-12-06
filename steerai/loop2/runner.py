@@ -3068,14 +3068,13 @@ class _Run:
             self._count_close(closed)
         if end.kind == "dispatched":
             act = acts[-1]
+            if send and (closed is None or closed == "not_delivered"):
+                self.step4.send_outcome = "not_dispatched" if closed else None
             if closed == "not_delivered":  # every route: the act port's before-send stops
                 self._unbound_after_arm(act, pass_)
                 self._stopped_before_send(act)
-            if not send:  # c2c: closed already unless delivered; the post-check closes that
-                return act
-            if closed is None or closed == "not_delivered":
-                self.step4.send_outcome = "not_dispatched" if closed else None
-                return act
+            if not send or closed is None or closed == "not_delivered":
+                return act  # c2c: a caution record closed already unless delivered
             self.step4.send_outcome = "unknown"
             detail = act.action.evidence.get("detail")
             if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
