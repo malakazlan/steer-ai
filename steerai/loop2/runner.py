@@ -2827,8 +2827,8 @@ class _Run:
         kept = [t for t in refused if t in ("composer_differs", "composer_unreadable")]
         if kept:
             return "composer_differs" if "composer_differs" in kept else "composer_unreadable"
-        if refused or again is None or not ready:
-            return "screen_changed_during_ask"
+        if refused or again is None or not ready or again.route != first.route:
+            return "screen_changed_during_ask"  # [V2.160] (3): a raise gone is no route
         pass_.reads.append((fresh, found[0]))
         pass_.ledger.rebase(fresh.snapshot)  # [V2.141] (2): the record's before
         return self._gate_request(again, fresh)
@@ -3428,8 +3428,9 @@ class _Run:
             raise AssertionError("a gated action has a target and a route")
         if self.step4.gate_passes >= GATE_PASS_LIMIT:  # [V2.141] (5)
             raise _End("blocked", Reason("gate_pass_limit"))
-        if self.record_open():
-            raise AssertionError("a gate pass starts while a record is acting")  # c2c invariant
+        if self.record_open():  # c2c invariant; [V2.159] (2): never a crash
+            self.step4.gate_internal += 1
+            raise _End("stopped", Reason("gate_internal"))
         self.step4.gate_passes += 1
         request = self._gate_request(gate, observed)
         step4 = self._step4_ports()

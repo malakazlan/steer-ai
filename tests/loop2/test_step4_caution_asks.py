@@ -24,7 +24,7 @@ from steerai.loop2.loop import ActResult, PortInterrupted, Step4Outcome, TaskOut
 from steerai.loop2.record import KEY_DONE, KEY_RELEASED, Kind, StartRefusal, close_caution
 from steerai.loop2.runner import run_task
 from steerai.loop2.wal import V2Ledger, clear, ledger_path, start
-from steerai.world.effects import EffectReport, Observed
+from steerai.world.effects import EffectReport, Observed, ValueFact
 from tests.loop2.step4_fakes import (
     TASK_ID,
     Gate,
@@ -453,3 +453,62 @@ def test_the_scanner_clears_a_consented_caution_act_and_flags_an_unconsented_one
     consented = {"consented": True, "ask_route": "state_verb_deny", "gate_end": "dispatched"}
     assert scan_turns([MARK4, _check_turn(**consented)]).clear
     assert [b.verb for b in scan_turns([MARK4, _check_turn()]).breaches] == ["check"]
+
+
+# ---- [V2.160] (3) CA-03, [V2.159] (2): a raise gone on the fresh read; the acting guard -------
+
+WEEKLY = element(57, "CheckBox", "Weekly news", (9, 57), 1, automation_id="unsubscribe")
+"""Rated R2 only by its automation id (v1's deny reading)."""
+PREFILLED = ValueFact(filled=True, digest="someone else's words")
+
+
+def _click_go_with_draft() -> World:
+    world = _state(act("click", target=GO.id, subgoal="s2"), screen=_page())
+    world.values[FIELD.runtime_id] = PREFILLED
+    return world
+
+
+def _empty_field(world: World) -> None:
+    world.values[FIELD.runtime_id] = ValueFact(filled=False, digest="empty")
+
+
+@pytest.mark.parametrize("when", ["during_ask", "during_goal"])
+def test_a_draft_cleared_during_the_pass_is_screen_changed_never_a_crash(
+    tmp_path: Path, when: str
+) -> None:
+    gate, outcome = _go(_click_go_with_draft(), tmp_path, **{when: _empty_field})
+    assert _r2(gate.world) == []
+    assert _closed(tmp_path) == []
+    assert dict(outcome.refusals).get("screen_changed_during_ask") == 1
+    assert len(gate.asks) == (1 if when == "during_ask" else 0)
+
+
+def test_a_deny_raise_gone_on_the_fresh_read_is_screen_changed(tmp_path: Path) -> None:
+    plain = dataclasses.replace(WEEKLY, automation_id="")
+
+    def drop(world: World) -> None:
+        elements = [plain if e.id == WEEKLY.id else e for e in world.screen.snapshot.elements]
+        world.screen = dataclasses.replace(
+            world.screen, snapshot=dataclasses.replace(world.screen.snapshot, elements=elements)
+        )
+
+    world = _state(act("check", target=WEEKLY.id, subgoal="s2"), screen=_page(WEEKLY))
+    gate, outcome = _go(world, tmp_path, during_ask=drop)
+    assert _r2(gate.world) == []
+    assert _closed(tmp_path) == []
+    assert dict(outcome.refusals).get("screen_changed_during_ask") == 1
+
+
+def test_a_pass_that_would_start_with_a_record_acting_ends_gate_internal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[V2.159] (2): the guard never crashes: stopped/gate_internal, counted, one R2 act."""
+    from steerai.loop2.runner import _Run  # noqa: PLC0415 - one test
+
+    monkeypatch.setattr(_Run, "_close_caution", lambda *_a, **_k: None)
+    world = _state(CHECK, act("check", target=DELETE_TOO.id, subgoal="s2"),
+                   screen=_page(DELETE_BOX, DELETE_TOO))  # fmt: skip
+    gate, outcome = _go(world, tmp_path, answers=["yes", "yes"])
+    assert (outcome.status, outcome.reason) == ("stopped", "gate_internal")
+    assert _s4(outcome).gate_internal == 1
+    assert len(_r2(gate.world)) == 1
