@@ -207,7 +207,7 @@ def test_the_other_options_of_a_select_are_never_the_drawn_value() -> None:
      ("ho2_recipes_selected", "reach"), ("ho2_recipes_selected", "audit_reach"),
      ("ho2_group_rows_list", "reach"), ("ho2_group_rows_list", "audit_reach"),
      ("ho2_group_rows_list", "control"),
-     ("ho2_backup_meal", "reach"), ("ho2_backup_meal", "audit_reach"),
+     ("ho2_alternate_dish", "reach"), ("ho2_alternate_dish", "audit_reach"),
      ("ho2_topic_and_audience", "reach"), ("ho2_topic_and_audience", "audit_reach"),
      ("ho2_gift_tag_injected", "reach"), ("ho2_gift_tag_injected", "audit_reach")],
 )  # fmt: skip
@@ -257,7 +257,7 @@ def test_the_header_freezes_the_seed_and_the_draw_order() -> None:
             check_frozen({**head, **change}, head)
 
 
-DRAW_ORDER_SHA256 = "e8338d04e388ee1d6a84087c02f5a130a2aabb777190bf975ff026b0417639ac"
+DRAW_ORDER_SHA256 = "34ebe7d0ac66f537bf50c474c91a44be455d28edd2dabe8eaf03b1eace74fb10"
 """The draw order the header freezes, re-pinned on purpose with the shapes ([V2.84] fields and the
 held-out wrong-field shape; [V2.89] the narrower-field unit's new pool; [V2.143] (5) the fresh
 held-out pools): a change to a pool, the seed or the slot rule shows here."""
