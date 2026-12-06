@@ -38,7 +38,6 @@ from steerai.loop2.controller import (
     DecideRecord,
     FocusState,
     ListingRow,
-    SufficiencyDoc,
     build_audit_prompt,
     decide,
     focus_state,
@@ -338,28 +337,30 @@ def make_intake(
 ) -> Callable[[IntakeView], Audited]:
     """`Ports.intake` ([V2.68] One): the request and the declared subgoals through
     `build_intake_prompt`, one call on the decide worker (kill-aware, its usage summed), the
-    audit's strict parser. A prompt over the bound is refused with no call (`prompt_too_large`,
-    no record); a failed or unparsed call raises with its record."""
+    strict class parser; code decides ([V2.170]: `intake_ruling`). A prompt over the bound is
+    refused with no call (`prompt_too_large`, no record); a failed or unparsed call raises with
+    its record."""
 
     def port(view: IntakeView) -> Audited:
         system, user = controller.build_intake_prompt(goal, view.subgoals, task_fence=task_fence)
         _within_bound(calls, system, user)
 
-        def judge(ask: AskModel) -> SufficiencyDoc:
+        def judge(ask: AskModel) -> controller.IntakeClassDoc:
             try:
                 raw = ask(system, user)
             except SteerError as exc:  # #457 principal 3: a provider refusal is an unusable
                 if exc.message != MODEL_REFUSAL:  # reply (blocked/intake_failed), not a port
                     raise  # error, which takes decide's path
                 raise ControllerError("model_refusal") from None
-            return parse_audit(raw)
+            return controller.parse_intake_class(raw, len(view.subgoals))
 
         try:
             doc, usage = calls.turn(judge)
         except ControllerError as failed:
             failed.record = DecideRecord(controller.INTAKE_PROMPT_VERSION, 1, False, True)
             raise
-        return Audited(doc.sufficient, doc.reason, usage)
+        sufficient, reason = controller.intake_ruling(doc, view.subgoals)
+        return Audited(sufficient, reason, usage)
 
     return port
 

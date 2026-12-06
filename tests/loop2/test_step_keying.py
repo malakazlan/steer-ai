@@ -271,7 +271,7 @@ def test_the_live_header_names_the_steps_prompt_versions(
         decide_version,
         audit_version,
     )
-    assert header["intake_prompt_version"] == "intake-6"  # [V2.88] L6: intake unchanged
+    assert header["intake_prompt_version"] == "intake-7"  # [V2.88] L6: one intake for both steps
 
 
 @pytest.mark.parametrize(
