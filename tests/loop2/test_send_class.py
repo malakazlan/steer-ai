@@ -121,7 +121,7 @@ def test_every_money_word_reads_on_any_role(word: str) -> None:
         ("Send " + chr(0xA5) + "300", True),
         ("Send " + chr(0x20BF) + "1", True),
         ("Send EUR 5", True),
-        ("Send 20 usd", True),
+        ("Send 20 usd", False),  # [V2.134] (2): a code counts only in upper case
         ("Top 10", False),
         ("MP4 2", False),
         ("Send", False),
@@ -141,3 +141,49 @@ def test_money_reads_every_fact_v1_reads() -> None:
     assert money_reading(DenyFacts(verb="choose", role="ComboBox", name="Do", option="Refund"))
     assert money_reading(DenyFacts(verb="click", role="Button", name="Go",
                                    element_ids=("payBillingBtn",)))  # fmt: skip
+
+
+# ---- [V2.134] (2): spaces, currency words, codes in upper case only --------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "money"),
+    [
+        ("Send " + chr(0x24) + "   5", True),
+        ("Send 5   " + chr(0x20AC), True),
+        ("Send USD   5", True),
+        ("Send 5 dollars", True),
+        ("Send 20 euro", True),
+        ("Send 1 pound", True),
+        ("Send 50 cents", True),
+        ("Send 100 rupees", True),
+        ("Send 300 yen", True),
+        ("Send 1 bitcoin", True),
+        ("Pay dollars 5", True),
+        ("Send USD 5", True),
+        ("Send TRY 20", True),
+        ("Send 5 EUR", True),
+        ("Send " + chr(0xFF35) + chr(0xFF33) + chr(0xFF24) + " 5", True),
+        ("Give it 1 try", False),
+        ("Send all 3", False),
+        ("Send cup 2", False),
+        ("Send Php 8", False),
+        ("Send usd 5", False),
+        ("Top 10", False),
+        ("MP4 2", False),
+        ("Retry 3", False),
+        ("Entry 2", False),
+    ],
+)
+def test_currency_reading_v2_134(name: str, money: bool) -> None:
+    """A run of spaces may stand between sign or code and amount; the currency words count
+    next to a digit; an ISO 4217 code counts only in upper case as read (after width folding,
+    before case folding)."""
+    assert money_reading(_button(name)) is money
+
+
+@pytest.mark.parametrize("name", ["BUSD 5", "ATRY 3", "5 EURX", "XUSD5", "send5USDT"])
+def test_a_currency_code_inside_a_word_is_no_currency(name: str) -> None:
+    """Tester's case, adapted to [V2.134] (2): an upper-case code that is part of a longer word
+    is no currency."""
+    assert not money_reading(_button(name))

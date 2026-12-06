@@ -1461,3 +1461,62 @@ def test_a_focus_refused_without_a_frozen_send_subgoal() -> None:
     outcome = _run4(_focus_world(REPLY_BOX, subs=subs))
     assert _refusals(outcome) == {"commit_undeclared": 1}
     assert dict(_step4(outcome).send_types) == {"no_send": 1}
+
+
+# ---- [V2.134] (1), (3), (4) ------------------------------------------------------------------
+
+SHARED_GOAL = "reply ok to the shop and look for ok"
+SHARED = [
+    SubgoalDoc(id="s1", desc="reply", params={"text": "ok"}, closes="page", commit="send"),
+    SubgoalDoc(id="s2", desc="look", params={"text": "ok"}, closes="page"),
+]
+"""Tester F1: two subgoals whose params hold the same text share one goal span."""
+
+
+@pytest.mark.parametrize("verb", ["type", "focus"])
+def test_own_typing_or_focus_under_another_subgoal_is_commit_undeclared(verb: str) -> None:
+    """[V2.134] (1): the action must be declared under the frozen send subgoal itself; the
+    span value alone cannot tell the two subgoals apart."""
+    action = (
+        act("type", target=REPLY_BOX.id, param="text", subgoal="s2")
+        if verb == "type"
+        else act("focus", target=REPLY_BOX.id, subgoal="s2")
+    )
+    world = World(
+        [Decision(subgoals=SHARED, actions=[action])],
+        effects=[report("own_value")],
+        screen=_inner(REPLY_BOX, focus=REPLY_BOX),
+    )
+    run = _Run(dataclasses.replace(task(), goal=SHARED_GOAL, step=4), _ports_only(world))
+    outcome = run.go()
+    assert _sent(world) == []
+    assert not run.send_latched
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {"not_send_subgoal": 1}
+
+
+def test_send_types_count_only_send_class_raises() -> None:
+    """[V2.134] (3): a type into a field raised by an unrelated deny word is refused
+    commit_undeclared and counted there, never in send_types."""
+    world = _search(
+        act("type", target=DELETE_FIELD.id, param="text", subgoal="s2"),
+        screen=observed([*QUERY_PAGE, DELETE_FIELD], focus=DELETE_FIELD.runtime_id),
+        typed=False,
+    )
+    outcome = _run(world, step=4)
+    assert _refusals(outcome) == {"commit_undeclared": 1}
+    assert dict(_step4(outcome).send_types) == {}
+
+
+def test_a_filled_address_bar_outside_the_page_never_refuses_a_click_send() -> None:
+    """Tester: the browser frame's address bar is outside the page Document; with the landmark
+    map unread every in-page relation reads as in scope, so only the frame skip keeps it out."""
+    from tests.loop2.world_fakes import BAR  # noqa: PLC0415 - one test
+
+    seen = _inner()
+    snap = dataclasses.replace(seen.snapshot, elements=[*seen.snapshot.elements, BAR])
+    screen = dataclasses.replace(seen, snapshot=snap, landmarks=None)
+    world = _inner_then(_send_click(INNER_SEND), screen=screen)
+    world.values[BAR.runtime_id] = ValueFact(filled=True, digest="draft")
+    outcome = _run4(world)
+    assert _end(outcome) == ("blocked", "ask_not_wired")

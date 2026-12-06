@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import unicodedata
 from typing import Final
 
 from steerai.orchestrator.gate import BILLING_PATTERNS, DENY_PATTERNS, DenyFacts, deny_tier_of
@@ -87,21 +88,38 @@ CURRENCY_SIGNS: Final = frozenset(chr(c) for c in (
 """A currency sign before or after an amount: dollar, cent, pound, yen, euro, rupee, won,
 bitcoin, rouble, lira, peso, shekel."""
 CURRENCY_CODES: Final = frozenset({
-    "usd", "eur", "gbp", "jpy", "inr", "krw", "cny", "chf", "cad", "aud", "nzd", "sek", "nok",
-    "dkk", "pln", "czk", "huf", "rub", "brl", "mxn", "zar", "try", "sgd", "hkd", "aed", "sar",
-    "ils", "thb", "idr", "myr", "php", "vnd", "ngn", "egp", "pkr", "bdt", "uah", "ron", "clp",
-    "cop", "ars", "pen", "kes", "twd",
+    "USD", "EUR", "GBP", "JPY", "INR", "KRW", "CNY", "CHF", "CAD", "AUD", "NZD", "SEK", "NOK",
+    "DKK", "PLN", "CZK", "HUF", "RUB", "BRL", "MXN", "ZAR", "TRY", "SGD", "HKD", "AED", "SAR",
+    "ILS", "THB", "IDR", "MYR", "PHP", "VND", "NGN", "EGP", "PKR", "BDT", "UAH", "RON", "CLP",
+    "COP", "ARS", "PEN", "KES", "TWD",
 })  # fmt: skip
-"""A closed ISO 4217 list: a code counts only next to a digit (Top 10 and MP4 2 are no
-currency)."""
+"""A closed ISO 4217 list. [V2.134] (2): a code counts only next to a digit and only written
+in upper case in the name as read (after width folding, before case folding): many codes are
+English words in lower case (try, all, cup, pen), and Give it 1 try read as money. A lower-case
+code next to a digit (usd 5) is no money; the signs and the currency words cover the common
+forms (a recorded limit)."""
+CURRENCY_WORDS: Final = frozenset({
+    "dollar", "dollars", "euro", "euros", "pound", "pounds", "cent", "cents", "rupee", "rupees",
+    "yen", "bitcoin",
+})  # fmt: skip
+"""[V2.134] (2): currency words that count next to a digit, case-free (5 dollars, 20 euro)."""
 _SIGN: Final = "[" + re.escape("".join(sorted(CURRENCY_SIGNS))) + "]"
-_CODE: Final = "(?:" + "|".join(sorted(CURRENCY_CODES)) + ")"
-_AMOUNT: Final = re.compile(
-    rf"{_SIGN}\s?\d|\d(?:[.,]\d+)?\s?{_SIGN}"
-    rf"|(?<![^\W\d_]){_CODE}\s?\d|\d(?:[.,]\d+)?\s?{_CODE}(?![^\W\d_])"
+_NUMBER: Final = r"\d(?:[.,]\d+)?"
+_LETTER_BEFORE: Final = r"(?<![^\W\d_])"
+_LETTER_AFTER: Final = r"(?![^\W\d_])"
+_AMOUNT: Final = re.compile(rf"{_SIGN}\s*\d|{_NUMBER}\s*{_SIGN}")
+"""A currency sign before or after an amount, any run of spaces between (comparable form)."""
+_WORDED: Final = re.compile(
+    rf"{_LETTER_BEFORE}(?:{'|'.join(sorted(CURRENCY_WORDS))}){_LETTER_AFTER}\s*\d"
+    rf"|{_NUMBER}\s*(?:{'|'.join(sorted(CURRENCY_WORDS))}){_LETTER_AFTER}"
 )
-"""A currency amount on the comparable form (case-folded): a sign or a listed code next to a
-digit, either side, with a decimal part."""
+"""A currency word next to an amount, either side (comparable form, case-folded)."""
+_CODED: Final = re.compile(
+    rf"{_LETTER_BEFORE}(?:{'|'.join(sorted(CURRENCY_CODES))}){_LETTER_AFTER}\s*\d"
+    rf"|{_NUMBER}\s*(?:{'|'.join(sorted(CURRENCY_CODES))}){_LETTER_AFTER}"
+)
+"""An upper-case ISO 4217 code next to an amount, either side, as a whole word (read on the
+width-folded text, never case-folded)."""
 _WORD: Final = re.compile(r"[^\W\d_]+")
 """v1's word: letters only (`gate._WORD`)."""
 
@@ -109,7 +127,9 @@ _WORD: Final = re.compile(r"[^\W\d_]+")
 def _money_text(text: str) -> bool:
     folded = comparable(text)
     words = _WORD.findall(folded)
-    if MONEY_WORDS & set(words) or _AMOUNT.search(folded):
+    if MONEY_WORDS & set(words) or _AMOUNT.search(folded) or _WORDED.search(folded):
+        return True
+    if _CODED.search(unicodedata.normalize("NFKC", text)):
         return True
     return any(_phrase(words, pattern) for pattern in BILLING_PATTERNS)
 

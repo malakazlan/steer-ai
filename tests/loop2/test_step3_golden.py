@@ -241,6 +241,10 @@ STEP_4_ENTRIES = (
 STEP_4_METHODS = (
     (runner._Run, "send_record"),
     (runner._Run, "_before_ask"),
+    (runner._Run, "_own_send_type"),
+    (runner._Run, "_stripped_risk"),
+    (runner._Run, "_text_untracked"),
+    (runner._Run, "_conflict_beside"),
 )
 """[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 

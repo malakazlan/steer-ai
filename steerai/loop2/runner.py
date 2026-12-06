@@ -349,6 +349,7 @@ SendTypeWhy = Literal[
     "not_read_empty",
     "second_field",
     "no_send",
+    "not_send_subgoal",
 ]
 """[V2.130] (2): why the send's own typing into a send-class-raised target stayed refused."""
 SendConflict = Literal["outside_send_class", "money", "no_send_word", "control_in_scope"]
@@ -2532,10 +2533,14 @@ class _Run:
             self.step4.send_types[why] = self.step4.send_types.get(why, 0) + 1
             return verdict
 
+        if not carries_send_word(deny_facts(action, element, observed)):
+            return verdict  # [V2.134] (3): not a send-class raise; refused, never counted here
         focus = action.verb == "focus"
         if element.role not in (("Edit", "Document") if focus else ("Edit",)):
             return refused("not_an_edit")  # never a ComboBox; a Document only for a focus
         sends = [s for s in self.subgoals if s.commit == "send" and len(s.params) == 1]
+        if len(sends) == 1 and action.subgoal != sends[0].id:
+            return refused("not_send_subgoal")  # [V2.134] (1): the span alone cannot tell
         if focus:
             return self._own_send_focus(action, element, observed, verdict, pending, sends=sends)
         span = (
