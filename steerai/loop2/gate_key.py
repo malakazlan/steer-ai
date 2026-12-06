@@ -45,6 +45,12 @@ ERROR_BEFORE_SEND: Final[HiddenDetail] = "error_before_send"
 """[V2.158] (7) AG-12: a gated act that hit a programming error before any activating input:
 not delivered (released), with the error's class and code in its evidence, counted apart from
 an uncertain `port_error`."""
+GATED_PORT_DETAILS: Final[frozenset[HiddenDetail]] = frozenset(
+    {GATE_UNBOUND, INTERRUPTED_BEFORE_SEND, COVERED_BEFORE_SEND, ERROR_BEFORE_SEND}
+)
+"""[V2.158] (7) AG-18: the gated act's own details, counted per detail on the step 4 outcome."""
+KEY_ALREADY_ARMED: Final = "key_already_armed"
+"""[V2.158] (7) AG-14: the adapter's refusal to arm over a key still armed (a wiring fault)."""
 MAX_TAKES: Final = 2
 """The first take and the gate's one retry."""
 
@@ -75,6 +81,8 @@ class GateKeys:
         another phase."""
         if record.phase != "acting":
             raise ValueError("only an acting record arms the act port's key")
+        if self._record is not None:  # [V2.158] (7) AG-14: never silently replaced
+            raise ValueError("a key is already armed")
         self._record = record
         self._checked_at = checked_at
         self._takes = 0

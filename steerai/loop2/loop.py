@@ -556,6 +556,9 @@ class ArmKeyPort(Protocol):
     adapter sets it (`gate_key.GateKeys`): armed with the record just marked `acting`, disarmed
     once that record has an outcome. The act port takes the same object's key."""
 
+    @property
+    def armed(self) -> bool: ...
+
     def arm(self, record: V2Record, *, checked_at: float | None) -> None: ...
 
     def disarm(self) -> None: ...
@@ -908,6 +911,9 @@ class Step4Outcome(TaskOutcome):
     url_unread: int = 0
     """[V2.145] (1): gate recomputes refused because the address was not read on the request's
     read or the fresh one (a navigation would be invisible)."""
+    port_details: tuple[tuple[str, int], ...] = ()
+    """[V2.158] (7) AG-18: the act port's gated details (`gate_key.GATED_PORT_DETAILS`) on the
+    gate passes' calls, per detail, in the order first seen."""
 
 
 def type_refusal(

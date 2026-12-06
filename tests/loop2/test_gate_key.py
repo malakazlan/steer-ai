@@ -153,8 +153,9 @@ def test_a_result_reported_without_a_take_allows_nothing() -> None:
     assert keys.take(_sent(), SEND) is False
 
 
-def test_arming_again_binds_the_new_record_only() -> None:
+def test_arming_after_a_disarm_binds_the_new_record_only() -> None:
     keys = _armed(_record(key="click:Button:Other"))
+    keys.disarm()
     keys.arm(_record(), checked_at=CHECKED)
     assert keys.take(_sent(), SEND) is True
 
@@ -202,3 +203,11 @@ def test_an_unkeyable_take_spends_the_key() -> None:
     unnamed = dataclasses.replace(SEND, name="")
     assert keys.take(_sent(unnamed), unnamed) is False
     assert keys.take(_sent(), SEND) is False
+
+
+def test_arming_while_a_key_is_armed_is_refused() -> None:
+    """[V2.158] (7) AG-14: never silently replaced."""
+    keys = _armed()
+    with pytest.raises(ValueError, match="armed"):
+        keys.arm(_record(key="click:Button:Other"), checked_at=CHECKED)
+    assert keys.take(_sent(), SEND) is True  # the first key stands

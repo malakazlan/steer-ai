@@ -16,12 +16,15 @@ from steerai.errors import ErrorCode
 from steerai.loop2 import runner
 from steerai.loop2.gate_key import (
     COVERED_BEFORE_SEND,
+    ERROR_BEFORE_SEND,
     GATE_UNBOUND,
     INTERRUPTED_BEFORE_SEND,
 )
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, TaskOutcome
+from steerai.loop2.record import V2Record
 from steerai.loop2.wal import V2Ledger, WalError
 from tests.loop2.step4_fakes import Gate, r2_spy
+from tests.loop2.test_step4_gate_refusals import _inner
 from tests.loop2.test_step4_send_ask import (
     _closed,
     _enter,
@@ -81,13 +84,17 @@ def test_the_runners_send_takes_the_armed_key_and_it_is_gone_after(tmp_path: Pat
 def test_an_adapter_that_never_arms_sends_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With the arming taken out, the second layer refuses the send before it reaches the
-    world; the record is released (nothing was sent)."""
+    """[V2.158] (4) AG-05: the adapter armed (it called `arm`) but the port found no key: a
+    wiring fault, never a world refusal. Nothing reaches the world, the record is released,
+    and the task ends stopped/gate_internal with no second ask."""
     monkeypatch.setattr("steerai.loop2.gate_key.GateKeys.arm", lambda _self, _record, **_kw: None)
-    gate = _enter(tmp_path)
+    gate = _enter(tmp_path, answers=["yes", "yes"])
     outcome = runner.run_task(_task(), gate.full())
     assert _sends(gate.world) == []
-    assert dict(outcome.refusals) == {"not_delivered": 1}
+    assert (outcome.status, outcome.reason) == ("stopped", "gate_internal")
+    assert _s4(outcome).gate_internal == 1
+    assert dict(_s4(outcome).port_details) == {GATE_UNBOUND: 1}
+    assert len(gate.asks) == 1
     _released(gate, tmp_path)
 
 
@@ -176,3 +183,91 @@ def test_a_raise_before_the_call_with_a_failed_settle_leaves_no_key_armed(
     runner.run_task(_task(), gate.full())
     assert _sends(gate.world) == []
     assert gate.armed.armed is False
+
+
+# ---- [V2.158] (7) AG-14: a key already armed when a pass arms -----------------------------------
+
+
+def test_a_key_already_armed_ends_the_pass_gate_internal(tmp_path: Path) -> None:
+    gate = _enter(tmp_path)
+    gate.armed.arm(_stale_record(), checked_at=0.0)
+    outcome = runner.run_task(_task(), gate.full())
+    assert (outcome.status, outcome.reason) == ("stopped", "gate_internal")
+    assert _s4(outcome).gate_internal == 1
+    assert _sends(gate.world) == []
+    _released(gate, tmp_path)
+    assert gate.armed.armed is False
+
+
+def _stale_record() -> V2Record:
+    return V2Record(
+        action_key="stale",
+        subgoal="s0",
+        decision_id="0" * 12,
+        verb="press",
+        role="Edit",
+        phase="acting",
+        before=_inner().snapshot,
+        kind="commit",
+        digest=None,
+    )
+
+
+# ---- [V2.158] (6) AG-08: a kill or a takeover is never relabelled by a ledger failure -----------
+
+
+@pytest.mark.parametrize(
+    ("detail", "latch", "end"),
+    [
+        (INTERRUPTED_BEFORE_SEND, "killed", ("stopped", "killed")),
+        ("takeover", None, ("stopped", "takeover")),
+    ],
+    ids=["kill_then_close_fails", "takeover_then_close_fails"],
+)
+def test_a_stop_before_the_send_keeps_its_class_when_the_close_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    detail: str,
+    latch: str | None,
+    end: tuple[str, str],
+) -> None:
+    gate = _enter(tmp_path)
+    code = ErrorCode.GATE_BLOCKED if latch else ErrorCode.GATE_PENDING_USER
+    gate.world.results = _results(_not_sent(detail, code))
+    monkeypatch.setattr(gate.ledger, "close_record", _wal_error)
+    outcome = _go(gate, latch=latch)
+    assert (outcome.status, outcome.reason) == end
+    assert _s4(outcome).ledger_errors == 1
+
+
+def test_a_kill_at_the_retrys_check_keeps_its_class_when_the_close_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first call sent nothing (a retry code); the kill is seen at the retry's last check
+    (the gate ends `killed`); then the close fails: still `killed`."""
+    gate = _enter(tmp_path)
+    left = _not_sent("target_gone", ErrorCode.ELEMENT_NOT_FOUND)
+    gate.world.results = _results(left)
+    monkeypatch.setattr(gate.ledger, "close_record", _wal_error)
+    outcome = _go(gate, latch="killed")
+    assert _sends(gate.world) == ["press"]
+    assert (outcome.status, outcome.reason) == ("stopped", "killed")
+    assert _s4(outcome).ledger_errors == 1
+
+
+# ---- [V2.158] (7) AG-18: the port's hidden details are counted -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("detail", "code"),
+    [
+        (INTERRUPTED_BEFORE_SEND, ErrorCode.GATE_BLOCKED),
+        (COVERED_BEFORE_SEND, ErrorCode.ELEMENT_NOT_ACTIONABLE),
+        (ERROR_BEFORE_SEND, ErrorCode.VERIFY_FAILED),
+    ],
+)
+def test_the_ports_hidden_details_are_counted(tmp_path: Path, detail: str, code: ErrorCode) -> None:
+    gate = _enter(tmp_path)
+    gate.world.results = _results(_not_sent(detail, code))
+    outcome = _go(gate)
+    assert dict(_s4(outcome).port_details) == {detail: 1}

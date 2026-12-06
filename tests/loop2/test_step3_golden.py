@@ -270,6 +270,13 @@ STEP_4_METHODS = (
     (gate_key.GateKeys, "take"),
     (gate_key.GateKeys, "returned"),
     (act_port.ActPort, "_take_key"),
+    # #549 review ([V2.154], [V2.158])
+    (runner._Run, "_input_checked"),
+    (runner._Run, "_count_details"),
+    (runner._Run, "_unbound_after_arm"),
+    (gate_key.GateKeys, "input_after_check"),
+    (act_port.ActPort, "_input_since_check"),
+    (act_port.ActPort, "_uncertain"),
 )
 """[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 

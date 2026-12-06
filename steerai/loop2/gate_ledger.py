@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from typing import Final
 
 from steerai.action.dispositions import ActionResult, Delivery
+from steerai.errors import ErrorCode, SteerError
+from steerai.loop2.gate_key import KEY_ALREADY_ARMED
 from steerai.loop2.loop import ArmKeyPort, Step4Ledger
 from steerai.loop2.record import DispatchEvent, Kind, V2Record, close_dispatch
 from steerai.loop2.wal import WalError
@@ -59,6 +61,7 @@ class GateRecordLedger:
         self._facts = facts
         self._keys = keys
         self._input_checked: float | None = None
+        self._key_armed = False
         self._acting: V2Record | None = None
         self._written: V2Record | None = None
         self._dispatch_called = False
@@ -88,6 +91,11 @@ class GateRecordLedger:
         """The record this adapter marked acting, until an outcome of it was written: a void,
         a dispatch close, or a settle ([V2.138] (3)). None also before the acting mark."""
         return self._acting
+
+    @property
+    def key_armed(self) -> bool:
+        """[V2.158] (4) AG-05: this adapter armed the act port's key in its pass."""
+        return self._key_armed
 
     def note_input_checked(self, at: float) -> None:
         """[V2.158] (1): the gate's input check that began at `at` (the act port's clock) found
@@ -152,7 +160,11 @@ class GateRecordLedger:
 
     def mark_acting(self, decision: GateDecision) -> bool:
         """[V2.92] W5: the record for `decision` moves to `acting`; False when that could not
-        be written ([V2.97] (4): nothing is dispatched, the record stays open)."""
+        be written ([V2.97] (4): nothing is dispatched, the record stays open). [V2.158] (7)
+        AG-14: a key still armed refuses before anything is written (`SteerError`, the pass
+        ends gate_internal; the written record is voided by the settle)."""
+        if self._keys.armed:
+            raise SteerError(ErrorCode.GATE_BLOCKED, KEY_ALREADY_ARMED)
         try:
             self._acting = self._ledger.mark_acting(self._ledger.record_for(decision.decision_id))
         except WalError:
@@ -160,6 +172,7 @@ class GateRecordLedger:
         self._written = None
         # c2d O32: only now may the act port send it; [V2.158] (1) with the last clean check
         self._keys.arm(self._acting, checked_at=self._input_checked)
+        self._key_armed = True
         return True
 
     def void(self, decision: GateDecision) -> None:
