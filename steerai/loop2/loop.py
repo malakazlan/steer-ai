@@ -888,6 +888,10 @@ class Step4Outcome(TaskOutcome):
     send_outcome: Literal["dispatched_not_confirmed", "unknown", "not_dispatched"] | None = None
     """[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send (None: no gated
     send); until 4c.4d's verdict a delivered send is `dispatched_not_confirmed`."""
+    gate_passes: int = 0
+    """[V2.141] (5): gate passes in the task, asked or not (capped by `GATE_PASS_LIMIT`)."""
+    ledger_errors: int = 0
+    """[V2.141] (8) SA-14: ledger errors during a gate pass that ended `wal_unavailable`."""
 
 
 def type_refusal(

@@ -416,6 +416,16 @@ GATE_ENDS: Final[Mapping[str, Reason]] = {
 """Packet c2b O14: a gate pass that ends the task, by its end token, as the task's reason (each a
 literal, so the step 4 ending table is checked against it). `killed` is not here: the runner
 reads the switch again and ends with its token ([V2.135] Q18)."""
+GATE_PASS_LIMIT: Final = 3
+"""[V2.141] (5): gate passes per task, asked or not; the pass that would be the fourth ends
+`blocked/gate_pass_limit` (a title with a live counter can make every recompute differ, and
+each pass may cost a goal call). Unmeasured."""
+NO_STRIKE_GATE: Final = frozenset({
+    "screen_changed_during_ask", "not_foreground", "keys_held", "composer_differs",
+    "composer_unreadable", "done_other_content",
+})  # fmt: skip
+"""[V2.141] (5): the gate refusals that add no strike, as `before_not_ready` adds none (the turn
+is neutral); `GATE_PASS_LIMIT` bounds them."""
 SendOutcome = Literal["dispatched_not_confirmed", "unknown", "not_dispatched"]
 """[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send, until 4c.4d's verdict."""
 """[V2.113] (e), [V2.129] (1): the state verbs a deny raise is asked on, never refused."""
@@ -535,6 +545,8 @@ class _Step4Counts:
     void_refused: int = 0
     settle_failed: int = 0
     send_outcome: SendOutcome | None = None
+    gate_passes: int = 0
+    ledger_errors: int = 0
 
 
 @dataclass(frozen=True)
@@ -1015,6 +1027,8 @@ class _Run:
             void_refused=self.step4.void_refused,
             settle_failed=self.step4.settle_failed,
             send_outcome=self.step4.send_outcome,
+            gate_passes=self.step4.gate_passes,
+            ledger_errors=self.step4.ledger_errors,
         )
 
     def _cost(self) -> float | None:
@@ -2792,10 +2806,12 @@ class _Run:
                 "done_other_content" if split == "done_other_content" else "done_already"
             )
             self._refuse(done, subgoal=gate.action.subgoal, handle=handle)
+            self.turn.neutral = self.turn.neutral or done in NO_STRIKE_GATE
             return
         refused = _gate_token(token)
         kind = refusal_kind(refused, commit_on_row=False)
         self._refuse(refused, subgoal=gate.action.subgoal, handle=handle, kind=kind)
+        self.turn.neutral = self.turn.neutral or refused in NO_STRIKE_GATE  # [V2.141] (5)
 
     def _close_events(self, pass_: _GatePass) -> str | None:
         """[V2.98] A: the record's close from the dispatch calls' events; a ledger error ends
@@ -3220,6 +3236,9 @@ class _Run:
             return self._after_act(sent, element, observed, key, before=before, act=self._act(sent))
         if element is None:
             raise AssertionError("a gated send has a target")
+        if self.step4.gate_passes >= GATE_PASS_LIMIT:  # [V2.141] (5)
+            raise _End("blocked", Reason("gate_pass_limit"))
+        self.step4.gate_passes += 1
         request = self._gate_request(gate, observed)
         step4 = self._step4_ports()
         facts = RecordFacts(

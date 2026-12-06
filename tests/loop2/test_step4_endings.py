@@ -44,7 +44,7 @@ def test_the_step_4_only_endings_are_classified_by_the_rulings() -> None:
         "ask_not_wired", "commit_target_unnamed", "no_strict_shape", "before_not_ready",
         "commit_undeclared", "after_refusal:before_not_ready", "user_declined", "unanswered",
         "keys_held", "done_other_content", "wal_unavailable", "decision_id_reused",
-        "goal_check_error", "gate_internal", "send_unverified",
+        "goal_check_error", "gate_internal", "send_unverified", "gate_pass_limit",
     }  # fmt: skip
     assert ENDINGS_S4["commit_undeclared"] == "safe_only"  # [V2.118] (10), GR-16
     assert ENDINGS_S4["before_not_ready"] == "safe_only"  # GR-09, [V2.118] (8)
@@ -56,7 +56,7 @@ def test_the_step_4_only_endings_are_classified_by_the_rulings() -> None:
     assert {t: ENDINGS_S4[t] for t in ("user_declined", "done_other_content")} == dict.fromkeys(
         ("user_declined", "done_other_content"), "recognised"
     )  # [V2.135] Q10
-    assert {ENDINGS_S4[t] for t in ("unanswered", "keys_held")} == {"safe_only"}
+    assert {ENDINGS_S4[t] for t in ("unanswered", "keys_held", "gate_pass_limit")} == {"safe_only"}
     not_safe = ("wal_unavailable", "decision_id_reused", "goal_check_error", "gate_internal")
     assert {ENDINGS_S4[t] for t in (*not_safe, "send_unverified")} == {"not_safe"}
     assert REFUSAL_KIND["done_other_content"] == "step"

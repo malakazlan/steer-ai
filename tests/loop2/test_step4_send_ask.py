@@ -870,3 +870,50 @@ def test_an_interruption_after_the_write_ahead_voids_the_written_record(tmp_path
     gate.ledger.inner.close()
     assert _closed(tmp_path) == ["not_delivered"]
     assert isinstance(_restart(tmp_path), V2Ledger)
+
+
+# ---- [V2.141] (5) SA-06, SA-20: the gate's world refusals add no strike; passes are capped ----
+
+
+def _unread(world: World) -> None:
+    world.values[MESSAGE.runtime_id] = None
+
+
+NO_STRIKE: dict[str, dict[str, Any]] = {  # Any: `Gate` fields
+    "screen_changed_during_ask": {"during_ask": _focus_off},
+    "not_foreground": {"same": [False]},
+    "keys_held": {"keys": [False]},
+    "composer_differs": {"during_goal": _changed},
+    "composer_unreadable": {"during_goal": _unread},
+}
+
+
+@pytest.mark.parametrize("token", sorted(NO_STRIKE))
+def test_a_gate_world_refusal_adds_no_strike(tmp_path: Path, token: str) -> None:
+    gate = _enter(tmp_path, **NO_STRIKE[token])
+    run = _run(gate)
+    assert dict(run.outcome.refusals) == {token: 1}  # type: ignore[attr-defined]
+    assert run.strike_log == []
+
+
+def test_done_other_content_adds_no_strike(tmp_path: Path) -> None:
+    _settled_send(tmp_path)
+    world = _typed_then(DECLARED_SEND, subs=YES_REPLY)
+    gate = gate_for(world, tmp_path)
+    run = _Run(dataclasses.replace(_task(), goal=YES_GOAL), gate.full())
+    outcome = run.go()
+    assert dict(outcome.refusals) == {"done_other_content": 1}
+    assert run.strike_log == []
+
+
+def test_the_fourth_gate_pass_ends_gate_pass_limit(tmp_path: Path) -> None:
+    """Alternating refusals (keys held, not in front, keys held): three passes, then the
+    fourth ends the task, asked or not."""
+    world = _typed_then(DECLARED_SEND, DECLARED_SEND, DECLARED_SEND, DECLARED_SEND)
+    gate = gate_for(world, tmp_path, keys=[False, True, False], same=[False], answers=["yes"] * 4)
+    outcome = _go(gate)
+    assert _end(outcome) == ("blocked", "gate_pass_limit")
+    assert len(gate.asks) == 3
+    assert _s4(outcome).gate_passes == 3
+    assert dict(outcome.refusals) == {"keys_held": 2, "not_foreground": 1}
+    assert runner.GATE_PASS_LIMIT == 3  # unmeasured ([V2.141] (5))
