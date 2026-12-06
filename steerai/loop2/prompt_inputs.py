@@ -364,21 +364,25 @@ def make_intake(
     return port
 
 
-def make_intake_7c(
+def make_intake_7c(  # noqa: PLR0913 - make_intake's keywords and the candidate's
     calls: DecideCalls,
     *,
     goal: str,
     task_fence: str,
     unnamed_never: bool = False,
     on_doc: Callable[[controller.IntakeClassDoc], None] | None = None,
+    version: controller.Intake7cVersion = "intake-7c",
 ) -> Callable[[IntakeView], Audited]:
     """[V2.152] candidate (c), for measurement only: `make_intake`'s port with intake-7c's
     blocks and parser; code decides (`intake_ruling`, variant (c+) with `unnamed_never`). The
     parsed doc goes to `on_doc` when given, so one call can be scored under both variants. An
-    unusable reply raises with an intake-7c record, as `make_intake`'s does."""
+    unusable reply raises with a record of `version` (intake-7c, or intake-7c2 for candidate
+    (c2), [V2.165]), as `make_intake`'s does."""
 
     def port(view: IntakeView) -> Audited:
-        system, user = controller.build_intake_prompt_7c(goal, view.subgoals, task_fence=task_fence)
+        system, user = controller.build_intake_prompt_7c(
+            goal, view.subgoals, task_fence=task_fence, version=version
+        )
         _within_bound(calls, system, user)
 
         def judge(ask: AskModel) -> controller.IntakeClassDoc:
@@ -393,7 +397,7 @@ def make_intake_7c(
         try:
             doc, usage = calls.turn(judge)
         except ControllerError as failed:
-            failed.record = DecideRecord(controller.INTAKE_7C_VERSION, 1, False, True)
+            failed.record = DecideRecord(version, 1, False, True)
             raise
         if on_doc is not None:
             on_doc(doc)

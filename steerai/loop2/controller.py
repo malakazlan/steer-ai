@@ -1335,14 +1335,36 @@ class IntakeClassDoc(BaseModel):
     outcomes: list[IntakeOutcome] = Field(min_length=1, max_length=MAX_INTAKE_OUTCOMES)
 
 
+INTAKE_7C2_VERSION = "intake-7c2"
+"""[V2.165]: intake candidate (c2), built for measurement only: (c) with one sentence added."""
+_STATE_LINE_END: Final = "the state the subgoal wants (wanted=<state>)."
+INTAKE_RULES_7C2 = INTAKE_RULES_7C.replace(
+    _STATE_LINE_END,
+    _STATE_LINE_END + " A subgoal that wants an option selected closes a field_holds thing "
+    "whose words are that option's words, when the field the request names is a select or a "
+    "list box.",
+)
+"""[V2.165]: (c)'s rules with one sentence appended to the closes=state line; the code rule
+(`intake_ruling`) is unchanged."""
+Intake7cVersion = Literal["intake-7c", "intake-7c2"]
+INTAKE_7C_RULES: Final[Mapping[str, str]] = {
+    INTAKE_7C_VERSION: INTAKE_RULES_7C,
+    INTAKE_7C2_VERSION: INTAKE_RULES_7C2,
+}
+
+
 def build_intake_prompt_7c(
-    task_goal: str, subgoals: Sequence[IntakeLine], *, task_fence: str
+    task_goal: str,
+    subgoals: Sequence[IntakeLine],
+    *,
+    task_fence: str,
+    version: Intake7cVersion = "intake-7c",
 ) -> tuple[list[str], list[str]]:
-    """Candidate (c)'s blocks: its rules and `IntakeClassDoc`'s schema (keys sorted); the user
-    block is `build_intake_prompt`'s, byte for byte."""
+    """Candidate (c)'s (or, by `version`, (c2)'s) blocks: its rules and `IntakeClassDoc`'s
+    schema (keys sorted); the user block is `build_intake_prompt`'s, byte for byte."""
     _system, user = build_intake_prompt(task_goal, subgoals, task_fence=task_fence)
     schema = json.dumps(IntakeClassDoc.model_json_schema(), sort_keys=True)
-    return [INTAKE_RULES_7C, schema], user
+    return [INTAKE_7C_RULES[version], schema], user
 
 
 def parse_intake_class(raw: str, n: int) -> IntakeClassDoc:

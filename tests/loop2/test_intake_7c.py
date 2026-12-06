@@ -17,8 +17,10 @@ import pytest
 
 from steerai.loop2 import controller
 from steerai.loop2.controller import (
+    INTAKE_7C2_VERSION,
     INTAKE_7C_VERSION,
     INTAKE_RULES_7C,
+    INTAKE_RULES_7C2,
     ControllerError,
     IntakeClassDoc,
     IntakeOutcome,
@@ -378,7 +380,7 @@ def test_the_port_is_make_intakes_signature_plus_two_keywords() -> None:
     six = inspect.signature(make_intake).parameters
     seven = inspect.signature(make_intake_7c).parameters
     assert list(seven)[: len(six)] == list(six)
-    assert list(seven)[len(six) :] == ["unnamed_never", "on_doc"]
+    assert list(seven)[len(six) :] == ["unnamed_never", "on_doc", "version"]
 
 
 @pytest.mark.parametrize(
@@ -427,4 +429,55 @@ def test_the_wording_holds_no_spent_or_blind_value() -> None:
     assert len(spent) == 492
     values = [*spent, *_blind_values()]
     text = INTAKE_RULES_7C.casefold()
+    assert [v for v in values if v.casefold() in text] == []
+
+
+# ---- candidate (c2), [V2.165]: one sentence added, the code rule unchanged --------------------
+
+RULES_7C2_SHA256 = "610a6c2e52f178a34299091016c22412e64b4949485cc8a78160bcbac653c36d"
+SENTENCE_7C2 = (
+    "A subgoal that wants an option selected closes a field_holds thing whose words are that "
+    "option's words, when the field the request names is a select or a list box."
+)
+"""[V2.165]: the sentence, verbatim."""
+BLIND2 = Path(controller.__file__).with_name("intake_candidates_blind2.json")
+BLIND2_SHA256 = "bc898322d545fb8554f34fcad832755164d33eda6101e37234092751e1376c3b"
+"""[V2.166]: the second blind set's sha256 as the lead recorded it."""
+
+
+def test_7c2_is_7c_with_the_one_sentence_on_the_state_line() -> None:
+    assert INTAKE_7C2_VERSION == "intake-7c2"
+    assert hashlib.sha256(INTAKE_RULES_7C2.encode("utf-8")).hexdigest() == RULES_7C2_SHA256
+    old, new = INTAKE_RULES_7C.splitlines(), INTAKE_RULES_7C2.splitlines()
+    changed = [i for i, (a, b) in enumerate(zip(old, new, strict=True)) if a != b]
+    assert len(changed) == 1
+    line = old[changed[0]]
+    assert line.startswith("- closes=state:")
+    assert line.endswith("the state the subgoal wants (wanted=<state>).")
+    assert new[changed[0]] == line + " " + SENTENCE_7C2
+
+
+def test_the_second_blind_set_is_the_one_the_lead_recorded() -> None:
+    assert hashlib.sha256(BLIND2.read_bytes()).hexdigest() == BLIND2_SHA256
+
+
+def test_7c2_blocks_and_record_version() -> None:
+    lines = (_value(1, "unnamed"),)
+    system, user = build_intake_prompt_7c(GOAL, lines, task_fence=FENCE, version="intake-7c2")
+    assert system[0] == INTAKE_RULES_7C2
+    assert system[1] == build_intake_prompt_7c(GOAL, lines, task_fence=FENCE)[0][1]
+    assert user == build_intake_prompt(GOAL, lines, task_fence=FENCE)[1]
+    port = make_intake_7c(_calls("not json"), goal=GOAL, task_fence=FENCE, version="intake-7c2")
+    with pytest.raises(ControllerError) as caught:
+        port(VIEW)
+    assert caught.value.record is not None
+    assert caught.value.record.prompt_version == "intake-7c2"
+
+
+def test_7c2_holds_no_shape_word_and_no_value() -> None:
+    text = INTAKE_RULES_7C2.casefold()
+    assert [w for w in SHAPE_WORDS if w in text] == []
+    doc = json.loads(BLIND2.read_text(encoding="utf-8"))
+    spent = json.loads((HERE / "intake_7c_spent_values.json").read_text(encoding="utf-8"))
+    values = [*spent, *_blind_values(), *(v for vs in doc["values"].values() for v in vs)]
     assert [v for v in values if v.casefold() in text] == []
