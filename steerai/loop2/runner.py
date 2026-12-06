@@ -2915,6 +2915,7 @@ class _Run:
         try:
             pass_.close.close_effect(outcome)
         except WalError as exc:
+            self.step4.ledger_errors += 1
             raise _End("blocked", Reason("wal_unavailable")) from exc
         self.step4.send_outcome = "dispatched_not_confirmed"
         raise _End("blocked", Reason("send_unverified"))

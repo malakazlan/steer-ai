@@ -15,12 +15,14 @@ from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode
 from steerai.loop2 import runner
 from steerai.loop2.act_port import ActPort
+from steerai.loop2.consent import InputClass
 from steerai.loop2.gate_key import (
     COVERED_BEFORE_SEND,
     ERROR_BEFORE_SEND,
     GATE_UNBOUND,
     INTERRUPTED_BEFORE_SEND,
 )
+from steerai.loop2.gate_ledger import GateRecordLedger
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports, TaskOutcome
 from steerai.loop2.record import V2Record
 from steerai.loop2.wal import V2Ledger, WalError
@@ -370,3 +372,67 @@ def test_a_real_port_killed_before_the_send_releases_the_record(tmp_path: Path) 
     assert (outcome.status, outcome.reason) == ("stopped", "killed")
     assert dict(_s4(outcome).port_details) == {INTERRUPTED_BEFORE_SEND: 1}
     _released(gate, tmp_path)
+
+
+# ---- the tester's F7 (#549): the check instant is read before the monitor -----------------
+
+
+def test_input_after_the_gates_check_refuses_a_real_port_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[V2.158] (1): the key carries the instant the runner's gate check began, on the act
+    port's clock (read before the monitor); input stamped after it refuses the real port's
+    send, nothing reaches the executor, and the task ends with the input's class."""
+    checked: list[float] = []
+    real = GateRecordLedger.note_input_checked
+
+    def noted(self: GateRecordLedger, at: float) -> None:
+        checked.append(at)
+        real(self, at)
+
+    monkeypatch.setattr(GateRecordLedger, "note_input_checked", noted)
+    gate = _enter(tmp_path)
+    monkeypatch.setattr(PortDesk, "last_input", lambda _self: gate.world.now + 0.5)
+    press = PortExecutor(port_ok("press"))
+    outcome = runner.run_task(_task(), _real_port(gate, press))
+    assert checked
+    assert press.calls == []
+    assert (outcome.status, outcome.reason) == ("stopped", "takeover")
+    _released(gate, tmp_path)
+
+
+def test_input_during_the_gates_own_input_read_refuses_a_real_port_send(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate's input read takes 0.2 s and the person's key lands 0.1 s into it: the
+    instant is the read's start, so that key is after it (an instant read after the monitor
+    would let it through)."""
+    gate = _enter(tmp_path)
+    stamps: list[float] = []
+    read = Gate._input
+
+    def slow_read(self: Gate) -> InputClass | None:
+        stamps.append(self.world.now + 0.1)
+        self.world.now += 0.2
+        return read(self)
+
+    monkeypatch.setattr(Gate, "_input", slow_read)
+    monkeypatch.setattr(PortDesk, "last_input", lambda _self: stamps[0])
+    press = PortExecutor(port_ok("press"))
+    outcome = runner.run_task(_task(), _real_port(gate, press))
+    assert press.calls == []
+    assert (outcome.status, outcome.reason) == ("stopped", "takeover")
+    _released(gate, tmp_path)
+
+
+# ---- the tester (#549): a failed effect close is counted ----------------------------------------
+
+
+def test_a_failed_effect_close_counts_a_ledger_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = _enter(tmp_path)
+    monkeypatch.setattr(gate.ledger, "close_record", _wal_error)
+    outcome = runner.run_task(_task(), gate.full())
+    assert (outcome.status, outcome.reason) == ("blocked", "wal_unavailable")
+    assert _s4(outcome).ledger_errors == 1
