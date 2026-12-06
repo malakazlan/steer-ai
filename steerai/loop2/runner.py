@@ -2882,9 +2882,11 @@ class _Run:
             self.step4.ledger_errors += 1
             if end.kind == "ended" and end.token == "killed":  # noqa: S105 - a gate token
                 self._check_interrupt()
-            stop = end.token if end.kind == "ended" else acts[-1].action.evidence.get("detail")
-            if isinstance(stop, str) and stop in TAKEOVER_TOKENS | {"killed"}:
-                raise _End("stopped", Reason(stop)) from exc
+            detail = end.token if end.kind == "ended" else acts[-1].action.evidence.get("detail")
+            if detail == "killed":
+                raise _End("stopped", Reason("killed")) from exc
+            if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
+                raise _End("stopped", Reason(detail)) from exc
             if end.kind == "dispatched":
                 self._stopped_before_send(acts[-1])
             raise _End("blocked", Reason("wal_unavailable")) from exc
