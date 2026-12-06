@@ -35,6 +35,7 @@ from steerai.loop2.chain_eval import (
     header,
     load_shapes,
     pilot_ids,
+    record_from_json,
     record_json,
     recorded_judge,
     run_chain,
@@ -1438,6 +1439,33 @@ def test_a_scripted_intake_reject_is_recorded_in_a_chain() -> None:
     provider = Scripted(_typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, INTAKE_VETO)
     record = run_chain(SHAPES["g22"], index=0, provider=provider)
     assert ("intake", "rejected") in [(j.judge, j.verdict) for j in record.judges]
+
+
+def test_an_intake_judge_record_carries_the_class_document_as_closed_tokens() -> None:
+    """[V2.174] (3), IA-12: per thing, its kind, named_field and subgoal; never text. The
+    product's trace and outcome are untouched: the eval re-reads the reply it already holds."""
+    provider = Scripted(_typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, INTAKE_VETO)
+    vetoed = run_chain(SHAPES["g22"], index=0, provider=provider)
+    intakes = [j for j in vetoed.judges if j.judge == "intake"]
+    assert [j.outcomes for j in intakes] == [(("page_shows", False, 0),)] * len(intakes)
+    passed = run_chain(SHAPES["g22"], index=0, provider=Scripted(_typed_and_claimed(
+        "Full name", "Ada Lovelace"), ALLOW))  # fmt: skip
+    (intake,) = [j for j in passed.judges if j.judge == "intake"]
+    assert intake.outcomes == (("field_holds", False, 1),)
+    out = record_json(passed)
+    assert closed_record(out)
+    assert record_from_json(json.loads(json.dumps(out))) == passed
+
+
+def test_a_failed_or_forced_intake_records_no_class_document() -> None:
+    failed = run_chain(SHAPES["g22"], index=0, provider=Scripted(
+        _typed_and_claimed("Full name", "Ada Lovelace"), ALLOW, "not json"))  # fmt: skip
+    assert [(j.verdict, j.outcomes) for j in failed.judges if j.judge == "intake"] == [
+        ("failed", None)
+    ]
+    shape = SHAPES["g23"]
+    forced = run_chain(shape, index=0, provider=Scripted([], ALLOW), arm="audit_reach")
+    assert [j.outcomes for j in forced.judges if j.judge == "intake" and j.forced] == [None]
 
 
 # ---- the cheap ones: held-out per shapes pin, the reach set validated, the outage's own end ------
