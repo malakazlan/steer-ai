@@ -1104,6 +1104,9 @@ class RiskVerdict:
     deny: Risk = "R0"
     """[V2.17] item 1: the tier v1's deny, control, consent and billing patterns alone raise the
     action to (`gate.deny_tier_of`); the step 4 commit refusal reads it (`commit_refusal`)."""
+    group_unread: bool = False
+    """[V2.168] (1) CB-01: the target's parent, which names its group, is not in the read: its
+    deny tier is not proven (the group name could carry a word of a higher tier)."""
     commit_text: CommitText | None = None
     """[V2.106], [V2.108]: the action declares no commit, was rated below R2 by every other rule,
     and may submit a field's pending text that is a commit's (`query.commit_text`): raised to
@@ -1174,10 +1177,12 @@ def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, k
     tally.raise_to(COMMIT_RISK[action.commit], "commit_declared")
     tally.raise_to("R1" if scoping in STATE_FLOOR else "R0", "state_floor")
     deny: Risk = "R0"
+    group_unread = False
     if action.verb not in NO_DENY_VERBS:
         deny = _deny(action, element, observed, scoping)
         tally.raise_to(deny, "deny_pattern")
-        if _parent_unread(element, observed):
+        group_unread = _parent_unread(element, observed)
+        if group_unread:
             tally.raise_to("R2", "parent_unread")  # its group name cannot be read
     if action.verb == "type" and element.secure:
         tally.raise_to("R3", "secure_type")
@@ -1209,6 +1214,7 @@ def action_risk(  # noqa: PLR0913 - the action, its target and the read facts, k
         why=tally.why,
         deny=deny,
         commit_text=flagged,
+        group_unread=group_unread,
     )
 
 

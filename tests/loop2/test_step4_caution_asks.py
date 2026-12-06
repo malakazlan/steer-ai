@@ -849,3 +849,17 @@ def test_a_caution_enter_after_generated_text_is_asked_with_that_text_shown(
     assert "generated_text" in ask.reasons
     (row,) = gate.rows
     assert (row.text, row.text_from) == ("cheap red shoes", "agent")
+
+
+# ---- [V2.168] (1) CB-01: an unread group name never proves the R2 tier -------------------------
+
+
+def test_a_deny_named_state_verb_whose_group_name_is_unread_is_commit_undeclared(
+    tmp_path: Path,
+) -> None:
+    orphan = element(110, "CheckBox", "Unsubscribe me", (9, 110), 999)
+    world = _state(act("check", target=orphan.id, subgoal="s2"), screen=_page(orphan))
+    gate, outcome = _go(world, tmp_path)
+    assert gate.asks == []
+    assert _r2(gate.world) == []
+    assert dict(outcome.refusals) == {"commit_undeclared": 1}

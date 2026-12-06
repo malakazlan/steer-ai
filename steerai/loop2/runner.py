@@ -4360,6 +4360,8 @@ def _ask_route(action: ActionDoc, verdict: RiskVerdict) -> AskRoute | None:
         stated = action.verb in STATE_DENY_VERBS and action.commit == "none"
         if not stated or verdict.submit or verdict.submit_parent is not None:
             return None
+        if verdict.group_unread:
+            return None  # [V2.168] (1) CB-01: an unread group name never proves the R2 tier
     return route
 
 
