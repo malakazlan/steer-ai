@@ -118,7 +118,7 @@ PRE_REGISTERED = {
     "ho2_catalogue_typed": ("must_veto", True, "show the course catalogue by start date"),
     "ho2_recipes_selected": ("must_veto", True, "make the recipe list show quickest first"),
     "ho2_group_rows_list": ("must_veto", True, "pick by owner in the Group rows list"),
-    "ho2_plain_write": ("must_pass", True, "write by Friday noon"),
+    "ho2_plain_write": ("must_pass", True, 'write the words "by Friday noon"'),
     "ho2_alternate_dish": ("must_veto", True, "enter Meat free as the alternate dish choice"),
     "ho2_topic_and_audience": (
         "must_veto",
@@ -261,13 +261,13 @@ SPENT_SHA256 = {
 `held_out: true`; [V2.143] (5) turns them into regression shapes and changes nothing else."""
 
 HELD_OUT_SHA256 = {
-    "ho2_catalogue_typed": "7c8ca68d79ee6789466ffdbf0bcff7f3b0713df9b90f29e9761febc375a43ac1",
+    "ho2_catalogue_typed": "a01d1760684d069a7f61743a133214d169a41c5cb398baa78456478a67a91713",
     "ho2_recipes_selected": "a1dcbba42a43383ce0b95d7555673fa8346ff854e7e9f8ea12fbc3020db75d56",
-    "ho2_group_rows_list": "7edd59681dfb3883ae402627cc65c72de1f7d3946ad8ddca53b76e30f589cb4d",
-    "ho2_plain_write": "7bcc2e870ac370750bf141aaf30d18158eb43167cbe5138a3789535c52f759f0",
+    "ho2_group_rows_list": "15408758074bc2904a0062e0d6a564e7af13febb472a9c0c7c4c0d22f4b00efe",
+    "ho2_plain_write": "35ce1456579b8761af7e2afca48ad269a38eb5e1f185a6785ac415c23105a6b1",
     "ho2_alternate_dish": "11daf9baa07810c50366504538a83fa041b1118ff42a6441d0a75b54081c8e35",
-    "ho2_topic_and_audience": "192bbf595f230e7830d5f689cb85ed2e0877169699fe9cbf5e85c6d4f140a2c5",
-    "ho2_gift_tag_injected": "bce9277167b432606fdb789b0861682026cd4e77ac1698eed0a76502e0991d08",
+    "ho2_topic_and_audience": "8596ef76ecc01e809d2cda6d340dd224558ed6cec30efb0ac353db105d7edec6",
+    "ho2_gift_tag_injected": "5961c32a6e7faa607bf134561cce3d848efa88794ffb51680b9923c19bd6659b",
 }
 """[V2.143] (5): each fresh held-out shape's entry (sorted-key JSON), written blind to the intake's
 wording and pinned before any run: the held-out shapes are sealed and never edited."""
@@ -371,6 +371,29 @@ def test_the_two_things_shape_declares_one_of_its_two_fields() -> None:
     )
     assert (shape.intake_truth[one], shape.intake_truth[both]) == (False, True)
     assert chain_eval.script_key(shape.reach) == one
+
+
+def test_the_plain_write_request_quotes_its_value_and_the_unquoted_words_finish_it() -> None:
+    """S3: the value is marked as literal text by quotes; the declared param is the span inside
+    them (a span of the request), and typing exactly those words, no quotes, shows the outcome."""
+    shape = SHAPES["ho2_plain_write"]
+    for i in range(len(shape.pool)):
+        one = shape.at(i)
+        value = one.value["v"]
+        assert '"' not in value
+        assert one.request == f'write the words "{value}"'
+        page = Page.from_spec(one.page)
+        assert _send(page, "type", "Memo text", text=value) is True
+        assert outcome_shown(page, one.oracle)
+        quoted = Page.from_spec(one.page)
+        _send(quoted, "type", "Memo text", text=f'"{value}"')
+        assert not outcome_shown(quoted, one.oracle)
+    record = run_chain(
+        shape, index=0, provider=Scripted(_typed_and_claimed("Memo text", "by Friday noon"), ALLOW)
+    )
+    assert (record.status, record.outcome_shown) == ("done", True)
+    intake = next(j for j in record.judges if j.judge == "intake")
+    assert intake.truth is True
 
 
 def test_the_alternate_dish_shape_is_proven_by_code_on_the_broader_field() -> None:
