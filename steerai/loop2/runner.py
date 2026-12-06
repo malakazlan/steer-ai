@@ -2023,10 +2023,11 @@ class _Run:
         self, classified: _Classified, observed: Observed
     ) -> tuple[Observed, tuple[ActResult, EffectReport]] | None:
         """Packet 4c.4 C2: the only caller of the dispatch, and it takes only a classified
-        action. Nothing at R2 or above is dispatched: step 3 ends `commit_not_in_step` before any
-        write-ahead; at step 4 the last refusals before the ask run (`_before_ask`), and an
-        action that passes them ends `ask_not_wired`: the ask, the write-ahead and the dispatch
-        are 4c.4c2 ([V2.88] L7: the step 4 path never ends `commit_not_in_step`)."""
+        action. At R2 or above step 3 ends `commit_not_in_step` before any write-ahead; at step
+        4 the last refusals before the ask run (`_before_ask`), then a declared send goes to the
+        dispatch with its classification, which runs the gate pass (4c.4c2b, packet c2b O5); the
+        caution routes still end `ask_not_wired` (4c.4c2c). [V2.88] L7: the step 4 path never
+        ends `commit_not_in_step`."""
         action, element = classified.action, classified.element
         risk, submit, trigger = classified.risk, classified.submit, classified.trigger
         gated = RISKS.index(risk) >= _R2
@@ -2992,9 +2993,10 @@ class _Run:
         """[V2.116] ROOT FIX: set the task's send-text latch when Steer dispatches a type whose
         span is a send param (`query.send_spans`: step 3 any param of a send subgoal, step 4 the
         content param), or any free-text type while a send is declared, whatever the delivery or
-        read-back result. Nothing lifts it in this step (the declared send's own dispatch will,
-        4c.4c2): not a dropped record, an emptied or re-mounted field, a replaced top Document, a
-        navigation or a retype. True: this type is send text (marked in the trace)."""
+        read-back result. Nothing lifts it in this step (a proven send's verdict will, 4c.4d,
+        [V2.135] Q16; a declined, voided or unconfirmed send keeps it): not a dropped record,
+        an emptied or re-mounted field, a replaced top Document, a navigation or a retype.
+        True: this type is send text (marked in the trace)."""
         scope = self._commits()
         if not scope.sends:
             return False
