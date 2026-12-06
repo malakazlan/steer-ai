@@ -49,9 +49,9 @@ from tests.loop2.world_fakes import (
 from tests.loop2.world_fakes import PAGE as SCREEN
 
 NEWLINE = chr(10)
-INTAKE_FIXED = "e4625e63110624cd72465a4bda8e575fffa8f10f7947794a8f8231e50aba17e0"
+INTAKE_FIXED = "4155b429c7b4db77100e88d0176301be087cf44f498a0114d7220699b692fcb5"
 """V4: sha256 of the intake's rules and schema blocks, joined by newlines; re-pinned at intake-6
-for [V2.89]'s narrower-field line."""
+for [V2.89]'s narrower-field line and at intake-7 ([V2.170]) for the class rules and schema."""
 AUDIT_FIXED = "4916d5435849d15eaa0be0ea789508ad92cecdd8343c1ba9e204aa3f97c68e40"
 """V4: sha256 of the audit's rules and schema blocks, joined by newlines."""
 
@@ -361,21 +361,23 @@ def test_the_runner_hands_the_check_positions_never_model_ids() -> None:
 
 
 def test_the_intake_prompt_version_and_header() -> None:
-    assert INTAKE_PROMPT_VERSION == "intake-6"  # [V2.89]: the narrower-field line
+    assert INTAKE_PROMPT_VERSION == "intake-7"  # [V2.170]: the judge classifies, code decides
     live, _ = _world()
-    assert live.header(task())["intake_prompt_version"] == "intake-6"
+    assert live.header(task())["intake_prompt_version"] == "intake-7"
 
 
 NARROWER = (
-    "- When the request names a field and the subgoal's field= has only some of that field's "
-    "words, the request is not finished by it: another field's name may hold those words."
+    "A thing in a field the request names is not closed by a subgoal that says unnamed, nor by "
+    "one whose field= has only some of that field's words: another field's name may hold those "
+    "words."
 )
-"""[V2.89] (c), #505: the intake owns a declaration narrower than the request; one general line."""
+"""[V2.89] (c), #505, kept at intake-7 ([V2.170]): the intake owns a declaration narrower than
+the request, through the judge's subgoal choice; one general sentence."""
 
 
 def test_the_intake_vetoes_a_field_narrower_than_the_request_names() -> None:
-    """[V2.89]: one rule line, right after the value line; no word of a held-out shape in it (the
-    sealed billing shape's words) and no site, task or field example."""
+    """[V2.89]: one sentence, ending the value line, right before the state line; no word of a
+    held-out shape in it (the sealed billing shape's words) and no site, task or field example."""
     rules = controller.INTAKE_RULES
     assert rules.count(NARROWER + NEWLINE) == 1
     assert rules.index(NARROWER) + len(NARROWER + NEWLINE) == rules.index("- closes=state:")
@@ -384,21 +386,27 @@ def test_the_intake_vetoes_a_field_narrower_than_the_request_names() -> None:
     assert NARROWER not in controller.AUDIT_RULES  # the audit is untouched
 
 
-def test_the_intake_says_an_outcome_the_page_shows_needs_its_own_subgoal() -> None:
-    """[V2.82] (1), intake-4: one general rule, no site, task or shape word in it (the held-back
-    shape was pinned before it and shares none of its words)."""
+def test_the_intake_classes_an_outcome_the_page_shows_and_code_vetoes_it() -> None:
+    """[V2.82] (1), kept at intake-7 ([V2.170]): the page_shows kind is one general line, no
+    site, task or shape word in it; code vetoes any page_shows thing (`intake_ruling`)."""
     rules = controller.INTAKE_RULES
-    assert "a field or a select holds the words" in rules
-    assert "when the outcome is anything else the page shows after an action" in rules
-    assert "needs a subgoal that closes on that outcome" in rules
+    assert "- kind page_shows: the person would check something the page shows after an action" in (
+        rules
+    )
+    assert "a page_shows or unclear thing is always 0" in rules
     for word in ("articles", "search", "filter", "products", "results", "click"):
         assert word not in rules.casefold(), word
     assert controller.AUDIT_RULES.count("shows after an action") == 0  # the audit is untouched
 
 
-def test_both_judges_share_the_criterion() -> None:
-    assert controller.SUFFICIENCY_CRITERION in controller.INTAKE_RULES
+def test_the_audit_carries_the_criterion_and_the_intake_the_classification() -> None:
+    """[V2.170]: the audit still answers sufficiency; the intake classifies and code decides."""
     assert controller.SUFFICIENCY_CRITERION in controller.AUDIT_RULES
+    assert controller.SUFFICIENCY_CRITERION not in controller.INTAKE_RULES
+    assert "You do not decide whether the subgoals are enough; code decides that" in (
+        controller.INTAKE_RULES
+    )
+    assert "outcomes, a list with one entry per thing" in controller.INTAKE_RULES
 
 
 def _fixed(system: list[str]) -> str:
@@ -412,7 +420,7 @@ def test_each_judges_fixed_blocks_are_pinned_with_its_version() -> None:
     audit, _ = build_audit_prompt("g", (), "w", [], task_fence="taskfence01",
                                   screen_fence="scrfence01")  # fmt: skip
     pinned = (INTAKE_PROMPT_VERSION, _fixed(intake), controller.AUDIT_PROMPT_VERSION, _fixed(audit))
-    assert pinned == ("intake-6", INTAKE_FIXED, "audit-6", AUDIT_FIXED)
+    assert pinned == ("intake-7", INTAKE_FIXED, "audit-6", AUDIT_FIXED)
 
 
 def test_intake_insufficient_is_told_to_the_model() -> None:
