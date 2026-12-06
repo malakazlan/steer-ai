@@ -141,6 +141,18 @@ written by a default."""
 SEND_OUTCOMES: Final = frozenset(get_args(SendOutcome))
 LedgerRoot = Literal["default", "override"]
 """[V2.180] Q6, [V2.181] (4): the ledger root on step 4's final line, never its path."""
+DETAIL_FINAL_LINE_INVALID: Final = "final_line_invalid"
+"""[V2.184] (1): the closed detail of the error line written when a step 4 field does not fit
+its row; the ledger keeps the truth about any send."""
+
+
+class FinalLineError(ValueError):
+    """[V2.184] (1): a step 4 field that does not fit its row of `STEP4_LINE`. It carries the
+    field's name (a closed key) and never the value."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
 
 
 @dataclass(frozen=True)
@@ -479,7 +491,7 @@ def _loss_record(report: LossReport) -> dict[str, str | int | None]:
     return {"no_verdict": report.no_verdict}
 
 
-def _run_and_emit(  # noqa: PLR0913 - the run's parts, passed on as they are
+def _run_and_emit(  # noqa: PLR0911, PLR0913 - the run's parts; one return per ending
     work: Callable[[], tuple[TaskOutcome, dict[str, int | str | None]]],
     *,
     platform: Platform,
@@ -502,11 +514,14 @@ def _run_and_emit(  # noqa: PLR0913 - the run's parts, passed on as they are
             return EXIT_BLOCKED
         # #361 H5: after the start, the run's own shape, with what was counted
         kept = done.get("outcome")
-        result = (
-            _unfinished(task.budgets)
-            if kept is None
-            else _result(kept, task.budgets, {}, ledger_root=ledger_root)
-        )
+        try:
+            result = (
+                _unfinished(task.budgets)
+                if kept is None
+                else _result(kept, task.budgets, {}, ledger_root=ledger_root)
+            )
+        except FinalLineError as fault:
+            return _final_line_invalid(fault, out=out, options=options, ledger_root=ledger_root)
         result.update(
             status="stopped", reason=f"port_{exc.code.value}"[:64], error=exc.message, world=None
         )
@@ -517,13 +532,27 @@ def _run_and_emit(  # noqa: PLR0913 - the run's parts, passed on as they are
             out.note(line)  # escaped: exception text can quote titles or page text
         out.emit({"status": "error", "code": None, "detail": "internal_error"}, options)
         return EXIT_ERROR
-    result = _result(outcome, task.budgets, report, ledger_root=ledger_root)
+    try:
+        result = _result(outcome, task.budgets, report, ledger_root=ledger_root)
+    except FinalLineError as fault:
+        return _final_line_invalid(fault, out=out, options=options, ledger_root=ledger_root)
     if interrupts:  # #361 P2: Ctrl+C during the join; the outcome is still the task's own
         out.note("interrupted: Ctrl+C arrived while the task ran; the kill hot key is the stop")
         out.emit({**result, "interrupted": True}, options)
         return EXIT_STOPPED
     out.emit(result, options)
     return EXIT_FOR[outcome.status]
+
+
+def _final_line_invalid(
+    fault: FinalLineError, *, out: _Out, options: V2Options, ledger_root: LedgerRoot
+) -> int:
+    """[V2.184] (1): the last-defence shape for a step 4 line that does not fit its table: the
+    field's name and the ledger marker, never the value, and no traceback."""
+    out.note(f"error: the final line did not fit its table at {fault.field}")
+    payload = {"status": "error", "code": None, "detail": DETAIL_FINAL_LINE_INVALID}
+    out.emit({**payload, "field": fault.field, "ledger_root": ledger_root}, options)
+    return EXIT_ERROR
 
 
 def _unfinished(budgets: Budgets) -> dict[str, Any]:  # Any: the final JSON
@@ -748,28 +777,28 @@ def _step4_value(form: Step4Form, value: object, *, name: str = "?") -> Any:  # 
     line ([V2.118] (12))."""
     if form == "count":
         if not _whole(value):
-            raise ValueError(f"step 4 count {name} is not a whole number")
+            raise FinalLineError(name, f"step 4 count {name} is not a whole number")
         return value
     if form == "flag":
         if not isinstance(value, bool):
-            raise ValueError(f"step 4 flag {name} is not a boolean")
+            raise FinalLineError(name, f"step 4 flag {name} is not a boolean")
         return value
     if form == "seconds":
         if isinstance(value, bool) or not isinstance(value, int | float):
-            raise ValueError(f"step 4 seconds {name} is not a number")
+            raise FinalLineError(name, f"step 4 seconds {name} is not a number")
         if not math.isfinite(value) or value < 0:
-            raise ValueError(f"step 4 seconds {name} is not finite and not negative")
+            raise FinalLineError(name, f"step 4 seconds {name} is not finite and not negative")
         return round(value, 3)
     if form == "tally":
         return _tally(value, name=name)
     if form == "send_outcome":
         if value is not None and value not in SEND_OUTCOMES:
-            raise ValueError(f"step 4 send_outcome {name} is outside its closed set")
+            raise FinalLineError(name, f"step 4 send_outcome {name} is outside its closed set")
         return value
     if form == "text_left":
         if value is None or value == "unknown" or _whole(value):
             return value
-        raise ValueError(f"step 4 text_left {name} is not a count, unknown or null")
+        raise FinalLineError(name, f"step 4 text_left {name} is not a count, unknown or null")
     assert_never(form)
 
 
@@ -780,14 +809,16 @@ def _whole(value: object) -> bool:
 def _tally(value: object, *, name: str) -> dict[str, int]:
     """(token, count) pairs as an object with its keys sorted; a repeated token is summed."""
     if not isinstance(value, tuple):
-        raise ValueError(f"step 4 tally {name} is not a tuple of pairs")
+        raise FinalLineError(name, f"step 4 tally {name} is not a tuple of pairs")
     counts: dict[str, int] = {}
     for pair in value:
         if not isinstance(pair, tuple) or len(pair) != 2:
-            raise ValueError(f"step 4 tally {name} holds something other than a pair")
+            raise FinalLineError(name, f"step 4 tally {name} holds something other than a pair")
         token, count = pair
         if not isinstance(token, str) or not _whole(count):
-            raise ValueError(f"step 4 tally {name} holds a pair that is not (token, count)")
+            raise FinalLineError(
+                name, f"step 4 tally {name} holds a pair that is not (token, count)"
+            )
         counts[token] = counts.get(token, 0) + count
     return dict(sorted(counts.items()))
 

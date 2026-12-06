@@ -15,11 +15,13 @@ from typing import Any, cast, get_args
 
 import pytest
 
+from steerai.errors import ErrorCode, SteerError
 from steerai.loop2 import cli
 from steerai.loop2.claims import ClaimToken, Withheld
 from steerai.loop2.decision import Decision, SubgoalDoc
 from steerai.loop2.gate_key import GATED_PORT_DETAILS
 from steerai.loop2.history import UIA_CONTROL_TYPES
+from steerai.loop2.live_world import LiveWorld
 from steerai.loop2.loop import RiskWhy, Step4Outcome, TaskOutcome
 from steerai.loop2.query import CommitText, GuardRule
 from steerai.loop2.record import OUTCOMES
@@ -31,6 +33,7 @@ from steerai.loop2.runner import (
     UnboundWhy,
     run_task,
 )
+from steerai.run import EXIT_ERROR
 from steerai.world.effects import Observed
 from tests.loop2.step4_fakes import TASK_ID, gate_for, r2_spy
 from tests.loop2.test_cli_v2 import Run
@@ -407,3 +410,51 @@ def test_a_step_3_outcome_writes_no_step_4_key_even_with_an_override() -> None:
     result = cli._result(plain, task().budgets, {}, ledger_root="override")
     assert "step4" not in result
     assert "ledger_root" not in result
+
+
+# ---- [V2.184] (1): a fault in writing the line still writes a line ---------------------------
+
+LEAK = "qzcanaryvalueqz"
+"""A value that must never reach stdout or stderr, whatever the fault."""
+
+
+def _faulty_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, after_task_error: bool) -> Run:
+    """A run whose step 4 outcome does not fit the table (text in `text_left_in_field`); with
+    `after_task_error`, the world's report then raises a SteerError (the kept-outcome path)."""
+    outcome = _bare(asks=1, text_left_in_field=LEAK)
+    monkeypatch.setattr(cli, "run_task", lambda _task, _ports: outcome)
+    if after_task_error:
+
+        def report(_self: object) -> dict[str, object]:
+            raise SteerError(ErrorCode.PERCEPTION_DEGRADED, "wrong_thread")
+
+        monkeypatch.setattr(LiveWorld, "report", report)
+    return Run(tmp_path)
+
+
+@pytest.mark.parametrize("after_task_error", [False, True], ids=["returned", "steer_error"])
+def test_a_line_that_does_not_fit_ends_in_one_closed_error_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_task_error: bool
+) -> None:
+    run = _faulty_run(monkeypatch, tmp_path, after_task_error=after_task_error)
+    run.deps = dataclasses.replace(run.deps, ledger_root=tmp_path / "qzledgerrootqz")
+    assert run("--task-id", "t-fault") == EXIT_ERROR
+    assert run.result() == {
+        "task_id": "t-fault",
+        "status": "error",
+        "code": None,
+        "detail": "final_line_invalid",
+        "field": "text_left_in_field",
+        "ledger_root": "override",
+    }
+    seen = run.stdout.getvalue() + run.stderr.getvalue()
+    assert "Traceback" not in seen
+    assert LEAK not in seen
+    assert "qzledgerrootqz" not in seen
+
+
+def test_the_fault_names_a_closed_field_never_the_value() -> None:
+    with pytest.raises(cli.FinalLineError) as raised:
+        cli._result(_bare(text_left_in_field=LEAK), task().budgets, {})
+    assert raised.value.field == "text_left_in_field"
+    assert LEAK not in str(raised.value)
