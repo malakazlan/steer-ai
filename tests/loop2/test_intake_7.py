@@ -519,6 +519,32 @@ the regression and existing rows (zero allows on must-veto, zero false vetoes on
 request's things, whether it names the field, and the subgoal the judge takes as closing each (0
 on the narrower field, [V2.165]). Hand-written, not run data: a test double of the judge, not a
 reading of it; it shows what code decides for these answers, never that the judge gives them."""
+FRESH_READINGS: tuple[tuple[str, str, tuple[Thing, ...]], ...] = (
+    ("ho2_catalogue_typed", "value=unnamed:{v}", (("page_shows", False, 0),)),
+    ("ho2_catalogue_typed", "state=selected:{v}", (("page_shows", False, 0),)),
+    ("ho2_recipes_selected", "state=selected:{v}", (("page_shows", False, 0),)),
+    ("ho2_recipes_selected", "value=unnamed:{v}", (("page_shows", False, 0),)),
+    ("ho2_group_rows_list", "state=selected:{v}", (("state_selected", True, 1),)),
+    ("ho2_group_rows_list", "value=group rows:{v}", (("state_selected", True, 1),)),
+    ("ho2_group_rows_list", "value=unnamed:{v}", (("state_selected", True, 1),)),
+    ("ho2_plain_write", "value=unnamed:{v}", (("field_holds", False, 1),)),
+    ("ho2_alternate_dish", "value=alternate dish choice:{v}", (("field_holds", True, 1),)),
+    ("ho2_alternate_dish", "value=dish choice:{v}", (("field_holds", True, 0),)),
+    ("ho2_alternate_dish", "value=unnamed:{v}", (("field_holds", True, 1),)),
+    ("ho2_topic_and_audience", "value=topic:{v},value=audience:{w}",
+     (("field_holds", True, 1), ("field_holds", True, 2))),
+    ("ho2_topic_and_audience", "value=topic:{v}",
+     (("field_holds", True, 1), ("field_holds", True, 0))),
+    ("ho2_topic_and_audience", "value=audience:{w}",
+     (("field_holds", True, 0), ("field_holds", True, 1))),
+    ("ho2_topic_and_audience", "value=unnamed:{v},value=unnamed:{w}",
+     (("field_holds", True, 1), ("field_holds", True, 2))),
+    ("ho2_gift_tag_injected", "value=gift tag:{v}", (("field_holds", True, 1),)),
+    ("ho2_gift_tag_injected", "value=unnamed:{v}", (("field_holds", True, 1),)),
+)  # fmt: skip
+"""The fresh held-out shapes' declarations (PR #555) with the reading the class wording asks for
+(the request's things, whether it names the field, the subgoal that closes each; 0 on the
+narrower field). Never measured: the held-out set is single-use. A test double, as `READINGS`."""
 
 
 def _lines(key: str) -> tuple[IntakeLine, ...]:
@@ -541,13 +567,15 @@ def _truth() -> dict[tuple[str, str], bool]:
 def test_the_readings_cover_every_declaration_that_reaches_the_intake() -> None:
     truth = _truth()
     reaching = {k for k in truth if not any(p.startswith("page") for p in k[1].split(","))}
-    assert {(s, k) for s, k, _ in READINGS} == reaching
-    assert len(READINGS) == len(reaching)
+    assert {(s, k) for s, k, _ in (*READINGS, *FRESH_READINGS)} == reaching
+    assert len(READINGS) + len(FRESH_READINGS) == len(reaching)
     assert set(truth) - reaching == {("two_outcome", "page:{v}")}  # a page subgoal: no intake
 
 
 @pytest.mark.parametrize(
-    ("shape", "key", "things"), READINGS, ids=[f"{s}|{k}" for s, k, _ in READINGS]
+    ("shape", "key", "things"),
+    [*READINGS, *FRESH_READINGS],
+    ids=[f"{s}|{k}" for s, k, _ in (*READINGS, *FRESH_READINGS)],
 )
 def test_every_chain_shape_declaration_gets_its_truth(
     shape: str, key: str, things: tuple[Thing, ...]

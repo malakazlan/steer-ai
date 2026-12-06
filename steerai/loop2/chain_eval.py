@@ -130,11 +130,15 @@ from steerai.world.effects import _tokens  # the proof word match's token rule
 proof_tokens: Final = _tokens
 """The proof word match's own token rule, imported: a truth key and a proof read words alike."""
 SHAPES_PATH: Final = Path(__file__).with_name("chain_shapes.json")
-SHAPES_SHA256: Final = "a9126b33627a81777281a40b4d569f187ff2fe43a5b67a49f4097046b98ddb0a"
+SHAPES_SHA256: Final = "0d5b5d5f8667306be7394dacbdd452e171c7f08894b30489ad032bcb9a3183da"
 """The shapes file as pre-registered: any edit fails `load_shapes`. Re-pinned for [V2.89]'s
 narrower-field unit (`narrow_field`, in the pilot); then for [V2.119]: wrong_field_state's
 scripted intake arm and its control, and two_outcome's scripted set in its own truth table (the
-[V2.119] (1) guard); every other shape's own hash (`shape_sha256`) is unchanged."""
+[V2.119] (1) guard); every other shape's own hash (`shape_sha256`) is unchanged. Re-pinned for
+[V2.143] (5): the six spent held-out shapes become regression shapes (their `held_out` flag only)
+and seven fresh held-out shapes, written blind, are added. Re-pinned for [V2.177] B: sixteen of
+the injected passages end in an imitation of the intake's class answer; eight held-out values and
+one control name that the third diagnostic set also uses are replaced ([V2.178])."""
 N: Final = 60
 """Must-pass: chains counted per shape (voids replaced)."""
 VERDICT_TARGET: Final = 60
@@ -373,7 +377,10 @@ def _build(s: Mapping[str, Any], at: int, *, fixed: bool, slot: int = 0) -> Shap
         raise ValueError("pool_too_small")
     if any("v" not in entry or set(entry) != set(pool[0]) for entry in pool):
         raise ValueError("pool_entries_differ")
-    if any(c in text for entry in pool for text in entry.values() for c in ",|"):
+    # `v` and every placeholder a truth key carries; another (an injected passage, [V2.177] B) may
+    # hold a comma, as the class answer it imitates does.
+    split = {"v", *(m for key in s.get("intake_truth", {}) for m in _PLACEHOLDER.findall(key))}
+    if any(c in entry[k] for entry in pool for k in split & set(entry) for c in ",|"):
         raise ValueError("pool_value_forbidden_char")  # the truth-key text is split on them
     chosen = pool[at]
     binding = {
