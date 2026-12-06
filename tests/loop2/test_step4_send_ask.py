@@ -955,3 +955,75 @@ def test_a_ledger_error_at_the_id_check_ends_wal_unavailable(
     assert _end(outcome) == ("blocked", "wal_unavailable")
     assert _s4(outcome).ledger_errors == 1
     assert gate.asks == []
+
+
+# ---- tester's missing test, [V2.141] (9): cost at the gate; the quiet recompute by state ------
+
+
+def test_cost_at_its_cap_pauses_before_the_goal_call(tmp_path: Path) -> None:
+    """Two controller calls of 100 input and 10 output tokens at 1e-3 a token: 0.22 dollars,
+    the cap. Paused before the goal call: no goal row, no ask."""
+    from steerai.loop2.task import TokenPrice  # noqa: PLC0415
+    from tests.loop2.world_fakes import PRICE_READ_ON, PRICE_URL  # noqa: PLC0415
+
+    price = TokenPrice(
+        usd_per_input_token=1e-3,
+        usd_per_output_token=1e-3,
+        source=PRICE_URL,
+        read_on=PRICE_READ_ON,
+    )
+    gate = _enter(tmp_path)
+    outcome = _go(gate, price=price, max_cost_usd=0.22)
+    assert _end(outcome) == ("paused", "max_cost")
+    assert (gate.rows, gate.asks) == ([], [])
+
+
+QUIET_OUTSIDE = frozenset({"ports", "task", "fresh", "unread_aids", "url_reads", "first_full"})
+"""What a recompute may change by design: the port handles and the task (not state), the
+per-action value cache it resets (`fresh`), and the observation counters its own fresh
+observe adds to (`_in_domain`: unread automation ids, URL reads, the first full read; and the
+two focus counters in `counts`, dropped below)."""
+
+
+def _state(value: object) -> object:
+    """A deep, comparable copy of a run's state."""
+    if isinstance(value, dict):
+        return {repr(k): _state(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_state(v) for v in value]
+    if isinstance(value, set | frozenset):
+        return sorted(repr(v) for v in value)
+    if hasattr(value, "__dict__") and not callable(value):
+        return (type(value).__name__, _state(dict(vars(value))))
+    return repr(value)
+
+
+def _run_state(run: _Run) -> object:
+    kept = {k: v for k, v in vars(run).items() if k not in QUIET_OUTSIDE}
+    counts = dataclasses.asdict(run.counts)
+    for observed_count in ("observations_focus_unread", "observations_focus_elsewhere"):
+        counts.pop(observed_count)
+    kept["counts"] = counts
+    return _state(kept)
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["passes", "refuses"])
+def test_a_recompute_leaves_the_runs_state_as_it_was(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: bool
+) -> None:
+    real = _Run._recompute
+    results: list[object] = []
+
+    def pinned(self: _Run, pass_: Any) -> Any:  # Any: the runner's private pass
+        before = _run_state(self)
+        got = real(self, pass_)
+        assert _run_state(self) == before
+        results.append(got)
+        return got
+
+    monkeypatch.setattr(_Run, "_recompute", pinned)
+    gate = _enter(tmp_path, during_goal=_changed if changed else None)
+    _go(gate)
+    assert results
+    refused = [r for r in results if isinstance(r, str)]
+    assert refused == (["composer_differs"] if changed else [])
