@@ -37,6 +37,7 @@ def test_step4_ports_are_the_final_protocol() -> None:
         "foreground",
         "same_foreground",
         "read_editable",
+        "gate_key",  # c2d O32: the arming side of the act port's key
     ]
 
 

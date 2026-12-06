@@ -46,6 +46,7 @@ from steerai.loop2.consent import (
     GateRequest,
     GateSteps,
     GoalRow,
+    InputClass,
     RefusalToken,
     answers,
     commit_refusal,
@@ -77,6 +78,13 @@ from steerai.loop2.form import (
     beside,
     scope_fields,
     under,
+)
+from steerai.loop2.gate_key import (
+    COVERED_BEFORE_SEND,
+    GATE_UNBOUND,
+    GATED_PORT_DETAILS,
+    INTERRUPTED_BEFORE_SEND,
+    KEY_ALREADY_ARMED,
 )
 from steerai.loop2.gate_ledger import DispatchClose, GateRecordLedger, RecordFacts
 from steerai.loop2.guards import (
@@ -551,6 +559,7 @@ class _Step4Counts:
     gate_passes: int = 0
     ledger_errors: int = 0
     url_unread: int = 0
+    port_details: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1034,6 +1043,7 @@ class _Run:
             gate_passes=self.step4.gate_passes,
             ledger_errors=self.step4.ledger_errors,
             url_unread=self.step4.url_unread,
+            port_details=tuple(self.step4.port_details.items()),
         )
 
     def _cost(self) -> float | None:
@@ -2623,11 +2633,22 @@ class _Run:
             raise_window=lambda: step4.raise_window(hwnd),
             after_yes=lambda: self._recompute(pass_),
             ledger=pass_.ledger,
-            input_since_answer=step4.input_since_answer,
+            input_since_answer=lambda: self._input_checked(pass_),
             same_foreground=lambda: step4.same_foreground(hwnd),
             killed=lambda: self.ports.interrupted() is not None,
             dispatch=dispatch,
         )
+
+    def _input_checked(self, pass_: _GatePass) -> InputClass | None:
+        """The gate's input check; [V2.158] (1): when it finds none, its start on the loop's
+        clock (the act port's, the one the monitor's last input is compared on) is noted on
+        the pass's adapter, so the armed key refuses only input after it. Read before the
+        monitor, so input during the read counts as after."""
+        at = self.ports.clock()
+        who = self._step4_ports().input_since_answer()
+        if who is None:
+            pass_.ledger.note_input_checked(at)
+        return who
 
     def _recheck(self, pass_: _GatePass) -> RefusalToken | None:
         """[V2.136] Q2: the checks step: the full recompute must equal the request, else
@@ -2766,7 +2787,10 @@ class _Run:
         if exc.code is ErrorCode.GATE_BLOCKED and exc.message == "decision_id_reused":
             self.step4.decision_ids_reused += 1
             return _End("blocked", Reason("decision_id_reused"))
-        if exc.code is ErrorCode.GATE_BLOCKED and exc.message == "yes_not_spendable":
+        if exc.code is ErrorCode.GATE_BLOCKED and exc.message in {
+            "yes_not_spendable",
+            KEY_ALREADY_ARMED,  # [V2.158] (7) AG-14
+        }:
             self.step4.gate_internal += 1
             return _End("stopped", Reason("gate_internal"))
         raise exc
@@ -2783,11 +2807,15 @@ class _Run:
         this pass ([V2.136] Q9). An end: its own reason; a kill by the switch's token."""
         if acts and end.kind != "dispatched":
             (pass_.close.killed if end.token == "killed" else pass_.close.stopped)()  # noqa: S105
-        closed = self._close_events(pass_) if acts else None
+        self._count_details(acts)
+        closed = self._close_events(pass_, end, acts) if acts else None
         if end.kind == "dispatched":
             act = acts[-1]
             if closed is None or closed == "not_delivered":
                 self.step4.send_outcome = "not_dispatched" if closed else None
+                if closed:
+                    self._unbound_after_arm(act, pass_)
+                    self._stopped_before_send(act)
                 return act
             self.step4.send_outcome = "unknown"
             detail = act.action.evidence.get("detail")
@@ -2806,6 +2834,18 @@ class _Run:
         if end.token is None or end.status is None:
             raise AssertionError("a gate end carries its token and status")
         raise _End(end.status, GATE_ENDS[end.token])
+
+    def _stopped_before_send(self, act: ActResult) -> None:
+        """[V2.141] SA-13: the act port gives a gated act stopped before any activating input
+        back as not delivered (its record is released, above); the task ends as the stop ends
+        an ungated act (`go`): a covered window `window_covered`, an interruption by the
+        switch's token, or `port_interrupted_unlatched` when the switch is not latched."""
+        detail = act.action.evidence.get("detail")
+        if detail == COVERED_BEFORE_SEND:
+            raise _End("stopped", Reason("window_covered"))
+        if detail == INTERRUPTED_BEFORE_SEND:
+            self._check_interrupt()
+            raise _End("stopped", Reason("port_interrupted_unlatched"))
 
     def _gate_refused(self, token: str | None, pass_: _GatePass) -> None:
         """Packet c2b O14, O16: a gate refusal with its kind; a done key split by the content
@@ -2829,13 +2869,43 @@ class _Run:
         self._refuse(refused, subgoal=gate.action.subgoal, handle=handle, kind=kind)
         self.turn.neutral = self.turn.neutral or refused in NO_STRIKE_GATE  # [V2.141] (5)
 
-    def _close_events(self, pass_: _GatePass) -> str | None:
+    def _close_events(
+        self, pass_: _GatePass, end: GateEnd, acts: Sequence[ActResult]
+    ) -> str | None:
         """[V2.98] A: the record's close from the dispatch calls' events; a ledger error ends
-        `blocked/wal_unavailable` (the settle then leaves it unknown or open), never a crash."""
+        `blocked/wal_unavailable` (the settle then leaves it unknown or open), never a crash.
+        [V2.158] (6) AG-08: counted, and a kill or the person's takeover in the same pass keeps
+        its own class (never relabelled by the ledger)."""
         try:
             return pass_.close.close()
         except WalError as exc:
+            self.step4.ledger_errors += 1
+            if end.kind == "ended" and end.token == "killed":  # noqa: S105 - a gate token
+                self._check_interrupt()
+            detail = end.token if end.kind == "ended" else acts[-1].action.evidence.get("detail")
+            if detail == "killed":
+                raise _End("stopped", Reason("killed")) from exc
+            if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
+                raise _End("stopped", Reason(detail)) from exc
+            if end.kind == "dispatched":
+                self._stopped_before_send(acts[-1])
             raise _End("blocked", Reason("wal_unavailable")) from exc
+
+    def _count_details(self, acts: Sequence[ActResult]) -> None:
+        """[V2.158] (7) AG-18: each gate call's gated port detail, counted per detail."""
+        for act in acts:
+            detail = act.action.evidence.get("detail")
+            if detail in GATED_PORT_DETAILS:
+                counts = self.step4.port_details
+                counts[detail] = counts.get(detail, 0) + 1
+
+    def _unbound_after_arm(self, act: ActResult, pass_: _GatePass) -> None:
+        """[V2.158] (4) AG-05: `gate_unbound` on a pass whose adapter armed the key is a wiring
+        fault, never a world refusal: the task ends stopped/gate_internal (counted), and the
+        person is not asked again (the record was released above)."""
+        if act.action.evidence.get("detail") == GATE_UNBOUND and pass_.ledger.key_armed:
+            self.step4.gate_internal += 1
+            raise _End("stopped", Reason("gate_internal"))
 
     def _close_sent(self, pass_: _GatePass, watched: Watched) -> NoReturn:
         """[V2.135] Q5, packet c2b O22, the interim until 4c.4d: a delivered send's record
@@ -2845,6 +2915,7 @@ class _Run:
         try:
             pass_.close.close_effect(outcome)
         except WalError as exc:
+            self.step4.ledger_errors += 1
             raise _End("blocked", Reason("wal_unavailable")) from exc
         self.step4.send_outcome = "dispatched_not_confirmed"
         raise _End("blocked", Reason("send_unverified"))
@@ -3266,7 +3337,7 @@ class _Run:
             kind="commit",
             content=request.text,
         )
-        ledger = GateRecordLedger(step4.ledger, facts)  # [V2.138] (2): one adapter per pass
+        ledger = GateRecordLedger(step4.ledger, facts, step4.gate_key)  # [V2.138] (2): per pass
         pass_ = _GatePass(gate, request, ledger, DispatchClose(step4.ledger, ledger), observed)
         acts: list[ActResult] = []
         dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gate_calls=acts).action)
@@ -3292,6 +3363,7 @@ class _Run:
                 before = _with_value(read, self._read_value(found, read))
                 return self._after_act(sent, found, read, key, before=before, act=act, gated=pass_)
         finally:
+            step4.gate_key.disarm()  # [V2.154] (1): whatever the close or the settle did
             self._count_pass(pass_)
 
     def _after_act(  # noqa: PLR0913 - the dispatch, its facts and what the act returned

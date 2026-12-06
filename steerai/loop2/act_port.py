@@ -40,6 +40,16 @@ The order of every act:
    refused `expand_needs_click`, nothing sent;
 8. the read-back of a read-back verb, attached only when something was sent; v1's delivery is
    kept as reported beside it ([V2.51] (2)).
+
+Step 4, gated acts (packet v2-step4c4c2 O32, [V2.135] Q13, [V2.141] SA-01, SA-13, [V2.147]): a
+port built with the task's `keys` sends an R2 or R3 dispatch only when, after the checks of 3 and
+on the element of 5, it takes the key the gate's ledger adapter armed for exactly that action key
+(`gate_key.GateKeys`); otherwise `gate_unbound`, before any input. Such an act never waits the
+person out: input inside the idle window refuses at once with its class (step 4 has no wait and
+so no fresh look). And until the first executor call, a stop (the switch, a lost monitor), a
+covered window or any error is not delivered with a closed detail, never a raise or an
+uncertain delivery: nothing activating was sent, so the gate releases the record. From the first
+executor call on, everything is as above.
 """
 
 from __future__ import annotations
@@ -64,6 +74,14 @@ from steerai.loop2.act_guards import (
 )
 from steerai.loop2.actuate import key_targets
 from steerai.loop2.focus_hit import editable_target, focus_hit
+from steerai.loop2.gate_key import (
+    COVERED_BEFORE_SEND,
+    ERROR_BEFORE_SEND,
+    GATE_UNBOUND,
+    GATED_RISKS,
+    INTERRUPTED_BEFORE_SEND,
+    GateKeys,
+)
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, WindowCovered
 from steerai.loop2.verify import list_closed
 from steerai.loop2.world_ports import KILL_POLL_S, kill_sleep
@@ -74,6 +92,7 @@ from steerai.world.elements import Element
 from steerai.world.model import Snapshot, normalise_name
 
 A_contra = TypeVar("A_contra", contravariant=True)
+A = TypeVar("A")
 
 SEMANTIC_VERBS: Final = frozenset(
     {"click", "check", "uncheck", "select", "expand", "collapse", "choose"}
@@ -186,7 +205,10 @@ class ActPort:
         clock: Callable[[], float],
         wall_left: Callable[[], float],
         pause: Callable[[float], None] = time.sleep,
+        keys: GateKeys | None = None,
     ) -> None:
+        """`keys`: the task's armed key at step 4 (the same object the gate's adapter arms
+        through `Step4Ports.gate_key`); None at step 3, where an R2 or R3 act is refused."""
         _refuse_unguarded(semantic, physical)
         self._world = world
         self._semantic = semantic
@@ -196,23 +218,46 @@ class ActPort:
         self._clock = clock
         self._wall_left = wall_left
         self._pause = pause
+        self._keys = keys
         self._sent: ActionResult | None = None
         """The last result an executor returned in this act: its steps survive a later error."""
+        self._gated = False
+        """This act is an R2 or R3 dispatch at step 4 (the port holds the task's keys)."""
+        self._started = False
+        """[V2.147], [V2.158] (2): an executor call in this act may have ACTIVATED (set at its
+        start; cleared after a semantic refusal that tried nothing, the no-Invoke one)."""
+        self._took = False
+        """This act took the armed key."""
 
     def act(self, dispatch: Dispatch) -> ActResult:
+        self._took = False
+        result = self._act_once(dispatch)
+        if self._took and self._keys is not None:
+            self._keys.returned(result.action)  # the gate's one retry, by the gate's own rule
+        return result
+
+    def _act_once(self, dispatch: Dispatch) -> ActResult:
         verb = dispatch.action.verb
         self._sent = None
-        token = self._interrupted()
-        if token is not None:  # nothing is sent after the key ([V2.40] Q4)
-            raise PortInterrupted(token)
+        self._started = False
+        self._gated = self._keys is not None and dispatch.risk in GATED_RISKS
         try:
+            token = self._interrupted()
+            if token is not None:  # nothing is sent after the key ([V2.40] Q4)
+                raise PortInterrupted(token)
             return self._act(dispatch)
-        except (PortInterrupted, WindowCovered):
-            raise  # raised only by the waits and the fresh look before anything is sent
+        except (PortInterrupted, WindowCovered) as stop:
+            if self._gated and not self._started:  # SA-13: nothing activating was sent
+                return ActResult(_before_send(verb, stop), None)
+            raise  # ungated: raised only by the waits and the fresh look before anything is sent
         except _Refused as refused:
+            if self._gated and self._started:  # [V2.158] (5) AG-07: something may have acted
+                return ActResult(self._uncertain(verb, refused.code, refused.detail), None)
             return ActResult(_not_sent(verb, refused.code, refused.detail), None)
         except Exception as exc:  # noqa: BLE001 - [V2.51] (2): fail closed, never raise
             code, _extra = code_for(exc)  # AP-27: a raw COMError keeps its taxonomy code
+            if self._gated and not self._started:  # SA-13, AG-12: nothing activating was sent
+                return ActResult(_error_before_send(verb, exc, code), None)
             evidence = {"detail": "port_error", "error": type(exc).__name__}
             if code is not None:
                 evidence["code"] = code.value
@@ -226,14 +271,31 @@ class ActPort:
             )
             return ActResult(failed, None)
 
+    def _uncertain(self, verb: str, code: ErrorCode, detail: str) -> ActionResult:
+        """A gated act refused after an executor call that may have activated: delivery
+        uncertain, with what v1 sent ([V2.147], [V2.158] (5))."""
+        steps: list[Step] = [] if self._sent is None else list(self._sent.steps)
+        evidence = {"detail": detail}
+        return ActionResult(
+            verb, Delivery.DELIVERY_UNCERTAIN, steps=steps, code=code, evidence=evidence
+        )
+
     def _act(self, dispatch: Dispatch) -> ActResult:
         verb = dispatch.action.verb
         if verb == "wait":
+            if self._gated:  # AG-13: a wait carries no commit; at R2 or R3 it is a fault
+                raise _Refused(ErrorCode.GATE_BLOCKED, "shape")
             # the watch after a wait IS the wait (slice 5, change-aware): nothing is actuated
             return ActResult(ActionResult(verb, Delivery.DELIVERED_VERIFIED), None)
-        _check_dispatch(dispatch)
-        self._boundary(physical=verb in PHYSICAL_VERBS)
-        element, snapshot = self._resolve(dispatch)
+        _check_dispatch(dispatch, gated=self._gated)
+        physical = verb in PHYSICAL_VERBS
+        if self._gated:  # [V2.154] (4): resolved once; the key is taken on that element
+            element, snapshot = self._resolve(dispatch)
+            self._take_key(dispatch, element)
+            self._boundary(physical=physical)  # no wait, so no fresh look to resolve on
+        else:
+            self._boundary(physical=physical)
+            element, snapshot = self._resolve(dispatch)
         self._proven_just_now()
         if verb in SEMANTIC_VERBS:
             result = self._semantic_send(dispatch, element, snapshot)
@@ -256,10 +318,20 @@ class ActPort:
 
     # ---- before anything is sent -------------------------------------------------------------
 
+    def _take_key(self, dispatch: Dispatch, element: Element) -> None:
+        """Packet c2d O32: a gated act goes only under the key armed for exactly its action
+        key on the element it resolved to; else `gate_unbound`, before the boundary and any
+        input. A target that does not resolve is refused as such first (nothing is taken)."""
+        if self._keys is None or not self._keys.take(dispatch, element):
+            raise _Refused(ErrorCode.GATE_BLOCKED, GATE_UNBOUND)
+        self._took = True
+
     def _boundary(self, *, physical: bool) -> None:
         """v1's `_boundary` before anything that sends: for physical input the tap refusal
         first, then the idle rule, then a fresh look when it waited (AP-03, AP-30); a refusal
-        raises `_Refused`, a kill `PortInterrupted`."""
+        raises `_Refused`, a kill `PortInterrupted`. [V2.141] SA-01, [V2.158] (1): a gated act
+        never waits and never judges the idle window: input since the gate's last check refuses
+        it at once with its class (a wait here would undo the gate's check and send after it)."""
         if physical:
             tap = self._desk.tap_refusal()
             if tap is not None:
@@ -267,6 +339,9 @@ class ActPort:
                     ErrorCode.SECURE_DESKTOP if tap == "secure_desktop" else ErrorCode.GATE_BLOCKED
                 )
                 raise _Refused(code, tap)
+        if self._gated:
+            self._input_since_check()
+            return
         if not self._wait_for_idle():
             return
         before = self._world.last
@@ -282,6 +357,25 @@ class ActPort:
         the idle wait and the resolve; then one last look at the switch and the person's input,
         so input during the probe's wait refuses the act."""
         self._desk.prove_hooks()
+        if self._gated:
+            self._input_since_check()
+        else:
+            self._idle_now()
+
+    def _input_since_check(self) -> None:
+        """[V2.158] (1), AG-01, AG-19: a gated act never judges the rolling idle window: the
+        switch, then any input after the gate's last clean input check (the key's instant)
+        refuses at once with the input's class; nothing waits."""
+        token = self._interrupted()
+        if token is not None:
+            raise PortInterrupted(token)
+        if self._keys is None or self._keys.input_after_check(self._desk.last_input()):
+            raise _Refused(ErrorCode.GATE_PENDING_USER, self._desk.takeover_token())
+        self._desk.idle_checked()
+
+    def _idle_now(self) -> None:
+        """The switch, then the person idle `IDLE_S` now, with no wait: else refused with the
+        input's class (the monitor's takeover token)."""
         token = self._interrupted()
         if token is not None:
             raise PortInterrupted(token)
@@ -337,29 +431,30 @@ class ActPort:
     ) -> ActionResult:
         verb = dispatch.action.verb
         option = dispatch.action.option if verb == "choose" else None
-        result = self._executed(
-            self._semantic.execute(Action(verb, element.id, option=option), snapshot)
-        )
+        result = self._send(self._semantic, Action(verb, element.id, option=option), snapshot)
         if verb in {"check", "uncheck"}:
             result = _one_toggle(result)
         if verb in {"expand", "collapse"} and _nothing_tried(result, EXPAND_BY_CLICK):
             raise _Refused(ErrorCode.ELEMENT_NOT_ACTIONABLE, "expand_needs_click")  # AP-25
         if verb == "click" and _no_invoke(result) and physical_click_target(snapshot, element):
-            return self._fallback(dispatch, result)
+            return self._fallback(dispatch, result, element, snapshot)
         return result
 
-    def _fallback(self, dispatch: Dispatch, refused: ActionResult) -> ActionResult:
+    def _fallback(
+        self, dispatch: Dispatch, refused: ActionResult, element: Element, snapshot: Snapshot
+    ) -> ActionResult:
         """v1's fallback (orchestrator/loop.py `_dispatch`, 5.9 [v2.50]): the boundary, the
         fresh look when it waited, the target again, still a plain control with no acting
         descendant, then one physical click at v1's `click_point`."""
         self._boundary(physical=True)
-        element, snapshot = self._resolve(dispatch)
+        if not self._gated:  # a gated boundary never waits, so the target stands as resolved
+            element, snapshot = self._resolve(dispatch)
         if not physical_click_target(snapshot, element):
             return refused  # an acting child appeared in the wait
         point = click_point(snapshot, element)
-        clicked = self._executed(
-            self._physical.execute(PhysicalAction("click", point.id), snapshot)
-        )
+        if self._gated:  # [V2.158] (3) AG-03: the hooks proven right before the click
+            self._proven_just_now()
+        clicked = self._send(self._physical, PhysicalAction("click", point.id), snapshot)
         # the semantic refusal tried nothing (`_no_invoke`: no steps), so the click's steps are
         # the act's whole log; `aim` is v1's closed token for where it aimed
         evidence = {
@@ -370,9 +465,19 @@ class ActPort:
         }
         return dataclasses.replace(clicked, evidence=evidence)
 
-    def _executed(self, result: ActionResult) -> ActionResult:
-        self._sent = result
-        return result
+    def _send(self, executor: Executes[A], action: A, snapshot: Snapshot) -> ActionResult:
+        """One executor call; from its start input may be sent ([V2.147]), so an error after
+        it is never not delivered. [V2.154] (2): the hook probe sent before it by
+        `_proven_just_now` (a tagged key-up of the unassigned key 0x0E and a probe pointer
+        move) is not activating input, so the mark is set here, not there. [V2.163]: a call
+        that returned not delivered (or skipped) with no executed step activated nothing, so
+        the mark is cleared after it."""
+        self._started = True
+        self._sent = executor.execute(action, snapshot)
+        sent_nothing = self._sent.delivery is Delivery.NOT_DELIVERED or self._sent.skipped
+        if sent_nothing and not _executed_step(self._sent):
+            self._started = False
+        return self._sent
 
     # ---- physical ------------------------------------------------------------------------------
 
@@ -385,7 +490,7 @@ class ActPort:
                 raise _Refused(ErrorCode.GATE_BLOCKED, "focus_needs_field")
             check = focus_hit(element, snapshot, self._world)  # [V2.122] SL-02, [V2.125]
             click = PhysicalAction("click", element.id, hit_check=check)
-            return self._executed(self._physical.execute(click, snapshot))
+            return self._send(self._physical, click, snapshot)
         _check_secure(element, snapshot, self._world.read_secure(element))
         allowed = key_targets(element, snapshot)
         if self._desk.focused() not in allowed:
@@ -398,7 +503,7 @@ class ActPort:
             chord = KEY_CHORDS[dispatch.action.key]  # type: ignore[index]  # checked first
             sent = PhysicalAction("press", element.id, chord=chord)
         with self._desk.armed(allowed):
-            return self._executed(self._physical.execute(sent, snapshot))
+            return self._send(self._physical, sent, snapshot)
 
     def _hit_test(self, element: Element, snapshot: Snapshot) -> None:
         """[V2.62]: a press goes to the focused target only while the bound window is the root
@@ -466,13 +571,14 @@ def _refuse_unguarded(semantic: object, physical: object) -> None:
         raise SteerError(ErrorCode.GATE_BLOCKED, "unguarded_physical")
 
 
-def _check_dispatch(dispatch: Dispatch) -> None:
-    """The dispatch, checked again before anything is sent (the runner checks it first)."""
+def _check_dispatch(dispatch: Dispatch, *, gated: bool) -> None:
+    """The dispatch, checked again before anything is sent (the runner checks it first); a
+    gated act's risk is checked by its key (`ActPort._take_key`)."""
     action = dispatch.action
     verb = action.verb
     if verb in NOT_IN_STEP:
         raise _Refused(ErrorCode.GATE_BLOCKED, "not_in_step")
-    if dispatch.risk not in STEP_RISKS:
+    if dispatch.risk not in STEP_RISKS and not gated:
         raise _Refused(ErrorCode.GATE_BLOCKED, "commit_not_in_step")
     if (dispatch.text is not None and verb != "type") or (
         action.option is not None and verb != "choose"
@@ -487,6 +593,25 @@ def _check_dispatch(dispatch: Dispatch) -> None:
             raise _Refused(ErrorCode.GATE_BLOCKED, "key_not_allowed")
         if action.key == "Backspace" and not dispatch.own_text:
             raise _Refused(ErrorCode.GATE_BLOCKED, "not_own_text")
+
+
+def _before_send(verb: str, stop: PortInterrupted | WindowCovered) -> ActionResult:
+    """[V2.141] SA-13: a gated act stopped before any activating input: not delivered, with
+    the stop's closed detail (the runner ends the task as the stop would have)."""
+    if isinstance(stop, WindowCovered):
+        return _not_sent(verb, ErrorCode.ELEMENT_NOT_ACTIONABLE, COVERED_BEFORE_SEND)
+    return _not_sent(verb, ErrorCode.GATE_BLOCKED, INTERRUPTED_BEFORE_SEND)
+
+
+def _error_before_send(verb: str, exc: Exception, code: ErrorCode | None) -> ActionResult:
+    """[V2.158] (7) AG-12: a gated act's error before any executor call: not delivered (the
+    record is released), its class and taxonomy code kept for the count."""
+    evidence = {"detail": ERROR_BEFORE_SEND, "error": type(exc).__name__}
+    if code is not None:
+        evidence["code"] = code.value
+    return ActionResult(
+        verb, Delivery.NOT_DELIVERED, code=ErrorCode.VERIFY_FAILED, evidence=evidence
+    )
 
 
 def _check_secure(element: Element, snapshot: Snapshot, live: bool | None) -> None:
@@ -533,6 +658,13 @@ def _nothing_tried(result: ActionResult, detail: str) -> bool:
     """v1 refused with nothing tried, for `detail`."""
     refused = result.delivery is Delivery.NOT_DELIVERED and not result.steps
     return refused and result.evidence.get("detail") == detail
+
+
+def _executed_step(result: ActionResult) -> bool:
+    """[V2.163]: the result holds an executed step (any whose outcome is not `skipped`). The
+    same predicate as PR #550's `DispatchClose._event`, written here until the two meet on
+    main."""
+    return any(step.outcome != "skipped" for step in result.steps)
 
 
 def _no_invoke(result: ActionResult) -> bool:

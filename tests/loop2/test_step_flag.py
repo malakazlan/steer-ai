@@ -328,6 +328,16 @@ class _Ledger:
         _never()
 
 
+class _NeverKey:
+    armed = False
+
+    def arm(self, record: V2Record, *, checked_at: float | None) -> None:
+        _never(record, checked_at)
+
+    def disarm(self) -> None:
+        _never()
+
+
 STEP4 = Step4Ports(
     ask=_never,
     goal_check=_never,
@@ -339,6 +349,7 @@ STEP4 = Step4Ports(
     foreground=_never,
     same_foreground=_never,
     read_editable=_never,
+    gate_key=_NeverKey(),
 )
 
 
