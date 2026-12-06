@@ -235,7 +235,7 @@ class Consents:
     """Every decision answered, yes or not: one ask, one answer."""
     _granted: dict[str, str] = field(default_factory=dict)
     """Each yes not yet used, by decision id, to its action key."""
-    keys_held_last: bool = False
+    _keys_held_last: bool = False
     """[V2.99] (1): the task's previous gate pass ended `keys_held`; a second in a row ends
     the task (no loop). Any other end of a pass clears it."""
 
@@ -606,7 +606,7 @@ def gate_pass(
 ) -> GateEnd:
     """One pass (`_gate_pass`); records whether it ended `keys_held` ([V2.99] (1))."""
     end = _gate_pass(request, steps, consents, task_id=task_id, goal=goal)
-    consents.keys_held_last = end.token == "keys_held"  # noqa: S105 - a refusal token
+    consents._keys_held_last = end.token == "keys_held"  # noqa: S105 - a refusal token
     return end
 
 
@@ -664,7 +664,7 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     failed = _after_yes(request, steps)
     if failed is not None:
         consents.withdraw(decision_id)
-        return _failed_after_yes(failed, steps, again=consents.keys_held_last)
+        return _failed_after_yes(failed, steps, again=consents._keys_held_last)
     if not consents.spend(decision_id=decision_id, action_key=request.action_key):
         raise SteerError(ErrorCode.GATE_BLOCKED, "yes_not_spendable")
     decision = GateDecision(

@@ -21,13 +21,13 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
-from typing import Final, Literal, Protocol, get_args
+from typing import Final, Literal, Protocol, get_args, runtime_checkable
 
 from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict
-from steerai.loop2.claims import Phase, Withheld
-from steerai.loop2.consent import NO_CALLS_LEFT, GoalFailure, GoalRow
+from steerai.loop2.claims import Withheld
+from steerai.loop2.consent import NO_CALLS_LEFT, GoalFailure, GoalRow, InputClass
 from steerai.loop2.decision import ActionDoc, Decision
 from steerai.loop2.form import (
     ACTING_ROLES,
@@ -53,7 +53,7 @@ from steerai.loop2.query import (
     commit_text,
     search_landmark_of,
 )
-from steerai.loop2.record import V2Record
+from steerai.loop2.record import Kind, V2Record
 from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.orchestrator.contracts import RISKS, GateDecision, Risk
 from steerai.orchestrator.gate import Ask, DenyFacts, deny_tier_of, group_name
@@ -461,18 +461,43 @@ def goal_check_within(port: GoalCheckPort, row: GoalRow, *, calls_left: int) -> 
     return port(row)
 
 
-class LedgerPort(Protocol):
-    """[V2.88] L9, packet §3.4: the v2 ledger's calls, additive to v1's; keyed by the action key."""
+@runtime_checkable
+class Step4Ledger(Protocol):
+    """[V2.88] L9, [V2.103] Q15, packet v2-step4c4c2 O1: the v2 ledger's calls as `wal.V2Ledger`
+    has them (a real one is this port; pinned by `tests/loop2/test_step4_ports.py`). Every write
+    raises `wal.WalError` when it cannot be made durable; the gate's adapter
+    (`gate_ledger.GateRecordLedger`) maps that to the gate's answers."""
 
-    def admit(self, key: str, /) -> Admission: ...
+    def key_for(self, action: ActionDoc, element: Element, *, text: str | None) -> str: ...
 
-    def write_ahead(self, record: V2Record, decision: GateDecision, /) -> bool:
-        """False when the record could not be written (the task ends `wal_unavailable`)."""
-        ...
+    def admit(self, key: str, risk: Risk) -> Admission: ...
 
-    def mark(self, key: str, phase: Phase, /) -> None: ...
+    def done_kind(
+        self, key: str, *, content: str | None
+    ) -> tuple[str, Literal["model_fault", "limit"]]: ...
 
-    def close(self, key: str, outcome: str, /) -> None: ...
+    def write_ahead(  # noqa: PLR0913 - the record's facts, keyword-only
+        self,
+        *,
+        action_key: str,
+        subgoal: str,
+        verb: str,
+        role: str,
+        before: Snapshot,
+        decision: GateDecision,
+        kind: Kind,
+        content: str | None,
+    ) -> V2Record: ...
+
+    def mark_acting(self, record: V2Record) -> V2Record: ...
+
+    def void(self, record: V2Record) -> V2Record: ...
+
+    def close_record(self, record: V2Record, outcome: str) -> V2Record: ...
+
+    def record_for(self, decision_id: str) -> V2Record: ...
+
+    def settle_on_kill(self) -> int: ...
 
 
 class RaiseWindowPort(Protocol):
@@ -489,15 +514,58 @@ class AskWaitClock(Protocol):
     def __call__(self) -> float: ...
 
 
+class KeysReleasedPort(Protocol):
+    """[V2.97] (2): waits up to the given seconds for every key to be up; False when one is still
+    down at the end (`consent.GateSteps.keys_released`)."""
+
+    def __call__(self, wait_s: float, /) -> bool: ...
+
+
+class InputSinceAnswerPort(Protocol):
+    """[V2.88] L5, [V2.90] (3): the monitor's class of any input since the answer that is not the
+    ask bracket's own; None when there is none (`consent.GateSteps.input_since_answer`)."""
+
+    def __call__(self) -> InputClass | None: ...
+
+
+class ForegroundPort(Protocol):
+    """[V2.88] L4, [V2.136] Q2: whether the bound window (by its handle) is in front, read before
+    the ask is shown (`consent.GateSteps.foreground_at_ask`). [V2.138] (6): False when it
+    cannot read (fails closed)."""
+
+    def __call__(self, hwnd: int, /) -> bool: ...
+
+
+class SameForegroundPort(Protocol):
+    """[V2.92] W5, [V2.93] Q7: the last cheap check before a dispatch call: whether the
+    foreground window handle is still the bound one (`consent.GateSteps.same_foreground`).
+    [V2.138] (6): False when it cannot read (fails closed)."""
+
+    def __call__(self, hwnd: int, /) -> bool: ...
+
+
+class ReadEditablePort(Protocol):
+    """[V2.133] (1): whether the element is editable, read live through its handle with the
+    role and name re-check; None when unread (it then refuses, never guesses)."""
+
+    def __call__(self, element: Element, /) -> bool | None: ...
+
+
 @dataclass(frozen=True)
 class Step4Ports:
-    """[V2.88]: the ports only a step 4 task has; declared in 4a.3, built by 4c."""
+    """[V2.88], [V2.103] Q15: the ports only a step 4 task has, as the final protocol (packet
+    v2-step4c4c2 O1); the live implementations are 4c.5's."""
 
     ask: AskPort
     goal_check: GoalCheckPort
-    ledger: LedgerPort
+    ledger: Step4Ledger
     raise_window: RaiseWindowPort
     ask_wait_clock: AskWaitClock
+    keys_released: KeysReleasedPort
+    input_since_answer: InputSinceAnswerPort
+    foreground: ForegroundPort
+    same_foreground: SameForegroundPort
+    read_editable: ReadEditablePort
 
 
 STEP_PORTS_MISMATCH: Final = "step_ports_mismatch"
