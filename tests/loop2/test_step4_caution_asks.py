@@ -348,7 +348,7 @@ def test_a_query_caution_enter_is_asked_and_settles_when_results_arrived(tmp_pat
 def test_the_query_caution_ask_shows_no_text_and_its_route_reason(tmp_path: Path) -> None:
     gate, _outcome = _go(_caution_enter(RESULTS), tmp_path)
     (ask,) = gate.asks
-    assert ask.params == {}
+    assert ask.params["key"] == "Enter"
     assert "query_caution" in ask.reasons
     assert "recipient_unchecked" not in ask.reasons
     assert (ask.verb, ask.target_role) == ("press", "Edit")
@@ -542,3 +542,37 @@ def test_a_caution_enter_whose_field_changes_between_ask_and_yes_never_goes_out(
     assert _closed(tmp_path) == []
     refused = dict(outcome.refusals)
     assert refused.get("screen_changed_during_ask", 0) + refused.get("composer_differs", 0) >= 1
+
+
+# ---- [V2.160] (5) CA-05: the ask shows a choose's option and a press's key --------------------
+
+UNSUB_LIST = element(58, "ComboBox", "Unsubscribe from", (9, 58), 1)
+"""A deny-named list of the R2 tier."""
+
+
+def test_a_deny_named_choose_shows_its_option_in_the_ask_and_the_goal_row(
+    tmp_path: Path,
+) -> None:
+    world = _state(act("choose", target=UNSUB_LIST.id, option="All lists", subgoal="s2"),
+                   screen=_page(UNSUB_LIST))  # fmt: skip
+    gate, _outcome = _go(world, tmp_path, answers=["no"])
+    (ask,) = gate.asks
+    assert ask.params == {"option": "All lists"}
+    (row,) = gate.rows
+    assert row.option == "All lists"
+
+
+def test_a_caution_enter_shows_its_key(tmp_path: Path) -> None:
+    gate, _outcome = _go(_caution_enter(RESULTS), tmp_path, answers=["no"])
+    (ask,) = gate.asks
+    assert ask.params.get("key") == "Enter"
+
+
+def test_the_request_equality_covers_the_option_and_the_key() -> None:
+    from steerai.loop2.consent import GateRequest  # noqa: PLC0415 - one test
+
+    base = GateRequest(action_key="k", verb="choose", commit="none", risk="R2", role="ComboBox",
+                       name="n", text=None, text_from=None, window="w", submits_pending=False,
+                       option="A")  # fmt: skip
+    assert base != dataclasses.replace(base, option="B")
+    assert base != dataclasses.replace(base, key="Enter")

@@ -2757,6 +2757,8 @@ class _Run:
             submits_pending=send,
             reasons=(*classified.reasons, *ROUTE_REASONS[route]),
             automation_id=element.automation_id,
+            option=action.option if action.verb in OPTION_VERBS else None,
+            key=action.key if action.verb == "press" else None,
         )
 
     def _scope_values(
