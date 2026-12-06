@@ -917,3 +917,23 @@ def test_the_fourth_gate_pass_ends_gate_pass_limit(tmp_path: Path) -> None:
     assert _s4(outcome).gate_passes == 3
     assert dict(outcome.refusals) == {"keys_held": 2, "not_foreground": 1}
     assert runner.GATE_PASS_LIMIT == 3  # unmeasured ([V2.141] (5))
+
+
+# ---- [V2.141] (6) SA-08: only a late yes is unanswered ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answer", "end"),
+    [
+        ("yes", ("paused", "unanswered")),
+        ("no", ("blocked", "user_declined")),
+        ("killed", ("stopped", "killed")),
+    ],
+)
+def test_a_late_answer_is_unanswered_only_when_it_is_a_yes(
+    tmp_path: Path, answer: str, end: tuple[str, str]
+) -> None:
+    gate = _enter(tmp_path, ask_s=ASK_TIMEOUT_S + 1, answers=[answer])
+    outcome = _go(gate)
+    assert _end(outcome) == end
+    assert _sends(gate.world) == []

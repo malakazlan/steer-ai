@@ -47,6 +47,7 @@ from steerai.loop2.consent import (
     GateSteps,
     GoalRow,
     RefusalToken,
+    answers,
     commit_refusal,
     effective_commit,
     gate_pass,
@@ -2731,8 +2732,9 @@ class _Run:
 
     def _ask(self, ask: Ask) -> str:
         """[V2.110] (10), [V2.136] Q7, packet c2b O9: the person's wait, read on the ask-wait
-        clock around the ask, is summed (outside the wall budget at step 4); an answer that
-        came after `ASK_TIMEOUT_S` is `unanswered`."""
+        clock around the ask, is summed (outside the wall budget at step 4); a yes that came
+        after `ASK_TIMEOUT_S` is `unanswered` (never granted); a late no or kill keeps its own
+        meaning ([V2.141] (6); the live port's own timeout is the real bound, 4c.5)."""
         step4 = self._step4_ports()
         self.step4.asks += 1
         started = step4.ask_wait_clock()
@@ -2741,7 +2743,8 @@ class _Run:
         finally:
             waited = step4.ask_wait_clock() - started
             self.step4.ask_wait_s += waited
-        return "unanswered" if waited > ASK_TIMEOUT_S else answer
+        late_yes = waited > ASK_TIMEOUT_S and answers(answer, "yes", ask.decision_id)
+        return "unanswered" if late_yes else answer  # [V2.141] (6): a late no or kill stands
 
     def _gate_error(self, exc: SteerError) -> _End:
         """[V2.99] (2), [V2.135] Q8, packet c2b O14: a decision id the ledger already holds ends
