@@ -160,14 +160,14 @@ TAUGHT: Final[Mapping[str, Taught]] = {
     ),
 }
 
-EXCLUDED: Final[Mapping[str, str]] = {
-    "done_already": "step 4: only `consent.gate_pass` gives it; the runner never calls it",
-}
+EXCLUDED: Final[Mapping[str, str]] = {}
+"""4c.4c2b: empty: the runner calls `consent.gate_pass`, so `done_already` is taught."""
 TAUGHT_S4: Final[Mapping[str, str]] = {
     "commit_conflict": "refused:commit_conflict: two commit kinds in one subgoal, a send "
     "declared under a subgoal not declared as that send, a send declared on anything but a "
     "click or an Enter",
     "send_not_typed": "refused:send_not_typed: the field does not hold that param as you typed",
+    "done_already": "refused:done_already: that send was already made; never send it again.",
 }
 """4c.4c1: the commit refusal's step 4 model faults, taught by the step 4 rules only (the runner
 calls `consent.commit_refusal` at step 4 alone)."""
@@ -214,9 +214,9 @@ def test_each_step_4_entry_is_in_the_step_4_rules(token: str) -> None:
     assert TAUGHT_S4[token] in SYSTEM_RULES_S4, token
 
 
-def test_the_step_4_exclusions_hold_only_while_the_runner_calls_no_gate_function() -> None:
-    """Tripwire, rewritten in 4c.4b (the runner now imports `consent.effective_commit`): once the
-    runner names `gate_pass` or `commit_refusal`, their tokens must be taught."""
+def test_no_step_4_exclusion_remains_once_the_runner_calls_the_gate() -> None:
+    """Tripwire, rewritten in 4c.4c2b: the runner names `gate_pass`, so none of its tokens may
+    stay excluded (each is taught by the step 4 rules)."""
     import ast  # noqa: PLC0415
     import inspect  # noqa: PLC0415
 
@@ -226,7 +226,8 @@ def test_the_step_4_exclusions_hold_only_while_the_runner_calls_no_gate_function
     names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
     names |= {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     names |= {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
-    assert not names & GATE_CALLS
+    assert names & GATE_CALLS == GATE_CALLS
+    assert EXCLUDED == {}
 
 
 PARTLY_TAUGHT: Final[Mapping[str, str]] = {
@@ -363,9 +364,12 @@ def test_every_standard_tier_claim_result_is_explained_in_the_step_4_prompt() ->
 
 def test_every_token_the_step_4_path_refuses_with_has_a_legend_line() -> None:
     """[V2.115] (4), [V2.116] GR-18: tripwire, whatever each token's kind."""
-    from steerai.loop2.consent import CommitToken  # noqa: PLC0415
+    from steerai.loop2.consent import CommitToken, RefusalToken  # noqa: PLC0415
     from steerai.loop2.history import Step4Refusal  # noqa: PLC0415
 
-    tokens = _words(CommitToken) | _words(Step4Refusal)
+    # packet c2b O18: the gate's refusals and the focus hit rule's detail ([V2.124] (d))
+    tokens = (
+        _words(CommitToken) | _words(RefusalToken) | _words(Step4Refusal) | {"focus_would_activate"}
+    )
     named = {t for t in tokens if re.search(rf"(?<![a-z_]){t}(?![a-z_])", SYSTEM_RULES_S4)}
     assert sorted(tokens - named) == []  # `not_in_step` is step 3's own "Not allowed here" line

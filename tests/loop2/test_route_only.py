@@ -1,7 +1,7 @@
 """Packet 4c.4 C2, [V2.99] (3): the send invariant is made impossible to skip, not only tested.
 The risk router `_Run._route` takes only a `_Classified`, built only by `_Run._classify` (which
-runs `consent.commit_refusal` at step 4); `_route` is the only caller of the dispatch and of the
-consent pass. A raw action cannot be routed."""
+runs `consent.commit_refusal` at step 4); `_route` is the only caller of the dispatch, and the
+dispatch the only caller of the consent pass and of the act. A raw action cannot be routed."""
 
 from __future__ import annotations
 
@@ -44,12 +44,16 @@ def test_only_classify_builds_a_classified_action_and_runs_the_commit_refusal() 
 
 def test_route_is_reached_only_from_one_after_classify() -> None:
     assert _owners("_route") == {"_one"}
-    assert _owners("_classify") == {"_one"}
+    # packet c2b O12, [V2.136] Q2: the gated send's recompute classifies again; it routes
+    # nothing (it rebuilds the request the gate compares)
+    assert _owners("_classify") == {"_one", "_recompute"}
 
 
-def test_the_consent_pass_is_called_from_route_alone() -> None:
-    """4c.4c2 wires it; until then no function calls it."""
-    assert _owners("gate_pass") <= {"_route"}
+def test_the_consent_pass_is_called_from_dispatch_alone() -> None:
+    """Packet c2b O5, E2: one runner method calls the gate pass: `_dispatch`, which `_route`
+    alone calls with a classified declared send; its dispatch callable is a lambda there."""
+    assert _owners("gate_pass") == {"_dispatch"}
+    assert _owners("_after_act") == {"_dispatch"}
 
 
 def test_route_takes_a_classified_action_only() -> None:
@@ -102,3 +106,10 @@ def test_the_act_port_is_reached_only_through_dispatch() -> None:
 def test_the_probe_exclusions_are_still_real() -> None:
     probes = {m for m, _f, _c in _package_calls() if m in PROBE_EXCLUSIONS}
     assert probes == PROBE_EXCLUSIONS
+
+
+def test_the_gated_dispatch_takes_a_classified_action_only() -> None:
+    """Packet c2b O5: a raw `ActionDoc` cannot reach the gate pass: the dispatch's gate is the
+    classified action `_route` was given."""
+    params = inspect.signature(runner._Run._dispatch).parameters
+    assert params["gate"].annotation in ("_Classified | None", runner._Classified | None)

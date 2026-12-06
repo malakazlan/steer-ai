@@ -6,9 +6,9 @@ act that would submit or touch a send's pending text is `commit_undeclared` ([V2
 not the declared send included ([V2.108] (1), [V2.109]); a declared send gets the send checks
 ([V2.90] (1)). Then an R2 or R3 action: an unnamed target is a limit with its own token (D8,
 [V2.93] Q2, [V2.103] Q13); a page not ready is a world refusal before the ask, no strike (D5,
-[V2.102] SC-10, [V2.103] Q6). An action that passes every refusal is not asked yet: the ask and
-the dispatch are 4c.4c2, so it ends `ask_not_wired` (never `commit_not_in_step` on the step 4
-path, [V2.88] L7). The step 4 ports' ask raises when called: every test here asks nothing."""
+[V2.102] SC-10, [V2.103] Q6). 4c.4c2b: a declared send that passes every refusal is asked; the
+person here says no (`_declined`), so nothing above R1 is dispatched; the caution routes still
+end `ask_not_wired` until 4c.4c2c (never `commit_not_in_step` on the step 4 path, [V2.88] L7)."""
 
 from __future__ import annotations
 
@@ -19,10 +19,11 @@ import pytest
 
 from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc
 from steerai.loop2.loop import Step4Outcome, TaskOutcome
-from steerai.loop2.runner import _Run
+from steerai.loop2.runner import _Run, run_task
 from steerai.loop2.step4_endings import step4_ending
 from steerai.world.effects import Observed, ValueFact
 from steerai.world.landmarks import Landmark
+from tests.loop2.step4_fakes import gate_for, gate_of, r2_spy
 from tests.loop2.test_step3_commit_r1 import (
     CHIP,
     FORM,
@@ -81,7 +82,18 @@ def _typed_then(*later: ActionDoc, subs: list[SubgoalDoc] | None = None, **kw: A
 
 
 def _run4(world: World) -> TaskOutcome:
-    return _run(world, step=4, goal=REPLY_GOAL)
+    """Step 4 with a person who says no to any ask (4c.4c2b: a declared send that passes every
+    refusal is asked)."""
+    gate = gate_for(world, answers=["no"])
+    return run_task(dataclasses.replace(task(), goal=REPLY_GOAL, step=4), gate.full())
+
+
+def _declined(world: World, outcome: TaskOutcome) -> None:
+    """Packet c2b: what was `ask_not_wired` in 4c.4c1 for a declared send is one ask, a no,
+    `blocked/user_declined` and nothing above R1 dispatched."""
+    assert len(gate_of(world).asks) == 1
+    assert (outcome.status, outcome.reason) == ("blocked", "user_declined")
+    assert [d for d in world.dispatched if d.risk in ("R2", "R3")] == []
 
 
 def _refusals(outcome: TaskOutcome) -> dict[str, int]:
@@ -94,6 +106,8 @@ def _step4(outcome: TaskOutcome) -> Step4Outcome:
 
 
 DECLARED_SEND = act("press", key="Enter", subgoal="s1", commit="send")
+pytestmark = pytest.mark.usefixtures("r2_spy")  # packet c2b E3: every R2 dispatch is checked
+_ = r2_spy  # the fixture, imported for `usefixtures`
 
 
 # ---- C1/C3: every verb with a send's text pending -------------------------------------------
@@ -261,20 +275,20 @@ def test_a_declared_commit_beyond_send_is_not_in_step_with_no_ask(commit: str) -
 # ---- the declared send that passes every refusal; D8 and D5 -----------------------------------
 
 
-def test_a_declared_send_that_passes_every_refusal_ends_ask_not_wired() -> None:
-    """At this PR's end nothing above R1 is dispatched: the ask is 4c.4c2. The step 4 path never
-    ends `commit_not_in_step` ([V2.88] L7)."""
+def test_a_declared_send_that_passes_every_refusal_is_asked() -> None:
+    """4c.4c2b: asked, and a no dispatches nothing. The step 4 path never ends
+    `commit_not_in_step` ([V2.88] L7)."""
     world = _typed_then(DECLARED_SEND)
     outcome = _run4(world)
     assert _sent(world) == ["type"]
-    assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+    _declined(world, outcome)
     assert _refusals(outcome) == {}
 
 
-def test_a_declared_send_by_its_named_button_ends_ask_not_wired() -> None:
+def test_a_declared_send_by_its_named_button_is_asked() -> None:
     world = _typed_then(act("click", target=SEND_BUTTON.id, subgoal="s1", commit="send"))
     outcome = _run4(world)
-    assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+    _declined(world, outcome)
 
 
 def test_an_unnamed_send_target_is_a_limit_kept_in_the_final_reason() -> None:
@@ -318,7 +332,7 @@ def test_a_page_not_ready_is_refused_before_the_ask_with_no_strike(change: str) 
     outcome = run.go()
     assert _refusals(outcome) == {"before_not_ready": 1}
     assert run.strike_log == []
-    assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+    _declined(world, outcome)
 
 
 # ---- C1: the pending-text record carries what the send checks read -------------------------
@@ -344,9 +358,7 @@ def test_the_send_record_carries_the_landmark_read_at_type_time() -> None:
 
 
 def _ports_only(world: World) -> Any:  # Any: `Ports`
-    from tests.loop2.test_step_flag import STEP4  # noqa: PLC0415 - one helper
-
-    return dataclasses.replace(world.ports(), step4=STEP4)
+    return gate_for(world, answers=["no"]).full()
 
 
 # ---- step 3 keeps its path ------------------------------------------------------------------
@@ -526,7 +538,7 @@ def test_a_send_target_raised_outside_the_send_class_is_commit_conflict(
     world = _typed_then(_send_click(target), screen=_form(target))
     outcome = _run4(world)
     if token is None:
-        assert (outcome.status, outcome.reason) == ("blocked", "ask_not_wired")
+        _declined(world, outcome)
     else:
         assert _refusals(outcome) == {token: 1}
 
@@ -908,8 +920,8 @@ ENTER_SEND = act("press", key="Enter", subgoal="s1", commit="send")
 
 def test_a_bound_enter_send_and_click_send_in_a_narrow_container_reach_the_ask() -> None:
     for send in (ENTER_SEND, _send_click(INNER_SEND)):
-        outcome = _run4(_inner_then(send, screen=_inner()))
-        assert _end(outcome) == ("blocked", "ask_not_wired"), send.verb
+        world = _inner_then(send, screen=_inner())
+        _declined(world, _run4(world))
 
 
 @pytest.mark.parametrize("value", [ValueFact(filled=True, digest="typed"), None])
@@ -980,7 +992,7 @@ def test_tester_a_landmark_shared_send_binds_only_when_the_map_was_read(read: bo
         seen, landmarks=None))  # fmt: skip
     outcome = _run4(world)
     if read:
-        assert _end(outcome) == ("blocked", "ask_not_wired")
+        _declined(world, outcome)
     else:
         assert _refusals(outcome) == {"commit_undeclared": 1}
         assert dict(_step4(outcome).unbound_sends) == {"out_of_scope": 1}
@@ -1203,8 +1215,8 @@ def test_a_click_send_target_without_a_send_word_is_commit_conflict(name: str) -
 @pytest.mark.parametrize("name", ["Reply all", "Schedule send", "Send", "Post"])
 def test_a_click_send_target_with_a_send_word_passes(name: str) -> None:
     button = element(84, "Button", name, (9, 84), 40)
-    outcome = _run4(_typed_then(_send_click(button), screen=_form(button)))
-    assert _end(outcome) == ("blocked", "ask_not_wired")
+    world = _typed_then(_send_click(button), screen=_form(button))
+    _declined(world, _run4(world))
 
 
 @pytest.mark.parametrize(
@@ -1224,12 +1236,13 @@ def test_money_on_a_control_in_the_enter_sends_scope(name: str) -> None:
     """[V2.130] (8): an acting control in an Enter-send's scope; Top 10 and MP4 2 are no
     currency."""
     control = element(85, "Button", name, (9, 85), 70)
-    outcome = _run4(_inner_then(ENTER_SEND, screen=_inner(control)))
+    world = _inner_then(ENTER_SEND, screen=_inner(control))
+    outcome = _run4(world)
     money = name in ("Donate", "Order now")
     if money:
         assert _refusals(outcome) == {"commit_conflict": 1}
     else:
-        assert _end(outcome) == ("blocked", "ask_not_wired")
+        _declined(world, outcome)
 
 
 # ---- [V2.129] (6), [V2.130] (6): the text-dispatch log binds the send --------------------------
@@ -1329,7 +1342,7 @@ def test_an_attempt_into_a_field_still_shown_outside_the_send_scope_binds() -> N
     world.cleared[far.runtime_id] = 3
     outcome = _run4(world)
     assert _sent(world) == ["type", "focus", "type"]
-    assert _end(outcome) == ("blocked", "ask_not_wired")
+    _declined(world, outcome)
 
 
 # ---- [V2.129] (2), [V2.130] (2): the send's own typing (the TYPE half) ------------------------
@@ -1518,5 +1531,4 @@ def test_a_filled_address_bar_outside_the_page_never_refuses_a_click_send() -> N
     screen = dataclasses.replace(seen, snapshot=snap, landmarks=None)
     world = _inner_then(_send_click(INNER_SEND), screen=screen)
     world.values[BAR.runtime_id] = ValueFact(filled=True, digest="draft")
-    outcome = _run4(world)
-    assert _end(outcome) == ("blocked", "ask_not_wired")
+    _declined(world, _run4(world))

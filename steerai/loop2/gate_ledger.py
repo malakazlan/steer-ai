@@ -209,6 +209,16 @@ class DispatchClose:
             self._gate.note_outcome_written()
         return outcome
 
+    def close_effect(self, outcome: str) -> None:
+        """[V2.135] Q5, packet c2b O22: the runner's single close of a delivered dispatch (the
+        dispatch close returned None), with `record.close_token`'s outcome at the end of the
+        hold. ValueError when the dispatch close did not leave the record acting for it."""
+        record = self._gate.acting
+        if not self._closed or record is None or close_dispatch(self.events) is not None:
+            raise ValueError("an effect close follows a delivered dispatch's close")
+        self._ledger.close_record(record, outcome)
+        self._gate.note_outcome_written()
+
     @contextmanager
     def settling(self) -> Iterator[None]:
         """[V2.92] W4, [V2.93] Q1: any exception once the record is acting settles it as the

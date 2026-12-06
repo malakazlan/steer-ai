@@ -16,14 +16,16 @@ Enter table on the watch's final report and the staleness rule are PR C (`enter_
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, NoReturn, get_args
 
-from steerai.action.dispositions import Delivery
+from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.actuate import may_retry, press_allowed, type_focus_ok
 from steerai.loop2.batch import batch_continues
@@ -37,9 +39,17 @@ from steerai.loop2.claims import (
     check_content,
 )
 from steerai.loop2.consent import (
+    ASK_TIMEOUT_S,
     CommitToken,
+    Consents,
+    GateEnd,
+    GateRequest,
+    GateSteps,
+    GoalRow,
+    RefusalToken,
     commit_refusal,
     effective_commit,
+    gate_pass,
     refusal_kind,
 )
 from steerai.loop2.controller import (
@@ -67,6 +77,7 @@ from steerai.loop2.form import (
     scope_fields,
     under,
 )
+from steerai.loop2.gate_ledger import DispatchClose, GateRecordLedger, RecordFacts
 from steerai.loop2.guards import (
     ActionKey,
     StrikeReason,
@@ -92,6 +103,7 @@ from steerai.loop2.history import (
     RefusalWord,
     Refused,
     RunnerClaim,
+    Step4Refusal,
     Vocab,
     WorldMoved,
     is_cause,
@@ -115,6 +127,7 @@ from steerai.loop2.loop import (
     AuditView,
     CountFailed,
     Dispatch,
+    GoalChecked,
     IntakeLine,
     IntakeView,
     ParentKind,
@@ -130,6 +143,7 @@ from steerai.loop2.loop import (
     RunnerAuditReason,
     Status,
     Step4Outcome,
+    Step4Ports,
     StepPortsMismatchError,
     SufficiencyReason,
     TaskOutcome,
@@ -141,6 +155,7 @@ from steerai.loop2.loop import (
     action_risk,
     calls_made,
     deny_facts,
+    goal_check_within,
     parent_kind,
     render_reason,
     type_refusal,
@@ -167,7 +182,7 @@ from steerai.loop2.query import (
     spans_shared,
     top_document_replaced,
 )
-from steerai.loop2.record import UNNAMED_TARGET, unnamed
+from steerai.loop2.record import UNNAMED_TARGET, close_token, unnamed
 from steerai.loop2.send_class import (
     carries_send_word,
     money_reading,
@@ -207,8 +222,9 @@ from steerai.loop2.verify import (
     list_closed,
     rival_field,
 )
-from steerai.orchestrator.contracts import RISKS, Risk
-from steerai.orchestrator.gate import DenyFacts
+from steerai.loop2.wal import WalError
+from steerai.orchestrator.contracts import RISKS, GateDecision, Risk
+from steerai.orchestrator.gate import Ask, DenyFacts
 from steerai.orchestrator.loop import REUSE_FRESHNESS_S
 from steerai.session.monitor import TAKEOVER_TOKENS
 from steerai.verify.predicates import FIELD_ROLES
@@ -273,6 +289,7 @@ REFUSAL_KIND: Final[Mapping[str, RefusalKind]] = {
     "keys_held": "world",
     "before_not_ready": "world",
     "commit_target_unnamed": "step",
+    "done_other_content": "step",
     "ask_empty": "model",
     "ask_with_actions": "model",
     "ask_with_stop": "model",
@@ -337,7 +354,7 @@ _ResultKey = tuple[str, str | None, tuple[ClaimWord, ...], str]
 LOWERED_BY_UNDECLARED: Final = frozenset({
     "not_in_step", "controller_stop", "controller_ask", "secure_field", "secure_unread",
     "text_changed", "after_refusal:intake_insufficient", "commit_target_unnamed",
-    "no_strict_shape",
+    "no_strict_shape", "user_declined", "done_other_content",
 })  # fmt: skip
 """[V2.129] (10): the recognised step 4 endings (`step4_endings.ENDINGS_S4`, pinned equal by
 a test); after a step-kind `commit_undeclared` none of them is reported."""
@@ -388,6 +405,19 @@ query-class field, and a deny raise on a state verb that submits nothing reach t
 4; every other why (parent_unread on any verb, an Enter on another role, an undeclared submit of
 a non-query field or form) is refused `commit_undeclared` before any ask."""
 STATE_DENY_VERBS: Final = frozenset({"check", "uncheck", "select", "choose", "expand", "collapse"})
+GATE_ENDS: Final[Mapping[str, Reason]] = {
+    "user_declined": Reason("user_declined"),
+    "unanswered": Reason("unanswered"),
+    "wal_unavailable": Reason("wal_unavailable"),
+    "takeover": Reason("takeover"),
+    "other_steer_input": Reason("other_steer_input"),
+    "keys_held": Reason("keys_held"),
+}
+"""Packet c2b O14: a gate pass that ends the task, by its end token, as the task's reason (each a
+literal, so the step 4 ending table is checked against it). `killed` is not here: the runner
+reads the switch again and ends with its token ([V2.135] Q18)."""
+SendOutcome = Literal["dispatched_not_confirmed", "unknown", "not_dispatched"]
+"""[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send, until 4c.4d's verdict."""
 """[V2.113] (e), [V2.129] (1): the state verbs a deny raise is asked on, never refused."""
 """[V2.103] Q14: a claim's kind and param, its result tokens and the page digest."""
 
@@ -496,6 +526,15 @@ class _Step4Counts:
     send_types: dict[str, int] = field(default_factory=dict)
     send_conflicts: dict[SendConflict, int] = field(default_factory=dict)
     latched_high: dict[str, int] = field(default_factory=dict)
+    asks: int = 0
+    ask_wait_s: float = 0.0
+    goal_check_errors: int = 0
+    decision_ids_reused: int = 0
+    gate_internal: int = 0
+    void_failed: int = 0
+    void_refused: int = 0
+    settle_failed: int = 0
+    send_outcome: SendOutcome | None = None
 
 
 @dataclass(frozen=True)
@@ -522,6 +561,19 @@ class _Classified:
     submit: bool
     trigger: bool
     own_text: bool
+    reasons: tuple[str, ...] = ()
+    """The verdict's ask reasons, sorted: what a gated send's request shows ([V2.135] Q1)."""
+
+
+@dataclass(frozen=True)
+class _GatePass:
+    """Packet c2b O6, [V2.138] (2): one gate pass of a classified declared send: the request
+    asked about, and the pass's own ledger adapter and dispatch close (new for every pass)."""
+
+    classified: _Classified
+    request: GateRequest
+    ledger: GateRecordLedger
+    close: DispatchClose
 
 
 class _End(Exception):  # noqa: N818 - a control-flow signal, not an error
@@ -843,6 +895,11 @@ class _Run:
         """#525 CR-08: the claim kind that closed a page subgoal, when not navigated (step 4)."""
         self.claims_ended: set[str] = set()
         """[V2.103] Q14: the subgoals whose claims the loop guard ended (step 4)."""
+        self.consents = Consents()
+        """[V2.15] Q6: the task's yes answers, one per ask, each spent once (step 4)."""
+        self._muted: list[str] | None = None
+        """Packet c2b O12: while a gated send is classified again (`_quiet`), its refusals are
+        collected here instead of recorded."""
 
     # ---- the outcome ----------------------------------------------------------------------
 
@@ -944,6 +1001,15 @@ class _Run:
             send_conflicts=tuple(self.step4.send_conflicts.items()),
             latched_high=tuple(self.step4.latched_high.items()),
             commit_guards=tuple(self.commit_guards.items()),
+            asks=self.step4.asks,
+            ask_wait_s=self.step4.ask_wait_s,
+            goal_check_errors=self.step4.goal_check_errors,
+            decision_ids_reused=self.step4.decision_ids_reused,
+            gate_internal=self.step4.gate_internal,
+            void_failed=self.step4.void_failed,
+            void_refused=self.step4.void_refused,
+            settle_failed=self.step4.settle_failed,
+            send_outcome=self.step4.send_outcome,
         )
 
     def _cost(self) -> float | None:
@@ -986,6 +1052,8 @@ class _Run:
             )
             if token == UNNAMED_TARGET:  # [V2.103] Q13: a step 4 limit keeps its own token
                 return _End("blocked", Reason("commit_target_unnamed"))
+            if token == "done_other_content":  # noqa: S105 - [V2.103] Q13: its own token
+                return _End("blocked", Reason("done_other_content"))
             if token == "commit_undeclared":  # noqa: S105 - [V2.118] (10): never not_in_step
                 return _End("blocked", Reason("commit_undeclared"))
             if token == "no_strict_shape":  # noqa: S105 - [V2.129] (10), tester F1
@@ -998,6 +1066,8 @@ class _Run:
             return _End("blocked", Reason(token))
         if kind == "step" and token == UNNAMED_TARGET:
             return _End("blocked", Reason("commit_target_unnamed"))
+        if kind == "step" and token == "done_other_content":  # noqa: S105 - [V2.103] Q13
+            return _End("blocked", Reason("done_other_content"))
         if kind == "step" and token == "commit_undeclared":  # noqa: S105 - [V2.118] (10)
             return _End("blocked", Reason("commit_undeclared"))
         if kind == "step" and token == "no_strict_shape":  # noqa: S105 - [V2.129] (10)
@@ -1121,7 +1191,12 @@ class _Run:
         raise _End("cannot", Reason("page_not_ready"))
 
     def _wall_left(self) -> float:
-        return self.task.budgets.max_wall_s - (self.ports.clock() - self.started)
+        return self.task.budgets.max_wall_s - (self.ports.clock() - self.started) + self._waited()
+
+    def _waited(self) -> float:
+        """[V2.110] (10), [V2.135] Q7: the person's ask wait, outside the wall budget at step 4
+        only (0.0 at step 3, so its arithmetic is unchanged)."""
+        return self.step4.ask_wait_s if self.task.step == 4 else 0.0
 
     def _nothing_listed(self, observed: Observed) -> Observed:
         """[V2.42] RT-40: the model is never called on an empty listing. The load guard first,
@@ -1954,12 +2029,14 @@ class _Run:
         are 4c.4c2 ([V2.88] L7: the step 4 path never ends `commit_not_in_step`)."""
         action, element = classified.action, classified.element
         risk, submit, trigger = classified.risk, classified.submit, classified.trigger
-        if RISKS.index(risk) >= _R2:
+        gated = RISKS.index(risk) >= _R2
+        if gated:
             if self.task.step != 4:
                 raise _End("blocked", Reason("commit_not_in_step"))
             if not self._before_ask(action, element, observed):
                 return None
-            raise _End("blocked", Reason("ask_not_wired"))
+            if action.commit != "send":  # the caution routes are asked in 4c.4c2c
+                raise _End("blocked", Reason("ask_not_wired"))
         own_text = classified.own_text
         text = self._text(action)
         digest = None if action.text is None else self.ports.fact_of(action.text).digest
@@ -1974,7 +2051,10 @@ class _Run:
             self._pre_task_draft(element, observed)
         if self.task.step == 4 and element is not None and (clicked or submit):
             self._foreign_values(element, observed)
-        self._check_budgets()
+        if gated:
+            self._check_gate_budgets()
+        else:
+            self._check_budgets()
         if action.verb in TEXT_VERBS and element is not None:  # [V2.129] (6): before the port
             self._log_text(action, element, text)
         if action.verb in TEXT_VERBS and self._latch(action):  # whatever the type's result
@@ -1986,12 +2066,12 @@ class _Run:
             name="" if element is None else element.name,
             risk=risk,
             provenance=_provenance(action),
-            submit=submit,
+            submit=submit or gated,  # O21: a declared send's watch holds the full submit hold
             trigger=trigger,
             own_text=own_text,
             text=text,
         )
-        return self._dispatch(sent, element, observed, key)
+        return self._dispatch(sent, element, observed, key, classified if gated else None)
 
     def _verb_checks(
         self, action: ActionDoc, element: Element | None, listed: Observed, observed: Observed
@@ -2236,6 +2316,7 @@ class _Run:
             submit=verdict.submit,
             trigger=verdict.trigger,
             own_text=own_text,
+            reasons=tuple(sorted(verdict.reasons)),
         )
 
     def _step4_refused(  # noqa: PLR0913 - the action, its facts and the commit refusal's token
@@ -2460,6 +2541,275 @@ class _Run:
             return False
         return True
 
+    # ---- the gated send (4c.4c2b) -----------------------------------------------------------
+
+    def _step4_ports(self) -> Step4Ports:
+        ports = self.ports.step4
+        if ports is None:  # `run_task` refuses a step 4 task without them
+            raise AssertionError("step 4 ports")
+        return ports
+
+    def _gate_request(self, classified: _Classified, observed: Observed) -> GateRequest:
+        """[V2.135] Q1, Q4, packet c2b O6, E6: the one builder of a declared send's request, at
+        the ask and again on every recompute. The text is the content param's span text, from
+        the request (never a value read from the page, never a name); the target's role, name
+        and automation id (the click's button, or the composer an Enter goes to) and the
+        window title are page strings shown for identity; the reasons are the verdict's closed
+        tokens. Goal reasons never enter it (GC-18)."""
+        action, element = classified.action, classified.element
+        if element is None:
+            raise AssertionError("a gated send has a target")
+        (content,) = self._subgoal(action.subgoal).params.values()
+        return GateRequest(
+            action_key=self._step4_ports().ledger.key_for(action, element, text=None),
+            verb=action.verb,
+            commit=action.commit,
+            risk=classified.risk,
+            role=element.role,
+            name=element.name,
+            text=content.text,
+            text_from="request",
+            window=observed.snapshot.title,
+            submits_pending=True,
+            reasons=classified.reasons,
+            automation_id=element.automation_id,
+        )
+
+    def _gate_steps(
+        self,
+        pass_: _GatePass,
+        observed: Observed,
+        dispatch: Callable[[GateDecision], ActionResult],
+    ) -> GateSteps:
+        """The gate's world steps over the step 4 ports, bound to the observed window's handle.
+        The checks and the after-yes step are the same full recompute ([V2.136] Q2); the
+        admission takes the classified risk; the kill flag is the switch's read ([V2.135]
+        Q18)."""
+        step4 = self._step4_ports()
+        hwnd = observed.snapshot.hwnd
+        risk = pass_.request.risk
+        return GateSteps(
+            checks=lambda: self._recheck(pass_),
+            admit=lambda key: step4.ledger.admit(key, risk),
+            goal_check=self._goal_check,
+            ask=self._ask,
+            foreground_at_ask=lambda: step4.foreground(hwnd),
+            keys_released=step4.keys_released,
+            raise_window=lambda: step4.raise_window(hwnd),
+            after_yes=lambda: self._recompute(pass_),
+            ledger=pass_.ledger,
+            input_since_answer=step4.input_since_answer,
+            same_foreground=lambda: step4.same_foreground(hwnd),
+            killed=lambda: self.ports.interrupted() is not None,
+            dispatch=dispatch,
+        )
+
+    def _recheck(self, pass_: _GatePass) -> RefusalToken | None:
+        """[V2.136] Q2: the checks step: the full recompute must equal the request, else
+        `screen_changed_during_ask` (or a composer token, kept)."""
+        fresh = self._recompute(pass_)
+        if isinstance(fresh, GateRequest):
+            return None if fresh == pass_.request else "screen_changed_during_ask"
+        return fresh
+
+    def _recompute(self, pass_: _GatePass) -> GateRequest | RefusalToken:
+        """[V2.135] Q3, [V2.136] Q2, packet c2b O12: a fresh observe; the same RuntimeId once,
+        with the same role and name; the WHOLE classification again on that read (the commit
+        refusal, the latch, the re-rated verdict, the ask route, readiness, the send binding
+        and the composer re-read), with nothing counted or recorded (`_quiet`); then the
+        request rebuilt by the one builder. Any failure is `screen_changed_during_ask` (world,
+        no strike), except `composer_differs` and `composer_unreadable`, which keep their
+        tokens."""
+        first = pass_.classified
+        element = first.element
+        if element is None:
+            raise AssertionError("a gated send has a target")
+        fresh = self._observe()
+        found = [e for e in fresh.snapshot.elements if e.runtime_id == element.runtime_id]
+        same = len(found) == 1 and (found[0].role, normalise_name(found[0].name)) == (
+            element.role,
+            normalise_name(element.name),
+        )
+        if not same:
+            return "screen_changed_during_ask"
+        self.fresh = {}  # every value read again on this read
+        with self._quiet() as refused:
+            again = self._classify(first.action, found[0], fresh, own_text=first.own_text)
+            ready = again is not None and self._before_ask(again.action, again.element, fresh)
+        kept = [t for t in refused if t in ("composer_differs", "composer_unreadable")]
+        if kept:
+            return "composer_differs" if "composer_differs" in kept else "composer_unreadable"
+        if refused or again is None or not ready:
+            return "screen_changed_during_ask"
+        return self._gate_request(again, fresh)
+
+    @contextmanager
+    def _quiet(self) -> Iterator[list[str]]:
+        """Packet c2b O12: the classification run again leaves the task as it was: its
+        refusals are collected (`_refuse`, `_ready`), and every count, trace fact and record
+        it touches is put back."""
+        saved = (
+            copy.deepcopy(self.step4),
+            dict(self.commit_guards),
+            dict(self.submit_parents),
+            self.not_ready_streak,
+            self.own_send_field,
+            list(self.typed),
+            list(self.pending),
+            dict(self.turn.ratings),
+            copy.deepcopy(self.turn.facts),
+            self.undeclared_seen,
+        )
+        refused: list[str] = []
+        self._muted = refused
+        try:
+            yield refused
+        finally:
+            self._muted = None
+            (
+                self.step4,
+                self.commit_guards,
+                self.submit_parents,
+                self.not_ready_streak,
+                self.own_send_field,
+                self.typed,
+                self.pending,
+                self.turn.ratings,
+                self.turn.facts,
+                self.undeclared_seen,
+            ) = saved
+
+    def _goal_check(self, row: GoalRow) -> GoalChecked:
+        """[V2.110] (1), (4), [V2.113] (a), (c), packet c2b O10, O11: the goal check within the
+        calls left (none left: not run, `goal_not_run`); its calls and usage counted. A kill
+        goes up with its calls counted and nothing asked; an error that is not the model's
+        counts one call, makes the usage incomplete and ends `stopped/goal_check_error`."""
+        calls_left = self.task.budgets.max_model_calls - self.model_calls
+        try:
+            checked = goal_check_within(self._step4_ports().goal_check, row, calls_left=calls_left)
+        except PortInterrupted as exc:
+            made = calls_made(exc)
+            self.model_calls += made
+            if made:
+                self._spend(None)
+            raise
+        except Exception as exc:
+            self.model_calls += 1
+            self._spend(None)
+            self.step4.goal_check_errors += 1
+            raise _End("stopped", Reason("goal_check_error")) from exc
+        self.model_calls += checked.calls
+        if checked.calls:
+            self._spend(checked.usage)
+        return checked
+
+    def _ask(self, ask: Ask) -> str:
+        """[V2.110] (10), [V2.136] Q7, packet c2b O9: the person's wait, read on the ask-wait
+        clock around the ask, is summed (outside the wall budget at step 4); an answer that
+        came after `ASK_TIMEOUT_S` is `unanswered`."""
+        step4 = self._step4_ports()
+        self.step4.asks += 1
+        started = step4.ask_wait_clock()
+        try:
+            answer = step4.ask(ask)
+        finally:
+            waited = step4.ask_wait_clock() - started
+            self.step4.ask_wait_s += waited
+        return "unanswered" if waited > ASK_TIMEOUT_S else answer
+
+    def _gate_error(self, exc: SteerError) -> _End:
+        """[V2.99] (2), [V2.135] Q8, packet c2b O14: a decision id the ledger already holds ends
+        `blocked/decision_id_reused`; a yes that cannot be spent `stopped/gate_internal`; both
+        counted. Any other error goes up."""
+        if exc.code is ErrorCode.GATE_BLOCKED and exc.message == "decision_id_reused":
+            self.step4.decision_ids_reused += 1
+            return _End("blocked", Reason("decision_id_reused"))
+        if exc.code is ErrorCode.GATE_BLOCKED and exc.message == "yes_not_spendable":
+            self.step4.gate_internal += 1
+            return _End("stopped", Reason("gate_internal"))
+        raise exc
+
+    def _gate_end(
+        self, end: GateEnd, pass_: _GatePass, acts: Sequence[ActResult]
+    ) -> ActResult | None:
+        """Packet c2b O14, O15, [V2.98] A: after a dispatch call, the record's events are
+        closed once (a kill or a stopped retry after a call that sent nothing releases it).
+        Dispatched and delivered: the act, for the watch. Not delivered and released: the act,
+        refused `not_delivered`. Uncertain or unknown: the task ends `send_unverified`. A
+        refusal: recorded with its kind, or `blocked/wal_unavailable` when a void failed in
+        this pass ([V2.136] Q9). An end: its own reason; a kill by the switch's token."""
+        if acts and end.kind != "dispatched":
+            (pass_.close.killed if end.token == "killed" else pass_.close.stopped)()  # noqa: S105
+        closed = self._close_events(pass_) if acts else None
+        if end.kind == "dispatched":
+            act = acts[-1]
+            if closed is None or closed == "not_delivered":
+                self.step4.send_outcome = "not_dispatched" if closed else None
+                return act
+            self.step4.send_outcome = "unknown"
+            detail = act.action.evidence.get("detail")
+            if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
+                raise _End("stopped", Reason(detail))
+            raise _End("blocked", Reason("send_unverified"))
+        self.step4.send_outcome = "not_dispatched"
+        if end.kind == "refused":
+            if pass_.ledger.void_failed_this_pass:
+                raise _End("blocked", Reason("wal_unavailable"))
+            self._gate_refused(end.token, pass_)
+            return None
+        if end.token == "killed":  # noqa: S105 - [V2.135] Q18: the switch's own token
+            self._check_interrupt()
+            raise _End("stopped", Reason("killed"))
+        if end.token is None or end.status is None:
+            raise AssertionError("a gate end carries its token and status")
+        raise _End(end.status, GATE_ENDS[end.token])
+
+    def _gate_refused(self, token: str | None, pass_: _GatePass) -> None:
+        """Packet c2b O14, O16: a gate refusal with its kind; a done key split by the content
+        digest ([V2.93] Q6): the same text is `done_already` (a model fault), other text on the
+        same key `done_other_content` (a step limit with its own final token)."""
+        gate = pass_.classified
+        handle = self._handle_of(gate.element)
+        if token == "done_already":  # noqa: S105 - a refusal token
+            request = pass_.request
+            split, _kind = self._step4_ports().ledger.done_kind(
+                request.action_key, content=request.text
+            )
+            done: Step4Refusal | RefusalToken = (
+                "done_other_content" if split == "done_other_content" else "done_already"
+            )
+            self._refuse(done, subgoal=gate.action.subgoal, handle=handle)
+            return
+        refused = _gate_token(token)
+        kind = refusal_kind(refused, commit_on_row=False)
+        self._refuse(refused, subgoal=gate.action.subgoal, handle=handle, kind=kind)
+
+    def _close_events(self, pass_: _GatePass) -> str | None:
+        """[V2.98] A: the record's close from the dispatch calls' events; a ledger error ends
+        `blocked/wal_unavailable` (the settle then leaves it unknown or open), never a crash."""
+        try:
+            return pass_.close.close()
+        except WalError as exc:
+            raise _End("blocked", Reason("wal_unavailable")) from exc
+
+    def _close_sent(self, pass_: _GatePass, watched: Watched) -> NoReturn:
+        """[V2.135] Q5, packet c2b O22, the interim until 4c.4d: a delivered send's record
+        closes by `close_token` once the watch's hold ended, and the task ends at once
+        `blocked/send_unverified` (no model call after the dispatch; the latch stays)."""
+        outcome = close_token(watched.report, kind="commit", full_hold=watched.timed_out)
+        try:
+            pass_.close.close_effect(outcome)
+        except WalError as exc:
+            raise _End("blocked", Reason("wal_unavailable")) from exc
+        self.step4.send_outcome = "dispatched_not_confirmed"
+        raise _End("blocked", Reason("send_unverified"))
+
+    def _count_pass(self, pass_: _GatePass) -> None:
+        """[V2.138] (2): the pass's own ledger counts, summed into the step 4 outcome."""
+        self.step4.void_failed += pass_.ledger.void_failed
+        self.step4.void_refused += pass_.ledger.void_refused
+        self.step4.settle_failed += pass_.close.settle_failed
+
     def _ready(self, action: ActionDoc, observed: Observed) -> bool:
         """[V2.102] SC-10, [V2.103] Q6: the read the record's before would hold is a stable full
         read on a page neither young nor growing, else a world refusal, no strike, and a new
@@ -2468,6 +2818,9 @@ class _Run:
         if _complete(observed):
             self.not_ready_streak = 0
             return True
+        if self._muted is not None:  # a recompute (`_quiet`): a token, never a count or an end
+            self._refuse("before_not_ready")
+            return False
         self.not_ready_streak += 1
         self._refuse("before_not_ready", subgoal=action.subgoal)
         if self.not_ready_streak >= NOT_READY_LIMIT:
@@ -2830,11 +3183,64 @@ class _Run:
         element: Element | None,
         observed: Observed,
         key: ActionKey | None,
+        gate: _Classified | None = None,
     ) -> tuple[Observed, tuple[ActResult, EffectReport]] | None:
+        """The one place an action is sent ([V2.99] (3)). Packet c2b O5: a classified declared
+        send (`gate`) goes through `consent.gate_pass`, its dispatch the lambda below; the pass,
+        the watch and the record's close run inside the close's `settling` ([V2.138] (4))."""
         before = observed
         if element is not None:  # [V2.28] item 3: the target's own value, just before dispatch
             before = _with_value(observed, self._read_value(element, observed))
-        act = self._act(sent)
+        if gate is None:
+            return self._after_act(sent, element, observed, key, before=before, act=self._act(sent))
+        if element is None:
+            raise AssertionError("a gated send has a target")
+        request = self._gate_request(gate, observed)
+        step4 = self._step4_ports()
+        facts = RecordFacts(
+            subgoal=self._subgoal(gate.action.subgoal).id,
+            verb=sent.action.verb,
+            role=element.role,
+            before=observed.snapshot,
+            kind="commit",
+            content=request.text,
+        )
+        ledger = GateRecordLedger(step4.ledger, facts)  # [V2.138] (2): one adapter per pass
+        pass_ = _GatePass(gate, request, ledger, DispatchClose(step4.ledger, ledger))
+        acts: list[ActResult] = []
+        dispatch = pass_.close.dispatch(lambda _decision: self._act(sent, gated=acts).action)
+        steps = self._gate_steps(pass_, observed, dispatch)
+        try:
+            with pass_.close.settling():
+                try:
+                    end = gate_pass(
+                        request, steps, self.consents, task_id=self.task.id, goal=self.task.goal
+                    )
+                except SteerError as exc:
+                    raise self._gate_error(exc) from exc
+                act = self._gate_end(end, pass_, acts)
+                if act is None:
+                    return None
+                return self._after_act(
+                    sent, element, observed, key, before=before, act=act, gated=pass_
+                )
+        finally:
+            self._count_pass(pass_)
+
+    def _after_act(  # noqa: PLR0913 - the dispatch, its facts and what the act returned
+        self,
+        sent: Dispatch,
+        element: Element | None,
+        observed: Observed,
+        key: ActionKey | None,
+        *,
+        before: Observed,
+        act: ActResult,
+        gated: _GatePass | None = None,
+    ) -> tuple[Observed, tuple[ActResult, EffectReport]] | None:
+        """What follows an act: a takeover or nothing sent ends here; else the watch, and its
+        facts. A gated send closes its record at the end of the hold and ends the task
+        (`_close_sent`), never through the Enter table ([V2.135] Q5, O21)."""
         detail = act.action.evidence.get("detail")
         if isinstance(detail, str) and detail in TAKEOVER_TOKENS:
             # [V2.57] LW-05, [V2.58] (2): a person, or another Steer, before or during the input
@@ -2863,6 +3269,8 @@ class _Run:
         if element is not None:
             self.last_acted = _acted(element, observed)
         self._note(self._log_entry(sent, act, report))
+        if gated is not None:
+            self._close_sent(gated, watched)
         owner = sent.action.subgoal
         if owner is not None and sent.action.verb in VERIFYING_VERBS and act.read_back is True:
             self.verified_at[owner] = self.turn.number  # [V2.85] (i): the last one
@@ -2993,13 +3401,18 @@ class _Run:
             return
         turns[-1] = replace(turns[-1], acted=turns[-1].acted | {target})
 
-    def _act(self, sent: Dispatch) -> ActResult:
+    def _act(self, sent: Dispatch, *, gated: list[ActResult] | None = None) -> ActResult:
         """[V2.25] (c): one local retry when nothing was sent, under the same decision, unless
-        the person stopped the task in between (RT-15)."""
-        self.dispatched.append(sent)  # before the call: an act that raises may still have landed
-        self._mark_acted(sent.action.target)
+        the person stopped the task in between (RT-15). Packet c2b O13: a gated send (`gated`
+        collects each call's result) never retries here: the gate's own retry is the only one,
+        on the same `Dispatch`, one entry in `dispatched` per pass."""
+        if not gated:  # before the call: an act that raises may still have landed
+            self.dispatched.append(sent)
+            self._mark_acted(sent.action.target)
         act = self.ports.act(sent)
-        if may_retry(risk=sent.risk, verified=False, report=None, act=act.action):
+        if gated is not None:
+            gated.append(act)
+        elif may_retry(risk=sent.risk, verified=False, report=None, act=act.action):
             self._check_interrupt()
             act = self.ports.act(sent)
         result = "skipped" if act.action.skipped else act.delivery.value
@@ -3124,6 +3537,9 @@ class _Run:
         refusal also attaches to the refused action's subgoal and stands until it is proven.
         [V2.85] (iv): the history shows `cause`, the act's own closed detail, in place of the
         broader `not_delivered` when code knows one; the kind and the counts stay the token's."""
+        if self._muted is not None:  # a recompute (`_quiet`): collected, never recorded
+            self._muted.extend(tokens)
+            return
         derived, token = refusal_of(tokens)
         if kind is None or len(tokens) != 1:
             kind = derived  # [V2.88] L8: a one-token refusal may carry its own kind
@@ -3154,7 +3570,7 @@ class _Run:
         now = self.ports.clock()
         age = now - since
         age = age if math.isfinite(age) and age > 0 else 0.0
-        wall_left = self.task.budgets.max_wall_s - (now - self.started)
+        wall_left = self.task.budgets.max_wall_s - (now - self.started) + self._waited()
         return max(0.0, min(LOAD_GUARD_S - age, wall_left))
 
     def _hold(self, observed: Observed) -> Observed | None:
@@ -3262,7 +3678,22 @@ class _Run:
             actions=len(self.dispatched),
             model_calls=self.model_calls,
             cost_usd=self._cost(),
-            wall_s=self.ports.clock() - self.started,
+            wall_s=self.ports.clock() - self.started - self._waited(),
+            tokens=self.tokens,
+        )
+        hit = budget_hit(self.task.budgets, used)
+        if hit is not None:
+            raise _End("paused", Reason(hit))
+
+    def _check_gate_budgets(self) -> None:
+        """[V2.110] (4), [V2.135] Q7: before a gated send, every budget but the model-call cap
+        (cost and tokens before the goal call: a hit pauses, no call, no ask); with no call left
+        the goal check is not run and the ask says so."""
+        used = Usage(
+            actions=len(self.dispatched),
+            model_calls=0,
+            cost_usd=self._cost(),
+            wall_s=self.ports.clock() - self.started - self._waited(),
             tokens=self.tokens,
         )
         hit = budget_hit(self.task.budgets, used)
@@ -3455,6 +3886,14 @@ def _ask_route(action: ActionDoc, verdict: RiskVerdict) -> AskRoute | None:
         if not stated or verdict.submit or verdict.submit_parent is not None:
             return None
     return route
+
+
+def _gate_token(token: str | None) -> RefusalToken:
+    """A gate refusal's token as the closed set it is (`consent.RefusalToken`)."""
+    for word in get_args(RefusalToken):
+        if word == token:
+            return word  # type: ignore[no-any-return]  # get_args: the Literal's own strings
+    raise AssertionError("a gate refusal carries a refusal token")
 
 
 def _landmark_at(observed: Observed, field: RuntimeId) -> RuntimeId | NoLandmark | None:

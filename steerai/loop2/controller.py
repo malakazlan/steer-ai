@@ -280,7 +280,13 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "longer holds, or could not be read as, the text you typed; nothing was sent. "
         "refused:before_not_ready: the page was still loading; try again once it settles. "
         "refused:commit_target_unnamed: the element has no name, so it cannot be used for a "
-        "send.\n",
+        "send. A declared send is asked of the person first; a no ends the task. "
+        "refused:done_already: that send was already made; never send it again. "
+        "refused:done_other_content: that control already sent other text; stop with blocked. "
+        "refused:screen_changed_during_ask, refused:not_foreground, refused:keys_held: the "
+        "page or the window changed, or a key was still held, while the person was asked; "
+        "nothing was sent; declare the send again to be asked again. focus_would_activate: a "
+        "focus there would have pressed a control; nothing was sent.\n",
     ),
 )
 """The decide rules' step 4 substitutions (controller-s4-1, step 4b): the content_present
@@ -292,7 +298,8 @@ loop guard's `claims_ended` and the strict tier's results, once the runner impor
 [V2.105] CR-06 (still controller-s4-1): names equal to the param, and `not_settled`.
 [V2.108] (still controller-s4-1, nothing ran on it): type the text of a send last (while it is
 pending only a type, a focus, a scroll or a wait goes out). 4c.4c1 (still controller-s4-1): the
-commit refusal's model faults, once the runner calls `consent.commit_refusal`."""
+commit refusal's model faults, once the runner calls `consent.commit_refusal`. 4c.4c2b (still
+controller-s4-1, nothing ran on it): the ask, and the gate's refusals the model can see."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
 
 
