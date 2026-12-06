@@ -15,6 +15,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
 
+from steerai.action.dispositions import ActionResult
 from steerai.loop2.claims import Phase
 from steerai.loop2.decision import ActionDoc
 from steerai.orchestrator.contracts import GateDecision, Risk, Target
@@ -111,6 +112,13 @@ UNNAMED_TARGET: Final = "commit_target_unnamed"
 """[V2.93] Q2: the limit token for a target with no name; the runner counts it."""
 KEY_PARAMS: Final = ("text", "key", "option")
 """[V2.17] item 6: the params a v2 key covers; never the subgoal or the commit."""
+
+
+def executed_step(result: ActionResult) -> bool:
+    """[V2.147], [V2.163]: the result holds an executed step (any whose outcome is not
+    `skipped`: a pattern call, a key or a button event was attempted). The one predicate of the
+    act port's before-send stop and the dispatch close's stepped event."""
+    return any(step.outcome != "skipped" for step in result.steps)
 
 
 def unnamed(name: str) -> bool:

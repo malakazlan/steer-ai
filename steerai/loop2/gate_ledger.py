@@ -22,7 +22,7 @@ from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.gate_key import KEY_ALREADY_ARMED
 from steerai.loop2.loop import ArmKeyPort, Step4Ledger
-from steerai.loop2.record import DispatchEvent, Kind, V2Record, close_dispatch
+from steerai.loop2.record import DispatchEvent, Kind, V2Record, close_dispatch, executed_step
 from steerai.loop2.wal import WalError
 from steerai.orchestrator.contracts import GateDecision
 from steerai.world.model import Snapshot
@@ -239,7 +239,7 @@ class DispatchClose:
         choose that sent Expand and Collapse) is `not_delivered_stepped`, which closes
         `unknown`; it is released only when its result carries no executed step."""
         event = DELIVERY_EVENTS[result.delivery]
-        stepped = any(step.outcome != "skipped" for step in result.steps)
+        stepped = executed_step(result)
         if event == "not_delivered" and stepped and self._gate.kind == "caution":
             return "not_delivered_stepped"
         return event

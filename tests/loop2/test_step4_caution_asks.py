@@ -758,3 +758,27 @@ def test_the_state_verb_record_is_written_of_kind_caution(tmp_path: Path) -> Non
     (entry,) = gate.ledger.inner._state.entries
     gate.ledger.inner.close()
     assert (entry.record.kind, entry.record.verb, entry.record.digest) == ("caution", "check", None)
+
+
+# ---- the principal's note on #549: one 'executed step' predicate -------------------------------
+
+
+def test_one_executed_step_predicate_serves_the_act_port_and_the_dispatch_close() -> None:
+    import ast  # noqa: PLC0415 - one test
+    import inspect  # noqa: PLC0415
+
+    from steerai.loop2 import act_port, gate_ledger, record  # noqa: PLC0415
+
+    assert record.executed_step(_choose_failed(*EXPANDED)) is True
+    assert record.executed_step(_choose_failed()) is False
+    skipped = Step("AlreadyInState", "none", "skipped")
+    assert record.executed_step(_choose_failed(skipped)) is False
+    for module in (act_port, gate_ledger):
+        tree = ast.parse(inspect.getsource(module))
+        defined = {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)}
+        called = {
+            n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Name)
+        }  # fmt: skip
+        assert "executed_step" in called, module.__name__
+        assert not {"_executed_step", "executed_step"} & defined, module.__name__
