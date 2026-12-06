@@ -56,9 +56,12 @@ def _record(key: str = "click:Button:Go", phase: str = "acting") -> V2Record:
 
 def _armed(record: V2Record | None = None) -> GateKeys:
     keys = GateKeys(_key_of)
-    keys.arm(_record() if record is None else record)
+    keys.arm(_record() if record is None else record, checked_at=CHECKED)
     return keys
 
+
+CHECKED = 5.0
+"""The instant of the gate's last input check, on the act port's clock."""
 
 LEFT = ActionResult("click", Delivery.NOT_DELIVERED, code=ErrorCode.ELEMENT_NOT_FOUND)
 """Nothing sent, a retry code, no step tried: the gate's retry follows."""
@@ -91,7 +94,7 @@ def test_an_unkeyable_target_refuses() -> None:
 def test_only_an_acting_record_arms() -> None:
     keys = GateKeys(_key_of)
     with pytest.raises(ValueError, match="acting"):
-        keys.arm(_record(phase="written"))
+        keys.arm(_record(phase="written"), checked_at=CHECKED)
     assert keys.take(_sent(), SEND) is False
 
 
@@ -152,7 +155,7 @@ def test_a_result_reported_without_a_take_allows_nothing() -> None:
 
 def test_arming_again_binds_the_new_record_only() -> None:
     keys = _armed(_record(key="click:Button:Other"))
-    keys.arm(_record())
+    keys.arm(_record(), checked_at=CHECKED)
     assert keys.take(_sent(), SEND) is True
 
 
@@ -167,3 +170,27 @@ def test_the_task_key_is_the_arming_port() -> None:
     port: ArmKeyPort = GateKeys(_key_of)  # mypy checks the structure here
     assert "gate_key" in {f.name for f in dataclasses.fields(Step4Ports)}
     assert callable(port.arm)
+
+
+# ---- [V2.158] (1): input since the gate's last check ------------------------------------------
+
+
+def test_input_at_or_before_the_gates_check_is_not_since_it() -> None:
+    keys = _armed()
+    assert keys.input_after_check(CHECKED - 0.3) is False
+    assert keys.input_after_check(CHECKED) is False
+
+
+def test_input_after_the_gates_check_is_since_it() -> None:
+    assert _armed().input_after_check(CHECKED + 0.001) is True
+
+
+def test_with_no_key_armed_any_input_counts() -> None:
+    """Fail closed: no instant to compare with."""
+    assert GateKeys(_key_of).input_after_check(-1e9) is True
+
+
+def test_a_key_armed_with_no_check_counts_any_input() -> None:
+    keys = GateKeys(_key_of)
+    keys.arm(_record(), checked_at=None)
+    assert keys.input_after_check(-1e9) is True

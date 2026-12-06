@@ -83,6 +83,7 @@ DYNAMIC = Counter(
         ("loop2/act_port.py", "ActPort._boundary", "tap"): 1,  # `GuardDesk.tap_refusal`
         ("loop2/act_port.py", "ActPort._physical_send", "detail"): 1,
         ("loop2/act_port.py", "ActPort._idle_now", "self._desk.takeover_token()"): 1,
+        ("loop2/act_port.py", "ActPort._input_since_check", "self._desk.takeover_token()"): 1,
         ("loop2/act_port.py", "ActPort._wait_for_idle", "detail"): 1,  # wall_budget, takeover
         ("loop2/act_port.py", "ActPort._act_once", "refused.detail"): 1,
         ("loop2/act_port.py", "ActPort._take_key", "GATE_UNBOUND"): 1,  # c2d O32

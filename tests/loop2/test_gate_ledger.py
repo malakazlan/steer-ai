@@ -620,10 +620,29 @@ def test_a_settle_disarms_the_key(ledger: SpyLedger) -> None:
 
 
 def test_the_effect_close_disarms_the_key(ledger: SpyLedger) -> None:
-    gate, keys, decision = _armed(ledger)
+    gate, keys, _decision = _armed(ledger)
     closer = DispatchClose(ledger, gate)
     closer.dispatch(lambda _d: RESULTS["delivered_verified"])(_yes(ledger))
     assert closer.close() is None
-    keys.arm(ledger.record_for(decision.decision_id))  # re-armed, as a fault would
+    assert keys.armed is True  # left acting for the runner's single close
     closer.close_effect("delivered")
-    assert keys.take(_send(ledger), SEND) is False
+    assert keys.armed is False
+
+
+def test_the_key_carries_the_gates_last_clean_input_check(ledger: SpyLedger) -> None:
+    """[V2.158] (1): the instant of the last input check that found none before the acting
+    mark is the key's; input after it refuses the act."""
+    keys = _keys(ledger)
+    gate = GateRecordLedger(ledger, FACTS, keys)
+    decision = _yes(ledger)
+    assert gate.write_ahead(decision) is True
+    gate.note_input_checked(3.0)
+    gate.note_input_checked(7.0)
+    assert gate.mark_acting(decision) is True
+    assert keys.input_after_check(6.9) is False
+    assert keys.input_after_check(7.1) is True
+
+
+def test_with_no_input_check_noted_any_input_refuses(ledger: SpyLedger) -> None:
+    _gate, keys, _decision = _armed(ledger)
+    assert keys.input_after_check(-1e9) is True

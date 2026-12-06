@@ -58,6 +58,7 @@ class GateRecordLedger:
         self._ledger = ledger
         self._facts = facts
         self._keys = keys
+        self._input_checked: float | None = None
         self._acting: V2Record | None = None
         self._written: V2Record | None = None
         self._dispatch_called = False
@@ -87,6 +88,11 @@ class GateRecordLedger:
         """The record this adapter marked acting, until an outcome of it was written: a void,
         a dispatch close, or a settle ([V2.138] (3)). None also before the acting mark."""
         return self._acting
+
+    def note_input_checked(self, at: float) -> None:
+        """[V2.158] (1): the gate's input check that began at `at` (the act port's clock) found
+        no input since the answer; the key armed next carries the latest such instant."""
+        self._input_checked = at
 
     def note_dispatch_call(self) -> None:
         """[V2.138] (1): a dispatch call is being made for the record; from here on the
@@ -152,7 +158,8 @@ class GateRecordLedger:
         except WalError:
             return False
         self._written = None
-        self._keys.arm(self._acting)  # c2d O32: only now may the act port send it
+        # c2d O32: only now may the act port send it; [V2.158] (1) with the last clean check
+        self._keys.arm(self._acting, checked_at=self._input_checked)
         return True
 
     def void(self, decision: GateDecision) -> None:

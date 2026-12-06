@@ -54,6 +54,9 @@ class GateKeys:
         """The ledger's action key for an action on its resolved target (`Step4Ledger.key_for`
         with no resolved text, as the runner's request is keyed); ValueError when unkeyable."""
         self._record: V2Record | None = None
+        self._checked_at: float | None = None
+        """[V2.158] (1): the instant of the gate's last input check that found none, on the act
+        port's clock; None when the adapter saw no check (then any input refuses)."""
         self._takes = 0
         self._retry = False
 
@@ -62,19 +65,31 @@ class GateKeys:
         """A key is armed (it may be taken already): from `arm` until `disarm`."""
         return self._record is not None
 
-    def arm(self, record: V2Record) -> None:
-        """Binds a fresh key to `record`, which the adapter has just marked `acting`; any
-        earlier key is gone. ValueError for a record in another phase."""
+    def arm(self, record: V2Record, *, checked_at: float | None) -> None:
+        """Binds a fresh key to `record`, which the adapter has just marked `acting`, with the
+        instant of the gate's last clean input check (`checked_at`). ValueError for a record in
+        another phase."""
         if record.phase != "acting":
             raise ValueError("only an acting record arms the act port's key")
         self._record = record
+        self._checked_at = checked_at
         self._takes = 0
         self._retry = False
 
     def disarm(self) -> None:
         """The record has an outcome (a void, a close, a settle): nothing acts under it."""
         self._record = None
+        self._checked_at = None
         self._retry = False
+
+    def input_after_check(self, last_input: float) -> bool:
+        """[V2.158] (1), AG-01, AG-19: the person's last input (the monitor's, on the act
+        port's clock) came after the gate's last clean input check; True also with no key or
+        no check to compare with (fail closed). Input before the check, the answer key among
+        it, never counts here: the gate judged it ([V2.90] (3))."""
+        if self._record is None or self._checked_at is None:
+            return True
+        return last_input > self._checked_at
 
     def take(self, dispatch: Dispatch, target: Element) -> bool:
         """True when this act may go: a key armed for exactly the dispatch's action key on

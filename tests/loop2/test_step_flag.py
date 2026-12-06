@@ -329,8 +329,8 @@ class _Ledger:
 
 
 class _NeverKey:
-    def arm(self, record: V2Record) -> None:
-        _never(record)
+    def arm(self, record: V2Record, *, checked_at: float | None) -> None:
+        _never(record, checked_at)
 
     def disarm(self) -> None:
         _never()

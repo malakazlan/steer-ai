@@ -83,7 +83,7 @@ def test_an_adapter_that_never_arms_sends_nothing(
 ) -> None:
     """With the arming taken out, the second layer refuses the send before it reaches the
     world; the record is released (nothing was sent)."""
-    monkeypatch.setattr("steerai.loop2.gate_key.GateKeys.arm", lambda _self, _record: None)
+    monkeypatch.setattr("steerai.loop2.gate_key.GateKeys.arm", lambda _self, _record, **_kw: None)
     gate = _enter(tmp_path)
     outcome = runner.run_task(_task(), gate.full())
     assert _sends(gate.world) == []

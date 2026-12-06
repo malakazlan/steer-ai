@@ -313,9 +313,9 @@ class ActPort:
     def _boundary(self, *, physical: bool) -> None:
         """v1's `_boundary` before anything that sends: for physical input the tap refusal
         first, then the idle rule, then a fresh look when it waited (AP-03, AP-30); a refusal
-        raises `_Refused`, a kill `PortInterrupted`. [V2.141] SA-01: a gated act never waits:
-        input inside the idle window refuses it at once with its class (the gate checked the
-        input since the answer; a wait here would undo that and send after it)."""
+        raises `_Refused`, a kill `PortInterrupted`. [V2.141] SA-01, [V2.158] (1): a gated act
+        never waits and never judges the idle window: input since the gate's last check refuses
+        it at once with its class (a wait here would undo the gate's check and send after it)."""
         if physical:
             tap = self._desk.tap_refusal()
             if tap is not None:
@@ -324,7 +324,7 @@ class ActPort:
                 )
                 raise _Refused(code, tap)
         if self._gated:
-            self._idle_now()
+            self._input_since_check()
             return
         if not self._wait_for_idle():
             return
@@ -341,7 +341,21 @@ class ActPort:
         the idle wait and the resolve; then one last look at the switch and the person's input,
         so input during the probe's wait refuses the act."""
         self._desk.prove_hooks()
-        self._idle_now()
+        if self._gated:
+            self._input_since_check()
+        else:
+            self._idle_now()
+
+    def _input_since_check(self) -> None:
+        """[V2.158] (1), AG-01, AG-19: a gated act never judges the rolling idle window: the
+        switch, then any input after the gate's last clean input check (the key's instant)
+        refuses at once with the input's class; nothing waits."""
+        token = self._interrupted()
+        if token is not None:
+            raise PortInterrupted(token)
+        if self._keys is None or self._keys.input_after_check(self._desk.last_input()):
+            raise _Refused(ErrorCode.GATE_PENDING_USER, self._desk.takeover_token())
+        self._desk.idle_checked()
 
     def _idle_now(self) -> None:
         """The switch, then the person idle `IDLE_S` now, with no wait: else refused with the

@@ -109,9 +109,13 @@ def _enter() -> Dispatch:
     return _dispatch("press", FIELD, risk="R2", key="Enter")
 
 
-def _armed_rig(sent: Dispatch, target: Element, **kw: object) -> tuple[Rig, GateKeys]:
+def _armed_rig(
+    sent: Dispatch, target: Element, *, checked_at: float = -50.0, **kw: object
+) -> tuple[Rig, GateKeys]:
+    """A rig whose key is armed for `sent` on `target`; `checked_at` is the instant of the
+    gate's last input check (the fake desk's person last acted at -100 unless set)."""
     rig, keys = _rig(**kw)  # type: ignore[arg-type]  # the rig's own keywords
-    keys.arm(_record(_key(sent, target)))
+    keys.arm(_record(_key(sent, target)), checked_at=checked_at)
     return rig, keys
 
 
@@ -138,7 +142,7 @@ def test_an_armed_key_lets_one_act_through_and_is_spent() -> None:
 
 def test_a_key_armed_for_another_action_key_is_unbound() -> None:
     rig, keys = _rig(semantic=Executor(ok("click")))
-    keys.arm(_record("click:None:Button:Other"))
+    keys.arm(_record("click:None:Button:Other"), checked_at=-50.0)
     result = rig.port.act(_send())
     assert _refused(result, ErrorCode.GATE_BLOCKED, GATE_UNBOUND)
     assert _nothing_executed(rig)
@@ -214,17 +218,28 @@ def test_with_no_keys_step_3_still_refuses_a_commit(risk: str) -> None:
     assert s.calls == []
 
 
-# ---- SA-01: a gated act never waits out the person's input ---------------------------------------
+# ---- [V2.158] (1), AG-01, AG-19: input since the gate's last check, never a rolling window ----
+
+
+def test_the_answer_key_before_the_gates_check_does_not_refuse() -> None:
+    """The person's answer keystroke 0.3 s before the gate's input check, none after: the act
+    goes, with no wait (the rolling window would have refused it)."""
+    sent = _send()
+    rig, _keys = _armed_rig(
+        sent, GO, semantic=Executor(ok("click")), desk=Desk(last_input=-0.3), checked_at=0.0
+    )
+    assert rig.port.act(sent).delivery is Delivery.DELIVERED_VERIFIED
+    assert rig.clock.pauses == []
+    assert rig.world.looks == 0
 
 
 @pytest.mark.parametrize("who", ["takeover", "other_steer_input"])
-def test_input_inside_the_idle_window_refuses_a_gated_act_at_once(who: str) -> None:
-    """The answer keystroke itself, still inside the idle window, refuses too: the port never
-    waits it out and sends ([V2.141] SA-01)."""
+def test_input_after_the_gates_check_refuses_at_once(who: str) -> None:
     sent = _send()
-    desk = Desk(last_input=-(IDLE_S / 2))
+    desk = Desk(last_input=0.1)
     desk.who = who
-    rig, _keys = _armed_rig(sent, GO, semantic=Executor(ok("click")), desk=desk)
+    rig, _keys = _armed_rig(sent, GO, semantic=Executor(ok("click")), desk=desk, checked_at=0.0)
+    rig.clock.now = 0.2
     result = rig.port.act(sent)
     assert _refused(result, ErrorCode.GATE_PENDING_USER, who)
     assert _nothing_executed(rig)
@@ -232,9 +247,24 @@ def test_input_inside_the_idle_window_refuses_a_gated_act_at_once(who: str) -> N
     assert rig.world.looks == 0
 
 
-def test_a_gated_physical_act_refuses_input_after_its_tap_check() -> None:
+def test_input_long_before_the_port_but_after_the_gates_check_refuses() -> None:
+    """More than `IDLE_S` between the gate's check and the port's, with input in between: a
+    rolling window would have missed it."""
+    sent = _send()
+    rig, _keys = _armed_rig(
+        sent, GO, semantic=Executor(ok("click")), desk=Desk(last_input=1.0), checked_at=0.0
+    )
+    rig.clock.now = 1.0 + 2 * IDLE_S
+    assert _refused(rig.port.act(sent), ErrorCode.GATE_PENDING_USER, "takeover")
+    assert _nothing_executed(rig)
+
+
+def test_a_gated_physical_act_reads_the_tap_then_input_since_the_check() -> None:
     sent = _enter()
-    rig, _keys = _armed_rig(sent, FIELD, physical=Executor(ok("press")), desk=Desk(last_input=0.0))
+    rig, _keys = _armed_rig(
+        sent, FIELD, physical=Executor(ok("press")), desk=Desk(last_input=0.5), checked_at=0.0
+    )
+    rig.clock.now = 0.6
     result = rig.port.act(sent)
     assert _refused(result, ErrorCode.GATE_PENDING_USER, "takeover")
     assert rig.desk.taps == 1
@@ -242,21 +272,13 @@ def test_a_gated_physical_act_refuses_input_after_its_tap_check() -> None:
     assert rig.clock.pauses == []
 
 
-def test_a_gated_fallback_never_waits_either() -> None:
+def test_input_during_the_semantic_call_stops_the_gated_fallback() -> None:
     sent = _send()
     rig, _keys = _armed_rig(sent, GO, semantic=Executor(NO_INVOKE), physical=Executor(ok("click")))
-    rig.semantic.during = lambda: setattr(rig.desk, "last", rig.clock.now)  # a key mid-call
+    rig.semantic.during = lambda: setattr(rig.desk, "last", rig.clock.now + 0.01)
     result = rig.port.act(sent)
     assert _refused(result, ErrorCode.GATE_PENDING_USER, "takeover")
     assert rig.physical.calls == []
-    assert rig.clock.pauses == []
-
-
-def test_an_idle_person_lets_a_gated_act_go_with_no_fresh_look() -> None:
-    sent = _send()
-    rig, _keys = _armed_rig(sent, GO, semantic=Executor(ok("click")), desk=Desk(last_input=-IDLE_S))
-    assert rig.port.act(sent).delivery is Delivery.DELIVERED_VERIFIED
-    assert rig.world.looks == 0
     assert rig.clock.pauses == []
 
 

@@ -46,6 +46,7 @@ from steerai.loop2.consent import (
     GateRequest,
     GateSteps,
     GoalRow,
+    InputClass,
     RefusalToken,
     answers,
     commit_refusal,
@@ -2624,11 +2625,22 @@ class _Run:
             raise_window=lambda: step4.raise_window(hwnd),
             after_yes=lambda: self._recompute(pass_),
             ledger=pass_.ledger,
-            input_since_answer=step4.input_since_answer,
+            input_since_answer=lambda: self._input_checked(pass_),
             same_foreground=lambda: step4.same_foreground(hwnd),
             killed=lambda: self.ports.interrupted() is not None,
             dispatch=dispatch,
         )
+
+    def _input_checked(self, pass_: _GatePass) -> InputClass | None:
+        """The gate's input check; [V2.158] (1): when it finds none, its start on the loop's
+        clock (the act port's, the one the monitor's last input is compared on) is noted on
+        the pass's adapter, so the armed key refuses only input after it. Read before the
+        monitor, so input during the read counts as after."""
+        at = self.ports.clock()
+        who = self._step4_ports().input_since_answer()
+        if who is None:
+            pass_.ledger.note_input_checked(at)
+        return who
 
     def _recheck(self, pass_: _GatePass) -> RefusalToken | None:
         """[V2.136] Q2: the checks step: the full recompute must equal the request, else
