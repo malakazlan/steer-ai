@@ -102,12 +102,13 @@ TICK_MASK: Final = 0xFFFF_FFFF
 @dataclass(frozen=True)
 class After:
     """One read after the send: `at_ms` from the send moment; `observed` None when the read
-    failed (`error` its token); the composer's value read live (None: unread or gone); the
-    acting patterns read live on that read's equal-named new elements (missing: unread)."""
+    failed (`error` its token); the composer's text read live (`composer_read`; None: unread
+    or gone), in memory only; the acting patterns read live on that read's equal-named new
+    elements (missing: unread)."""
 
     at_ms: int
     observed: Observed | None
-    composer_filled: bool | None
+    composer_text: str | None
     patterns: Mapping[RuntimeId, frozenset[str] | None] = field(default_factory=dict)
     error: str | None = None
 
@@ -136,6 +137,9 @@ class SendReads:
     control: ControlMark | None = None
     composer_editable: bool | None = None
     text_read: TextRead = "value"
+    empty_text: str | None = None
+    """[V2.140]: the composer's text at hotkey 1 (`composer_read`), in memory only."""
+    empty_text_read: TextRead = "unread"
     """[V2.139] (5): which read gave `text` (`value`, `text_pattern`) or that neither did."""
     hold_ms: int = WINDOW_MS
     inputs_after_arm: int = 0
@@ -153,7 +157,7 @@ class Taken:
 
     tick: int
     observed: Observed | None
-    filled: bool | None
+    composer_text: str | None
     patterns: Mapping[RuntimeId, frozenset[str] | None]
     error: str | None = None
 
@@ -210,7 +214,7 @@ class SendWindow:
             since = _since(t.tick, self.send_tick)
             if since is None or since > self._hold:
                 continue
-            out.append(After(since, t.observed, t.filled, t.patterns, error=t.error))
+            out.append(After(since, t.observed, t.composer_text, t.patterns, error=t.error))
         return out
 
 
@@ -219,6 +223,38 @@ def _since(tick: int, origin: int) -> int | None:
     `origin`."""
     gap = (tick - origin) & TICK_MASK
     return None if gap >= 2**31 else gap
+
+
+def composer_read(value: str | None, text: str | None) -> tuple[str | None, TextRead]:
+    """[V2.140]: the composer's text as read at hotkey 1 and after the send, blank kept: the
+    Value when it holds text, else the Text pattern's text, else a blank Value or a blank
+    Text-pattern text; None when neither was read."""
+    if value is not None and comparable(value):
+        return value, "value"
+    if text is not None and comparable(text):
+        return text, "text_pattern"
+    if value is not None:
+        return value, "value"
+    if text is not None:
+        return text, "text_pattern"
+    return None, "unread"
+
+
+def composer_state(now: str | None, empty: str | None, sent: str) -> str:
+    """[V2.140]: the composer after the send against its own empty state: `empty` when its text
+    is blank or equals the empty-state text, `filled` when it equals the sent text, `other`
+    otherwise (the equality match's folding); `unread` when it was not read."""
+    if now is None:
+        return "unread"
+    if not comparable(now) or (empty is not None and name_matches(now, empty, scoped=True)):
+        return "empty"
+    return "filled" if name_matches(now, sent, scoped=True) else "other"
+
+
+def _empty_token(empty: str | None) -> str:
+    if empty is None:
+        return "unread"
+    return "nonblank" if comparable(empty) else "blank"
 
 
 def composer_text(value: str | None, text: str | None) -> tuple[str | None, TextRead]:
@@ -308,7 +344,12 @@ def _record(reads: SendReads) -> dict[str, Any]:  # Any: JSON
     text = reads.text
     if text is None or not comparable(text):
         return out | {
-            "text": {"error": "text_unread", "read": "unread"},
+            "text": {
+                "error": "text_unread",
+                "read": "unread",
+                "read_at_empty": reads.empty_text_read,
+                "empty_text": _empty_token(reads.empty_text),
+            },
             "timing": {"error": "text_unread"},
             "final": {"error": "text_unread"},
             "first_match": None,
@@ -316,11 +357,13 @@ def _record(reads: SendReads) -> dict[str, Any]:  # Any: JSON
     words = text.split()
     out["text"] = {
         "read": reads.text_read,
+        "read_at_empty": reads.empty_text_read,
+        "empty_text": _empty_token(reads.empty_text),
         "words": len(words),
         "url": any("://" in w or w.startswith("www.") for w in words),
     }
     digest = composer_digest(reads.empty.snapshot, reads.composer)
-    timing = _guarded(lambda: _timing(reads.before, afters, text, mark, reads.hold_ms))
+    timing = _guarded(lambda: _timing(reads, afters, text, mark))
     out["timing"] = timing
     first = timing.get("first_equal_ms")
     hit = next((i for i, a in enumerate(afters) if a.at_ms == first), None)
@@ -400,7 +443,9 @@ def _pair(
         "bubbles": bubbles[:MAX_BUBBLES],
         "equal": _equal(bubbles, matches, by_id, reads.composer),
         "other": _other(scope, matches, by_id, old, reads.composer),
-        "composer": _composer(reads, now, last.composer_filled, old, digest),
+        "composer": _composer(
+            reads, now, composer_state(last.composer_text, reads.empty_text, text), old, digest
+        ),
         "visibility": _visibility(scope, old),
         "landmarks": _landmarks(before, now, mark),
         "window": _window(before, afters, reads.composer),
@@ -658,12 +703,13 @@ def _shows(element: Element) -> bool:
 def _composer(
     reads: SendReads,
     now: Observed,
-    filled: bool | None,
+    read: str,
     old: Mapping[RuntimeId, Element],
     digest: str | None,
 ) -> dict[str, Any]:  # Any: JSON
-    """Item 4: the composer's state read live, whether its subtree is back to the digest
-    recorded empty (the placeholder's return, [V2.102] SC-22), and a re-mount."""
+    """Item 4: the composer's state read live against its empty state ([V2.140]); back to
+    empty when it reads empty, else when its subtree is back to the digest recorded empty (the
+    placeholder's return, [V2.102] SC-22); and a re-mount."""
     snapshot = now.snapshot
     listed = _by_rid(snapshot, reads.composer) is not None
     by_id = {e.id: e for e in snapshot.elements}
@@ -684,12 +730,13 @@ def _composer(
         and e.role == was.role
         and e.automation_id == was.automation_id
     ]
-    if not listed:
-        state = "gone"
-    else:
-        state = "unread" if filled is None else ("filled" if filled else "empty")
+    state = read if listed else "gone"
     back: bool | str = (
-        "unread" if digest is None else composer_digest(snapshot, reads.composer) == digest
+        True
+        if state == "empty"
+        else "unread"
+        if digest is None
+        else composer_digest(snapshot, reads.composer) == digest
     )
     return {
         "state": state,
@@ -762,7 +809,7 @@ def _window(
 
 
 def _timing(
-    before: Observed, afters: Sequence[After], text: str, mark: Mark, hold_ms: int
+    reads: SendReads, afters: Sequence[After], text: str, mark: Mark
 ) -> dict[str, Any]:  # Any: JSON
     """Item 8: ms from the send to the first read holding an equal-named new element (and one
     in the composer's landmark), and to the first read with the composer empty."""
@@ -771,19 +818,20 @@ def _timing(
         now = after.observed
         if now is None:
             continue
-        found = _matches(before.snapshot, now.snapshot, text)
+        found = _matches(reads.before.snapshot, now.snapshot, text)
         if found and first is None:
             first = after.at_ms
         places = {_landmark_of(e, now, mark) for e, _how in found}
         if places & {"same", "no_landmark"} and in_mark is None:
             in_mark = after.at_ms
-        if after.composer_filled is False and empty is None:
+        read = composer_state(after.composer_text, reads.empty_text, text)
+        if read == "empty" and empty is None:
             empty = after.at_ms
     return {
         "first_equal_ms": first,
         "first_equal_in_landmark_ms": in_mark,
         "first_composer_empty_ms": empty,
-        "hold_ms": hold_ms,
+        "hold_ms": reads.hold_ms,
     }
 
 
@@ -1043,6 +1091,10 @@ class _Live:  # pragma: no cover - live, Windows only
             return composer_text(value, None)
         return composer_text(value, self.text_of(observed, composer))
 
+    def composer_now(self, observed: Observed, composer: RuntimeId) -> str | None:
+        """[V2.140]: the composer's text after the send, by `composer_read`, in memory only."""
+        return composer_read(self.value(observed, composer), self.text_of(observed, composer))[0]
+
     def filled(self, observed: Observed, runtime_id: RuntimeId) -> bool | None:
         from steerai.world.model import normalise_name  # noqa: PLC0415
 
@@ -1094,6 +1146,8 @@ class _Probe:  # pragma: no cover - live, Windows only
         self._before: Observed | None = None
         self._text: str | None = None
         self._text_read: TextRead = "unread"
+        self._empty_text: str | None = None
+        self._empty_read: TextRead = "unread"
         self._editable: bool | None = None
         self._control: ControlMark | None = None
         self._armed_at = 0.0
@@ -1139,6 +1193,9 @@ class _Probe:  # pragma: no cover - live, Windows only
             return
         self._hwnd, self._identity = hwnd, self._live.identity(hwnd)
         self._empty, self._composer = seen, focus
+        self._empty_text, self._empty_read = composer_read(
+            self._live.value(seen, focus), self._live.text_of(seen, focus)
+        )
         self._status("empty_recorded")
 
     def _on_before(self) -> None:
@@ -1197,12 +1254,6 @@ class _Probe:  # pragma: no cover - live, Windows only
         if window.quiet(self._win.tick()):
             self._finish(window)
 
-    def _composer_filled(self, seen: Observed) -> bool | None:
-        if self._text_read == "text_pattern":
-            text = self._live.text_of(seen, self._composer)
-            return None if text is None else bool(comparable(text))
-        return self._live.filled(seen, self._composer)
-
     def _take(self) -> Taken:
         tick = self._win.tick()
         try:
@@ -1218,7 +1269,7 @@ class _Probe:  # pragma: no cover - live, Windows only
         patterns = {
             e.runtime_id: self._live.patterns(seen, e.runtime_id) for e in found[:MAX_BUBBLES]
         }
-        return Taken(tick, seen, self._composer_filled(seen), patterns)
+        return Taken(tick, seen, self._live.composer_now(seen, self._composer), patterns)
 
     def _finish(self, window: SendWindow) -> None:
         if self._empty is None or self._before is None:
@@ -1233,6 +1284,8 @@ class _Probe:  # pragma: no cover - live, Windows only
             control=self._control,
             composer_editable=self._editable,
             text_read=self._text_read,
+            empty_text=self._empty_text,
+            empty_text_read=self._empty_read,
             hold_ms=self._hold,
             inputs_after_arm=window.inputs_after_arm,
             dropped_reads=window.dropped_reads,

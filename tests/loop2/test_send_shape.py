@@ -146,14 +146,18 @@ def after(
     at_ms: int = 600,
     *,
     filled: bool | None = False,
+    composer: str | None = None,
     patterns: Mapping[RuntimeId, frozenset[str] | None] | None = None,
     windows: tuple[int, ...] | None = (16,),
     landmarks: Mapping[RuntimeId, Landmark | None] | None = None,
 ) -> After:
+    """`filled` stands for the composer's text read after the send: blank, the sent text, or
+    unread; `composer` gives that text itself."""
+    read = {False: "", True: TEXT, None: None}[filled] if composer is None else composer
     return After(
         at_ms=at_ms,
         observed=observed(elements, windows=windows, landmarks=landmarks),
-        composer_filled=filled,
+        composer_text=read,
         patterns=patterns or {},
     )
 
@@ -351,7 +355,13 @@ def test_a_url_bubble_that_is_a_hyperlink_is_marked_and_interactive() -> None:
     assert final["bubbles"][0]["hyperlink"] is True
     assert final["bubbles"][0]["interactive_role"] is True
     assert final["bubbles"][0]["patterns"] == ["invoke", "value"]
-    assert record["text"] == {"read": "value", "words": 1, "url": True}
+    assert record["text"] == {
+        "read": "value",
+        "read_at_empty": "unread",
+        "empty_text": "unread",
+        "words": 1,
+        "url": True,
+    }
 
 
 def test_a_bubble_whose_patterns_were_not_read_is_unread() -> None:
@@ -389,7 +399,7 @@ def test_a_new_window_since_the_before_is_a_window_fact() -> None:
 
 
 def test_a_failed_read_is_counted_and_skipped() -> None:
-    failed = After(at_ms=300, observed=None, composer_filled=None, error="read_failed:OSError")
+    failed = After(at_ms=300, observed=None, composer_text=None, error="read_failed:OSError")
     record = record_send(reads([failed, after([*page(), *bubble_row()], 600)]))
     assert record["reads"]["failed"] == 1
     assert record["final"]["at_ms"] == 600
@@ -688,7 +698,7 @@ def test_the_text_pattern_read_is_allowed_and_no_verb() -> None:
 
 def taken(tick: int, elements: Sequence[Element] | None) -> Any:  # Any: send_shape.Taken
     seen = None if elements is None else observed(elements)
-    return send_shape.Taken(tick=tick, observed=seen, filled=False, patterns={})
+    return send_shape.Taken(tick=tick, observed=seen, composer_text="", patterns={})
 
 
 def window() -> Any:  # Any: send_shape.SendWindow
@@ -848,7 +858,12 @@ def test_a_text_pattern_read_is_recorded_and_its_text_never_reaches_the_record()
 def test_a_composer_read_by_neither_is_text_unread() -> None:
     sent = dataclasses.replace(reads([after(page())], text=None), text_read="unread")
     record = record_send(sent)
-    assert record["text"] == {"error": "text_unread", "read": "unread"}
+    assert record["text"] == {
+        "error": "text_unread",
+        "read": "unread",
+        "read_at_empty": "unread",
+        "empty_text": "unread",
+    }
 
 
 def test_composer_text_prefers_the_value_then_the_text_pattern() -> None:
@@ -869,3 +884,56 @@ def test_main_refuses_a_hold_outside_1_to_30_s(tmp_path: Path, hold: str) -> Non
         send_shape.main(["--app", "a1", "--out", str(tmp_path / "new"), "--hold-s", hold])
     assert refused.value.code == 2
     assert not (tmp_path / "new").exists()
+
+
+# ---- [V2.140]: the composer against its own empty state -----------------------------------------
+
+PLACEHOLDER_TEXT = f"{CANARY}-Write a message"
+
+
+def placeheld(afters: Sequence[After], **kwargs: Any) -> SendReads:  # Any: reads()'s keywords
+    return dataclasses.replace(
+        reads(afters, **kwargs), empty_text=PLACEHOLDER_TEXT, empty_text_read="text_pattern"
+    )
+
+
+def test_a_placeholder_returning_after_the_send_reads_empty_and_back_to_empty() -> None:
+    now = [*with_typed(page()), *bubble_row()]
+    back = after(now, composer=f"  {PLACEHOLDER_TEXT.upper()} ")
+    record = record_send(placeheld([back]))
+    assert record["final"]["composer"]["state"] == "empty"
+    assert record["final"]["composer"]["back_to_empty"] is True
+    assert record["timing"]["first_composer_empty_ms"] == 600
+    assert record["text"]["empty_text"] == "nonblank"
+    assert record["text"]["read_at_empty"] == "text_pattern"
+    assert record["text"]["read"] == "value"
+    line = json.dumps(record)
+    assert CANARY not in line
+    assert "write a message" not in line.casefold()
+
+
+def test_the_sent_text_still_in_the_composer_reads_filled() -> None:
+    record = record_send(placeheld([after(with_typed(page()), composer=TEXT)]))
+    assert record["final"]["composer"]["state"] == "filled"
+    assert record["final"]["composer"]["back_to_empty"] is False
+
+
+def test_some_other_composer_text_reads_other() -> None:
+    record = record_send(placeheld([after(with_typed(page()), composer=f"{CANARY}-draft")]))
+    assert record["final"]["composer"]["state"] == "other"
+    assert record["final"]["composer"]["back_to_empty"] is False
+    assert record["timing"]["first_composer_empty_ms"] is None
+
+
+def test_a_blank_composer_reads_empty_whatever_the_empty_state_was() -> None:
+    record = record_send(placeheld([after(page(), composer=" ")]))
+    assert record["final"]["composer"]["state"] == "empty"
+
+
+def test_composer_read_keeps_a_blank_value_and_prefers_text() -> None:
+    read = send_shape.composer_read
+    assert read("hi", "there") == ("hi", "value")
+    assert read("", "Write a message") == ("Write a message", "text_pattern")
+    assert read("", None) == ("", "value")
+    assert read(None, " ") == (" ", "text_pattern")
+    assert read(None, None) == (None, "unread")
