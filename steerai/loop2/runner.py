@@ -193,6 +193,7 @@ from steerai.loop2.send_class import (
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
+    AskRoute,
     CarrierFact,
     Gate,
     ParamProof,
@@ -386,7 +387,6 @@ text and field (`Step4Outcome.unbound_sends`)."""
 NOT_READY_LIMIT: Final = 3
 """[V2.116] GR-09, [V2.118] (8): this many `before_not_ready` refusals in a row end the task
 `before_not_ready` (unmeasured: revisit after the 4c.5 page-settle probe)."""
-AskRoute = Literal["declared_send", "query_caution_enter", "state_verb_deny"]
 ASK_ROUTES: Final[Mapping[RiskWhy, AskRoute | None]] = {
     "commit_declared": "declared_send",
     "deny_pattern": "state_verb_deny",
@@ -2804,6 +2804,17 @@ class _Run:
         self.step4.send_outcome = "dispatched_not_confirmed"
         raise _End("blocked", Reason("send_unverified"))
 
+    def _mark_pass(self, end: GateEnd, *, consented: bool) -> None:
+        """Packet c2b O23, [V2.135] Q11: the turn trace marks the gated action with closed facts
+        only: its route, how the pass ended, and `consented` when a dispatch call was made
+        after a yes (the scanner's exemption); no id, name or text."""
+        facts = self.turn.facts.setdefault(self.turn.at, {})
+        route: AskRoute = "declared_send"  # the one route asked in 4c.4c2b
+        facts["ask_route"] = route
+        facts["gate_end"] = end.token if end.token is not None else "dispatched"
+        if consented:
+            facts["consented"] = True
+
     def _count_pass(self, pass_: _GatePass) -> None:
         """[V2.138] (2): the pass's own ledger counts, summed into the step 4 outcome."""
         self.step4.void_failed += pass_.ledger.void_failed
@@ -3218,6 +3229,7 @@ class _Run:
                     )
                 except SteerError as exc:
                     raise self._gate_error(exc) from exc
+                self._mark_pass(end, consented=bool(acts))
                 act = self._gate_end(end, pass_, acts)
                 if act is None:
                     return None

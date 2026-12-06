@@ -23,6 +23,7 @@ from typing import Final, Literal, get_args
 
 from steerai.action.dispositions import Delivery
 from steerai.action.execution import REFUSAL_DETAILS
+from steerai.loop2.consent import EndReason, RefusalToken
 from steerai.loop2.controller import ErrorCode as ControllerCode
 from steerai.loop2.controller import FocusState
 from steerai.loop2.decision import ClaimKind, Closes, Key, Stop, ValidateToken, Verb
@@ -222,6 +223,11 @@ def _words(*literals: object) -> frozenset[str]:
     return frozenset(w for lit in literals for w in get_args(lit))
 
 
+AskRoute = Literal["declared_send", "query_caution_enter", "state_verb_deny"]
+"""[V2.116] GR-12: the routes by which an R2 action reaches the person's ask
+(`runner.ASK_ROUTES`)."""
+GateEndToken = RefusalToken | EndReason | Literal["dispatched"]
+"""Packet c2b O23: how a gate pass ended, as the trace marks it (`dispatched` when it did)."""
 EVENT: Final[Event] = "turn"
 TURN_FACTS: Final = "1"
 """[V2.109] (1): the run header's `turn_facts` marker: the trace was written with the commit facts
@@ -265,6 +271,8 @@ KEY_TOKENS: Final[Mapping[str, frozenset[str]]] = {
     "content_by": _words(ProofToken),
     "proven_how": _words(ProofToken),
     "param": frozenset({"param_unknown"}),
+    "ask_route": _words(AskRoute),
+    "gate_end": _words(RefusalToken, EndReason) | {"dispatched"},
 }
 """#444: each key that may hold a string, with the one closed set its strings come from (a
 refusal is a refusal token, never a verb or a carrier); a string under any other key fails.
@@ -279,6 +287,8 @@ KEYS: Final = frozenset(
         "commit", "risk", "why",
         # [V2.109] (1): written only where they apply (a subgoal's `commit` too)
         "submit", "commit_text", "send_text",
+        # packet c2b O23, [V2.135] Q11: a gated action's pass, closed facts only
+        "consented", "ask_route", "gate_end",
         # the decision's shape (`decision_shape`)
         "attempt", "rejections", "subgoals", "closes", "params", "actions", "verb",
         "in_step", "param", "text", "key", "claims", "kind", "evidence", "ask", "stop",

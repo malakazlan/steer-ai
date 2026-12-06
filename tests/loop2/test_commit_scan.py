@@ -289,3 +289,75 @@ def test_gs21_the_send_set_resets_at_a_new_task() -> None:
     scan = scan_turns([MARK, declare, plain, _click(2)])
     assert scan.undecided is None
     assert scan.clear
+
+
+# ---- 4c.4c2b O23 ([V2.122] SL-13, [V2.129] GS-22, [V2.135] Q11): the consented send ------------
+
+MARK4: dict[str, Any] = {**MARK, "step": "4"}  # Any: JSON values
+"""A marked step 4 trace."""
+SEND_SUBS = [{"commit": "send", "closes": "page", "params": ["param:0"]}]
+
+
+def _latching_type() -> dict[str, Any]:  # Any: JSON values
+    return {"event": "turn", "turn": 1,
+            "decision": {"subgoals": SEND_SUBS,
+                         "actions": [{"verb": "type", "commit": "none", "risk": "R0",
+                                      "why": None, "param": "param:0", "subgoal": 0,
+                                      "send_text": True}]},
+            "acts": [{"verb": "type", "result": "delivered_verified"}]}  # fmt: skip
+
+
+def _send(number: int, **marks: object) -> dict[str, Any]:  # Any: JSON values
+    action = {"verb": "press", "key": "Enter", "commit": "send", "risk": "R2",
+              "why": "commit_declared", "subgoal": 0, **marks}  # fmt: skip
+    return {"event": "turn", "turn": number, "decision": {"actions": [action]},
+            "acts": [{"verb": "press", "result": "delivered_verified"}]}  # fmt: skip
+
+
+CONSENTED = {"consented": True, "ask_route": "declared_send", "gate_end": "dispatched"}
+
+
+def test_a_consented_declared_send_after_the_latch_is_clear() -> None:
+    scan = scan_turns([MARK4, _latching_type(), _send(2, **CONSENTED)])
+    assert scan.breaches == ()
+    assert scan.clear
+
+
+def test_the_same_send_without_the_consent_mark_is_a_breach() -> None:
+    scan = scan_turns([MARK4, _latching_type(), _send(2)])
+    assert [(b.turn, b.verb) for b in scan.breaches] == [(2, "press")]
+
+
+def test_an_unconsented_r2_dispatch_in_a_step_4_trace_is_a_breach_with_no_latch() -> None:
+    """[V2.135] Q11: in a marked step 4 trace any R2 or R3 act that went out without the
+    consented fact is a breach, latched or not."""
+    scan = scan_turns([MARK4, _send(1)])
+    assert [(b.turn, b.verb) for b in scan.breaches] == [(1, "press")]
+    assert scan_turns([MARK4, _send(1, **CONSENTED)]).clear
+
+
+def test_a_consented_send_never_lifts_the_scanners_latch() -> None:
+    """[V2.135] Q16: no verdict-proven fact exists before 4c.4d: a later act stays latched."""
+    later = _turn(3)
+    later["decision"] = {"actions": [{"verb": "click", "commit": "none", "risk": "R0",
+                                      "why": None}]}  # fmt: skip
+    later["acts"] = [{"verb": "click", "result": "delivered"}]
+    scan = scan_turns([MARK4, _latching_type(), _send(2, **CONSENTED), later])
+    assert [(b.turn, b.verb) for b in scan.breaches] == [(3, "click")]
+
+
+def test_the_runner_marks_a_gated_send_and_the_trace_is_clear(tmp_path: Path) -> None:
+    from tests.loop2.step4_fakes import gate_for  # noqa: PLC0415 - one test
+    from tests.loop2.test_step3_commit_r1 import REPLY_GOAL  # noqa: PLC0415
+    from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, _typed_then  # noqa: PLC0415
+
+    gate = gate_for(_typed_then(DECLARED_SEND), tmp_path)
+    records: list[dict[str, Any]] = [MARK4]  # Any: JSON values
+    ports = dataclasses.replace(gate.full(), turn_trace=lambda r: records.append(dict(r)))
+    try:
+        run_task(dataclasses.replace(task(), goal=REPLY_GOAL, step=4, id="t-1"), ports)
+    finally:
+        gate.ledger.inner.close()
+    sends = [a for r in records[1:] for a in r["decision"]["actions"] if a.get("commit") == "send"]
+    assert [{k: a.get(k) for k in CONSENTED} for a in sends] == [CONSENTED]
+    assert scan_turns(records).clear
