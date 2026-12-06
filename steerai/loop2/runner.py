@@ -568,6 +568,7 @@ class _Step4Counts:
     url_unread: int = 0
     foreign_drafts: dict[DraftCause, int] = field(default_factory=dict)
     unnamed_drafts: int = 0
+    caution_closes: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1066,6 +1067,7 @@ class _Run:
             url_unread=self.step4.url_unread,
             foreign_drafts=tuple(self.step4.foreign_drafts.items()),
             unnamed_drafts=self.step4.unnamed_drafts,
+            caution_closes=tuple(self.step4.caution_closes.items()),
         )
 
     def _cost(self) -> float | None:
@@ -3000,6 +3002,8 @@ class _Run:
             (pass_.close.killed if end.token == "killed" else pass_.close.stopped)()  # noqa: S105
         closed = self._close_events(pass_) if acts else None
         send = pass_.classified.route == "declared_send"
+        if closed is not None and not send:
+            self._count_close(closed)
         if end.kind == "dispatched":
             act = acts[-1]
             if not send:  # c2c: closed already unless delivered; the post-check closes that
@@ -3076,10 +3080,16 @@ class _Run:
         or a delivery not certain) is left as it is."""
         if pass_.ledger.acting is None:
             return
+        outcome = close_caution(report, verified=verified)
         try:
-            pass_.close.close_effect(close_caution(report, verified=verified))
+            pass_.close.close_effect(outcome)
         except WalError as exc:
             raise _End("blocked", Reason("wal_unavailable")) from exc
+        self._count_close(outcome)
+
+    def _count_close(self, outcome: str) -> None:
+        """[V2.159] (6): a caution record's close, counted by outcome."""
+        self.step4.caution_closes[outcome] = self.step4.caution_closes.get(outcome, 0) + 1
 
     def _mark_pass(self, end: GateEnd | None, route: AskRoute, *, consented: bool) -> None:
         """Packet c2b O23, [V2.135] Q11: the turn trace marks the gated action with closed facts
@@ -3609,18 +3619,21 @@ class _Run:
         Enter table's results-arrived outcome for a caution Enter, else the state verb's
         read-back)."""
         route = None if gated is None else gated.classified.route
+        delivered = (Delivery.DELIVERED_VERIFIED, Delivery.DELIVERED_UNVERIFIED)
+        # [V2.159] (3): a foreign_draft act is a plain activation: delivered settles it
+        proven = route == "foreign_draft" and act.delivery in delivered
+        proven = proven or (route == "state_verb_deny" and act.read_back is True)
         if sent.submit:
             if self.task.step == 4:
                 self._submitted(element, pending)
             entered = self._judge_submit(element, before=before, watched=watched, pending=pending)
+            results = route == "query_caution_enter" and entered.outcome == "expected"
             if gated is not None:
-                results = route == "query_caution_enter" and entered.outcome == "expected"
-                self._close_caution(gated, watched.report, verified=results)
+                self._close_caution(gated, watched.report, verified=proven or results)
             if entered.outcome == "unexpected_effect":
                 raise _End("stopped", Reason("unexpected_effect"))
         elif gated is not None:
-            stated = route == "state_verb_deny" and act.read_back is True
-            self._close_caution(gated, watched.report, verified=stated)
+            self._close_caution(gated, watched.report, verified=proven)
 
     def _count_toggles(self, act: ActResult) -> None:
         if act.action.verb != "wait" and act.delivery is not Delivery.NOT_DELIVERED:

@@ -141,6 +141,7 @@ def test_a_deny_named_check_is_asked_dispatched_once_and_settles_on_its_read_bac
     assert _s4(outcome).state_verb_deny == 1
     assert _order(world) == ["ask", "write", "acting", "act", "close:delivered_verified"]
     assert _closed(tmp_path) == ["delivered_verified"]
+    assert dict(_s4(outcome).caution_closes) == {"delivered_verified": 1}  # [V2.159] (6)
     assert isinstance(_restart(tmp_path), V2Ledger)  # settled: the next start is accepted
 
 

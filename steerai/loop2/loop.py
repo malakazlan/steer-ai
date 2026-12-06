@@ -900,6 +900,9 @@ class Step4Outcome(TaskOutcome):
     (`foreign_draft`), by sub-cause: `secure`, `filled`, `unread` (a field in a named
     activation's [V2.22] submit scope), `not_ready` (decided on a read that is not complete,
     named or unnamed; then refused `before_not_ready`)."""
+    caution_closes: tuple[tuple[str, int], ...] = ()
+    """[V2.159] (6): every caution record's close, by outcome (the dispatch close's and the
+    post-check's), in the order first seen; one unsettled record refuses every later start."""
     unnamed_drafts: int = 0
     """[V2.122] SL-03/SL-04, [V2.135] Q12: unnamed activations raised to R2 while a field of
     their scope Document held text (refused `commit_target_unnamed`, never asked)."""

@@ -16,8 +16,10 @@ from typing import Any, get_args
 
 import pytest
 
+from steerai.action.dispositions import ActionResult, Delivery
+from steerai.errors import ErrorCode
 from steerai.loop2.decision import ActionDoc, Decision, SubgoalDoc
-from steerai.loop2.loop import RiskWhy, Step4Outcome, TaskOutcome
+from steerai.loop2.loop import ActResult, RiskWhy, Step4Outcome, TaskOutcome
 from steerai.loop2.runner import ASK_ROUTES, ROUTE_REASONS, _Run, run_task
 from steerai.world.effects import Observed, ValueFact
 from steerai.world.landmarks import Landmark
@@ -40,6 +42,7 @@ from tests.loop2.world_fakes import (
     QUERY_PAGE,
     World,
     act,
+    act_result,
     element,
     observed,
     report,
@@ -116,18 +119,46 @@ def test_a_click_with_a_prefilled_field_in_its_form_is_asked_foreign_draft(tmp_p
     assert dict(_s4(outcome).foreign_drafts) == {"filled": 1}
 
 
-def test_a_yes_to_a_foreign_draft_click_dispatches_once_and_its_record_stays_unsettled(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("delivery", "closed", "settled"),
+    [
+        (Delivery.DELIVERED_VERIFIED, "delivered_verified", True),
+        (Delivery.DELIVERED_UNVERIFIED, "delivered_verified", True),
+        (Delivery.DELIVERY_UNCERTAIN, "delivery_uncertain", False),
+        (Delivery.NOT_DELIVERED, "not_delivered", True),
+    ],
+    ids=["verified", "unverified", "uncertain", "not_delivered"],
+)
+def test_a_foreign_draft_click_settles_on_its_reported_delivery(
+    tmp_path: Path, delivery: Delivery, closed: str, settled: bool
 ) -> None:
-    """No post-check proves what a click with someone else's text in its form did ([V2.136]
-    Q6 lists none for it): its delivered record stays unsettled (fail closed)."""
+    """[V2.159] (3): a plain activation has no wanted state: delivered (verified or not)
+    settles, uncertain stays unsettled, not delivered releases; each close is counted."""
     world = _world(CLICK_GO, screen=_page())
     world.values[FIELD.runtime_id] = DRAFT
-    gate, _outcome = _go(world, tmp_path)
+    code = ErrorCode.ELEMENT_NOT_ACTIONABLE if delivery is Delivery.NOT_DELIVERED else None
+    result = act_result("click", delivery)
+    if code is not None:
+        result = ActResult(ActionResult(verb="click", delivery=delivery, code=code), None)
+    world.results = [result]
+    gate, outcome = _go(world, tmp_path)
     assert [d.risk for d in world.dispatched] == ["R2"]
-    ((_phase, closed),) = on_disk(tmp_path)
-    assert closed not in ("delivered_verified", "not_delivered", "no_effect")
+    assert [o for _p, o in on_disk(tmp_path)] == [closed]
+    assert dict(_s4(outcome).caution_closes) == {closed: 1}
+    assert (_restart(tmp_path) is None) == settled
     assert len(gate.asks) == 1
+
+
+def _restart(root: Path) -> object:
+    """None when the next start is accepted, else its refusal."""
+    from steerai.loop2.wal import V2Ledger, start  # noqa: PLC0415 - one helper
+    from tests.loop2.test_wal import FAKE  # noqa: PLC0415
+
+    opened = start(root, TASK_ID, codec=FAKE)
+    if isinstance(opened, V2Ledger):
+        opened.close()
+        return None
+    return opened
 
 
 @pytest.mark.parametrize("unread", [True, False], ids=["value_unread", "secure"])
