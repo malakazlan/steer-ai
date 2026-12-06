@@ -378,7 +378,25 @@ def test_no_exception_settles_nothing(ledger: SpyLedger, tmp_path: Path) -> None
     assert on_disk(tmp_path) == [("acting", None)]
 
 
-def test_an_exception_before_acting_settles_nothing(ledger: SpyLedger, tmp_path: Path) -> None:
+def test_an_exception_before_the_write_settles_nothing(ledger: SpyLedger) -> None:
+    gate = GateRecordLedger(ledger, FACTS)
+    closer = DispatchClose(ledger, gate)
+
+    def fails_before_writing() -> None:
+        with closer.settling():
+            raise ActFailedError
+
+    with pytest.raises(ActFailedError):
+        fails_before_writing()
+    assert "settle" not in ledger.events
+
+
+def test_an_exception_after_the_write_before_acting_voids_the_written_record(
+    ledger: SpyLedger, tmp_path: Path
+) -> None:
+    """[V2.141] (4) SA-07: nothing can have been dispatched; the written record is voided
+    in-process (`settle_on_kill`: written closes not_delivered), so the next start is accepted.
+    (Until [V2.141] it was left written and open.)"""
     gate = GateRecordLedger(ledger, FACTS)
     closer = DispatchClose(ledger, gate)
 
@@ -389,8 +407,9 @@ def test_an_exception_before_acting_settles_nothing(ledger: SpyLedger, tmp_path:
 
     with pytest.raises(ActFailedError):
         fails_before_acting()
-    assert "settle" not in ledger.events
-    assert on_disk(tmp_path) == [("written", None)]
+    assert ledger.events == ["write", "settle"]
+    assert [outcome for _phase, outcome in on_disk(tmp_path)] == ["not_delivered"]
+    assert gate.written is None
 
 
 def test_a_retry_is_one_record_with_one_close(ledger: SpyLedger, tmp_path: Path) -> None:

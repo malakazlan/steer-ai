@@ -95,6 +95,10 @@ GOAL_TEXT_CAP: Final = 500
 KEYS_UP_WAIT_S: Final = 0.5
 """[V2.97] (2): how long after a yes the pass waits for every key to be up before the raise.
 Unmeasured: a provisional value, set by the 4c.5 laptop probe of the ask bracket."""
+ASK_TIMEOUT_S: Final = 120.0
+"""[V2.110] (10), [V2.136] Q7: an ask not answered within this many seconds ends `unanswered`
+(the wait it bounds is outside `max_wall_s` at step 4). Unmeasured: the console ask's ruled
+value, set by the 4c.5 probe of the ask bracket."""
 UNKNOWN_ATTEMPT: Final = "unknown"
 """§8.4: the `previous_attempt` an ask shows after an unknown or uncertain outcome (`confirm`)."""
 
@@ -377,6 +381,9 @@ class GateRequest:
     reasons: tuple[str, ...] = ()
     """The closed reason tokens code computed from the risk and the form facts (e.g.
     `submit_rule`), shown on the ask."""
+    automation_id: str = ""
+    """[V2.135] Q4: the target's automation id, shown on the ask (a page string: display and
+    identity only; the action key already covers it)."""
 
 
 class GateLedger(Protocol):
@@ -396,16 +403,17 @@ class GateLedger(Protocol):
     def mark_acting(self, decision: GateDecision) -> bool:
         """[V2.92] W5: the record for `decision` moves to `acting` just before the dispatch is
         called. False when it could not be written: nothing is dispatched (blocked
-        `wal_unavailable`), no further write is tried ([V2.97] (4)) and the record stays open,
-        so the next start refuses."""
+        `wal_unavailable`) and the pass makes one void attempt on the written record ([V2.145]
+        (3) amends [V2.97] (4)); a failed void leaves it open, so the next start refuses."""
         ...
 
     def void(self, decision: GateDecision) -> None:
         """[V2.90] (3), [V2.92] W5: closes the record for `decision` as not dispatched (it
         releases the key), from phase `written` or `acting`. Called in-process, only on a
         branch where the dispatch call was never made; never inferred at the next start.
-        Raises `SteerError` when it cannot write: the record then stays open and the next
-        start refuses."""
+        It never raises for a write it cannot make: the adapter catches the ledger's error,
+        counts it (`void_failed`) and returns, so the gate's end stands and the record stays
+        open; the next start refuses ([V2.135] Q9, [V2.136] Q9)."""
         ...
 
 
@@ -414,7 +422,8 @@ class GateSteps:
     """The steps of §3.4 that touch the world, injected so the order is testable."""
 
     checks: Callable[[], RefusalToken | None]
-    """Steps 3 and 4: the commit checks and the field's value digest."""
+    """Steps 3 and 4: the commit checks and the field's value digest. [V2.135] Q2, [V2.136] Q2:
+    run again right after the goal check returns (the page may have changed during it)."""
     admit: Callable[[str], Admission]
     """Step 5: the ledger's admission for the action key."""
     goal_check: Callable[[GoalRow], GoalChecked]
@@ -422,8 +431,9 @@ class GateSteps:
     token ([V2.114] GC-03); the adapter counts its calls, usage and latency."""
     ask: Callable[[Ask], str]
     """Steps 7 and 8: the person's answer token."""
-    foreground_at_ask: bool
-    """[V2.88] L4: whether the bound window was in front just before the ask was shown."""
+    foreground_at_ask: Callable[[], bool]
+    """[V2.88] L4, [V2.135] Q2: whether the bound window is in front, read once right before
+    the ask is shown (False when it cannot read)."""
     keys_released: Callable[[float], bool]
     """[V2.97] (2): called once after a yes, before the raise: waits up to the given seconds
     (`KEYS_UP_WAIT_S`) for every key to be up; False when one is still down at the end (a
@@ -538,6 +548,7 @@ def _ask(  # noqa: PLR0913 - the ask's facts, keyword-only
         params=params,
         previous_attempt=UNKNOWN_ATTEMPT if confirm else None,
         target_name=request.name,
+        automation_id=request.automation_id,
         window=request.window,
         reasons=tuple(dict.fromkeys(reasons)),
     )
@@ -552,13 +563,13 @@ def _unanswered(answer: str, decision_id: str) -> GateEnd:
     return GateEnd("ended", "unanswered", "paused")
 
 
-def _after_yes(request: GateRequest, steps: GateSteps) -> RefusalToken | None:
+def _after_yes(request: GateRequest, steps: GateSteps, *, in_front: bool) -> RefusalToken | None:
     """[V2.97] (2): every key up first (`keys_held` otherwise); [V2.88] L4: the raise (only
     when the window was in front before the ask, once), then the fresh observe; any difference
     from what the ask showed is `screen_changed_during_ask`."""
     if not steps.keys_released(KEYS_UP_WAIT_S):
         return "keys_held"
-    if steps.foreground_at_ask and not steps.raise_window():
+    if in_front and not steps.raise_window():
         return "not_foreground"
     fresh = steps.after_yes()
     if isinstance(fresh, GateRequest):
@@ -614,18 +625,19 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     request: GateRequest, steps: GateSteps, consents: Consents, *, task_id: str, goal: str
 ) -> GateEnd:
     """§3.4 in order: checks, admission (`done` refuses `done_already`; `confirm` asks with
-    `previous_attempt`), goal check, ask, answer (`no` ends blocked `user_declined`; `killed`
-    ends stopped `killed`; anything else but a yes ends paused `unanswered`), the raise
+    `previous_attempt`), goal check, the checks again ([V2.136] Q2), the foreground read,
+    ask, answer (`no` ends blocked `user_declined`; `killed` ends stopped `killed`; anything
+    else but a yes ends paused `unanswered`), the raise
     ([V2.88] L4, only after a yes and only when the window was in front before the ask), the
     after-yes checks (a failed after-yes check or raise ends the task stopped with the input's
     class when there was input since the answer, never relabelled), write-ahead (a failed
     write ends blocked `wal_unavailable`), the input check (any input since the answer ends
     the task stopped with its class, voids the record and dispatches nothing), the acting mark
-    (a failed one ends blocked `wal_unavailable`), the last cheap check ([V2.92] W5, [V2.93]
-    Q7: input, then the foreground window handle, a change voids the record) and the kill flag
-    ([V2.92] W4: set, the void is written in-process and the task ends stopped `killed`), one
-    dispatch. v1's one local retry repeats the last check under the same decision and record
-    ([V2.92] W3); once a dispatch was called nothing is voided.
+    (a failed one voids the record once and ends blocked `wal_unavailable`), the last cheap check
+    ([V2.92] W5, [V2.93] Q7: input, then the foreground window handle, a change voids the record)
+    and the kill flag ([V2.92] W4: set, the void is written in-process and the task ends stopped
+    `killed`), one dispatch. v1's one local retry repeats the last check under the same decision and
+    record ([V2.92] W3); once a dispatch was called nothing is voided.
     [V2.88] L2: a commit ask shows the full request (`goal`) and the closed reason
     `recipient_unchecked` (Steer did not check the recipient)."""
     if request.commit in NOT_IN_STEP_COMMITS:  # a correct declaration: a step limit, no strike
@@ -647,6 +659,9 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
         text_from=request.text_from,
     )
     goal_tokens = goal_check_reasons(steps.goal_check(row))
+    refused = steps.checks()  # [V2.136] Q2: again, on the page as it is after the goal check
+    if refused is not None:
+        return GateEnd("refused", refused, None)
     decision_id = uuid.uuid4().hex[:12]
     if steps.ledger.known(decision_id):
         raise SteerError(ErrorCode.GATE_BLOCKED, "decision_id_reused")
@@ -658,10 +673,11 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
         goal=goal,
         confirm=admission == "confirm",
     )
+    in_front = steps.foreground_at_ask()  # [V2.135] Q2: read before the ask is shown
     answer = steps.ask(ask)
     if not consents.grant(decision_id=decision_id, action_key=request.action_key, answer=answer):
         return _unanswered(answer, decision_id)
-    failed = _after_yes(request, steps)
+    failed = _after_yes(request, steps, in_front=in_front)
     if failed is not None:
         consents.withdraw(decision_id)
         return _failed_after_yes(failed, steps, again=consents._keys_held_last)
@@ -677,6 +693,7 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
         steps.ledger.void(decision)
         return GateEnd("ended", who, "stopped")
     if not steps.ledger.mark_acting(decision):
+        steps.ledger.void(decision)  # [V2.145] (3): nothing was dispatched; one void attempt
         return GateEnd("ended", "wal_unavailable", "blocked")
     return _dispatch(decision, steps)
 

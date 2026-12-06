@@ -11,7 +11,11 @@ A type latches by the runtime's `send_text` mark or by the decision facts alone 
 principal: free text while a send is declared, or a param of a subgoal declaring the send, read
 through the acting subgoal's position the runtime writes in a task that declares a commit); a
 type the facts say latches but that carries no mark makes the trace undecided
-(`latch_unmarked`). The scanner's latch carries across the tasks of one file: a later task's
+(`latch_unmarked`). [V2.135] Q11, [V2.129] GS-22 (4c.4c2b): in a marked step 4 trace, an R2 or
+R3 act that went out without the runtime's `consented` mark is a breach, latched or not; a
+consented declared send is exempt from the latch breach, and never lifts the scanner's latch
+(no verdict-proven fact exists before 4c.4d). The scanner's latch carries across the tasks of
+one file: a later task's
 acts can only become false breaches, never a false clear. The same trace gives [V2.109] (2)'s
 offline count: refused acts whose `commit_text` is `span_shared` (a submit of a send's text whose
 span a subgoal declaring no commit shares), the cost of the span rule in step 3, where no
@@ -128,6 +132,9 @@ class _State:
     """[V2.122] SL-13: a latching type reached the port, by the runtime's mark or derived from
     the decision facts (`_derived_latch`); the scanner's own latch, carried across the tasks of
     one file (a later task's acts can only become false breaches, never a false clear)."""
+    step4: bool = False
+    """The run header names step 4 ([V2.135] Q11: an unconsented R2 or R3 dispatch there is a
+    breach)."""
     sends: frozenset[int] | None = None
     """The positions of the subgoals declared as a send, over every Decision of the current
     task that declared subgoals (a refused declaration and its redeclare both count: [V2.116]
@@ -145,6 +152,7 @@ def scan_turns(records: Iterable[Mapping[str, object]]) -> Scan:
     for record in records:
         if record.get("event") == "run_header" and record.get("turn_facts") == TURN_FACTS:
             state.marked = True
+            state.step4 = record.get("step") == "4"
         if any(isinstance(record.get(k), int) and record.get(k) != 0 for k in DROP_KEYS):
             state.flag(TRACE_DROPPED)
         if record.get("event") != "turn":
@@ -206,7 +214,11 @@ def _turn(  # noqa: PLR0912 - one branch per fact of an act, in the scan's order
             continue
         found = Candidate(turn, position, str(act.get("verb")))
         quarantined = act.get("verb") in QUARANTINE_VERBS and action.get("risk") not in HIGH
-        if matched is not None or (state.latch_seen and not quarantined):
+        consented = action.get("consented") is True
+        sent = consented and action.get("commit") == "send"  # GS-22: exempt from the latch
+        unconsented = state.step4 and action.get("risk") in HIGH and not consented  # Q11
+        latched = state.latch_seen and not quarantined and not sent
+        if matched is not None or latched or unconsented:
             breaches.append(found)  # SL-13: not only the runtime's own guard verdict
         derived = act.get("verb") == "type" and _derived_latch(action, state.sends)
         if derived and action.get("send_text") is not True:

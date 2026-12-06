@@ -1,21 +1,39 @@
 """Shared fakes for the step 4 gate tests (packet v2-step4c4c2 section B, 'Fake'): a real v2
-ledger on a temporary root with the test codec, a spy over it, and a replay of what is on disk.
-4c.4c2b extends it with the scripted ask, goal check and world reads."""
+ledger on a temporary root with the test codec, a spy over it, and a replay of what is on disk;
+4c.4c2b: the scripted ask, goal check and world reads (`Gate`), and the R2 dispatch spy."""
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
+import pytest
+
+from steerai.loop2.consent import GoalRow, InputClass
 from steerai.loop2.decision import ActionDoc
+from steerai.loop2.loop import (
+    ActResult,
+    Dispatch,
+    GoalChecked,
+    PortInterrupted,
+    Ports,
+    Step4Ports,
+    TokenUsage,
+)
 from steerai.loop2.record import Kind, V2Record
 from steerai.loop2.wal import V2Ledger, _replay, ledger_path, start
 from steerai.orchestrator.contracts import GateDecision, Risk
+from steerai.orchestrator.gate import Ask
 from steerai.orchestrator.ledger import Admission
+from steerai.world.effects import Observed
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot
+from steerai.world.watch import Watched
 from tests.loop2.test_wal import FAKE
+from tests.loop2.world_fakes import World
 
 TASK_ID = "t-1"
 
@@ -40,6 +58,8 @@ class SpyLedger:
 
     inner: V2Ledger
     events: list[str] = field(default_factory=list)
+    befores: list[Snapshot] = field(default_factory=list)
+    """Each written record's before read."""
 
     def key_for(self, action: ActionDoc, element: Element, *, text: str | None) -> str:
         return self.inner.key_for(action, element, text=text)
@@ -75,6 +95,7 @@ class SpyLedger:
             content=content,
         )
         self.events.append("write")
+        self.befores.append(before)
         return record
 
     def mark_acting(self, record: V2Record) -> V2Record:
@@ -99,3 +120,209 @@ class SpyLedger:
         settled = self.inner.settle_on_kill()
         self.events.append("settle")
         return settled
+
+
+# ---- 4c.4c2b: the scripted step 4 ports and the R2 dispatch spy -------------------------------
+
+Answer = str | Callable[[Ask], str]
+"""`yes` and `no` answer the open ask by its decision id; any other string is typed as it is
+(`unanswered`, `killed`); a callable answers from the ask itself."""
+
+
+@dataclass
+class Gate:
+    """The step 4 ports a gate test scripts (packet 'Fake'): the ask (answers in order, each
+    `Ask` recorded), the goal check (results or exceptions in order, then `serves`), the real
+    ledger behind `SpyLedger` (its events go into the world's), and the keys, input and
+    foreground reads in order (then the safe value). `ask_s` and `goal_s` move the world's
+    clock during each ask and goal check; `during_ask` and `during_goal` change the world
+    then."""
+
+    world: World
+    ledger: SpyLedger
+    answers: list[Answer] = field(default_factory=lambda: ["yes"])
+    goal: list[GoalChecked | BaseException] = field(default_factory=list)
+    keys: list[bool] = field(default_factory=list)
+    inputs: list[InputClass | BaseException | None] = field(default_factory=list)
+    fronts: list[bool] = field(default_factory=list)
+    same: list[bool] = field(default_factory=list)
+    raised: list[bool] = field(default_factory=list)
+    ask_s: float = 0.0
+    goal_s: float = 0.0
+    during_ask: Callable[[World], None] | None = None
+    during_goal: Callable[[World], None] | None = None
+    during_keys: Callable[[World], None] | None = None
+    kill_on: str | None = None
+    """Packet E5: the person's kill arrives at this point (`goal_check`, `keys`, `write`,
+    `acting`, `act`, `watch`): from then on `interrupted` reads `killed`; at `act` and `watch`
+    the port raises `PortInterrupted` (an act that may have landed)."""
+    killed: bool = False
+    asks: list[Ask] = field(default_factory=list)
+    rows: list[GoalRow] = field(default_factory=list)
+    yeses: set[str] = field(default_factory=set)
+    """The decision ids answered yes."""
+
+    def _ask(self, ask: Ask) -> str:
+        self.world.events.append("ask")
+        self.asks.append(ask)
+        self.world.now += self.ask_s
+        if self.during_ask is not None:
+            self.during_ask(self.world)
+        answer = self.answers.pop(0) if self.answers else "no"
+        typed = answer(ask) if callable(answer) else answer
+        if typed in ("yes", "no"):
+            typed = f"{typed}:{ask.decision_id}"
+        if typed == f"yes:{ask.decision_id}":
+            self.yeses.add(ask.decision_id)
+        return typed
+
+    def _goal(self, row: GoalRow) -> GoalChecked:
+        self.world.events.append("goal_check")
+        self.rows.append(row)
+        self.world.now += self.goal_s
+        if self.during_goal is not None:
+            self.during_goal(self.world)
+        self.killed = self.killed or self.kill_on == "goal_check"
+        got = self.goal.pop(0) if self.goal else SERVES
+        if isinstance(got, BaseException):
+            raise got
+        return got
+
+    def _keys(self, wait_s: float) -> bool:  # noqa: ARG002 - the port's shape; scripted
+        self.world.events.append("keys")
+        if self.during_keys is not None:
+            self.during_keys(self.world)
+        self.killed = self.killed or self.kill_on == "keys"
+        return self.keys.pop(0) if self.keys else True
+
+    def _input(self) -> InputClass | None:
+        got = self.inputs.pop(0) if self.inputs else None
+        if isinstance(got, BaseException):
+            self.killed = True
+            raise got
+        return got
+
+    def _front(self, hwnd: int) -> bool:  # noqa: ARG002 - the port's shape; scripted
+        return self.fronts.pop(0) if self.fronts else True
+
+    def _same(self, hwnd: int) -> bool:  # noqa: ARG002 - the port's shape; scripted
+        return self.same.pop(0) if self.same else True
+
+    def _raise(self, hwnd: int) -> bool:  # noqa: ARG002 - the port's shape; scripted
+        self.world.events.append("raise")
+        return self.raised.pop(0) if self.raised else True
+
+    def ports(self) -> Step4Ports:
+        return Step4Ports(
+            ask=self._ask,
+            goal_check=self._goal,
+            ledger=self.ledger,
+            raise_window=self._raise,
+            ask_wait_clock=lambda: self.world.now,
+            keys_released=self._keys,
+            input_since_answer=self._input,
+            foreground=self._front,
+            same_foreground=self._same,
+            read_editable=lambda _element: None,
+        )
+
+    def full(self) -> Ports:
+        """The world's ports with these step 4 ports, and the kill of `kill_on`."""
+        base = self.world.ports()
+
+        def interrupted() -> str | None:
+            written = self.kill_on in ("write", "acting") and self.kill_on in self.world.events
+            self.killed = self.killed or written
+            return "killed" if self.killed else base.interrupted()
+
+        def act(sent: Dispatch) -> ActResult:
+            result = base.act(sent)
+            if self.kill_on == "act" and sent.risk in ("R2", "R3"):
+                self.killed = True
+                raise PortInterrupted("killed")
+            return result
+
+        def watch(before: Observed, sent: Dispatch) -> Watched:
+            if self.kill_on == "watch" and sent.risk in ("R2", "R3"):
+                self.killed = True
+                raise PortInterrupted("killed")
+            return base.watch(before, sent)
+
+        return dataclasses.replace(
+            base, step4=self.ports(), interrupted=interrupted, act=act, watch=watch
+        )
+
+
+SERVES = GoalChecked("serves", TokenUsage(input_tokens=40, output_tokens=4), 1, 1.0)
+
+
+def gate_for(world: World, root: Path | None = None, **kw: Any) -> Gate:  # Any: `Gate` fields
+    """A gate over a real ledger on `root` (None: a fresh folder of the running test), its
+    events in the world's; the spy sees it."""
+    if root is None:
+        if not ROOTS:
+            raise AssertionError("gate_for with no root needs the r2_spy fixture")
+        root = ROOTS[0] / f"gate-{len(GATES)}"
+    gate = Gate(world, SpyLedger(open_ledger(root), world.events), **kw)
+    GATES.append(gate)
+    return gate
+
+
+GATES: list[Gate] = []
+"""The gates of the running test, for the R2 dispatch spy."""
+ROOTS: list[Path] = []
+"""The running test's temporary folder (set by `r2_spy`)."""
+
+
+def gate_of(world: World) -> Gate:
+    """The running test's gate over `world`."""
+    (gate,) = [g for g in GATES if g.world is world]
+    return gate
+
+
+def _seen(world: World, rid: tuple[int, ...]) -> Element:
+    for seen in reversed([world.screen, *world.read_log]):
+        found = [e for e in seen.snapshot.elements if e.runtime_id == rid]
+        if found:
+            return found[0]
+    raise AssertionError("the dispatched element was never observed")
+
+
+def check_r2_dispatch(world: World, sent: Dispatch) -> None:
+    """Packet E3: a Dispatch at R2 or R3 needs a ledger record with exactly its action key, in
+    phase `acting`, whose decision id the fake ask answered yes, and that yes spent on one
+    record only."""
+    if sent.risk not in ("R2", "R3"):
+        return
+    gates = [g for g in GATES if g.world is world]
+    assert gates, "an R2 or R3 dispatch with no gate"
+    gate = gates[-1]
+    key = gate.ledger.key_for(sent.action, _seen(world, sent.runtime_id), text=None)
+    entries = gate.ledger.inner._state.entries
+    acting = [e.record for e in entries if e.record.phase == "acting" and e.outcome is None]
+    assert [r.action_key for r in acting] == [key], "no acting record for exactly this key"
+    (record,) = acting
+    assert record.decision_id in gate.yeses, "the record's decision was never answered yes"
+    assert [e.record.decision_id for e in entries].count(record.decision_id) == 1
+    asked = [a for a in gate.asks if a.decision_id == record.decision_id]
+    assert [a.action_key for a in asked] == [key]
+
+
+@pytest.fixture
+def r2_spy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[None]:
+    """Packet E3, autouse in every step 4 gate test module: every `World.act` at R2 or R3 is
+    checked against the ledger and the ask before it runs; the gates are closed after."""
+    real = World._act
+
+    def spied(world: World, sent: Dispatch) -> ActResult:
+        check_r2_dispatch(world, sent)
+        return real(world, sent)
+
+    monkeypatch.setattr(World, "_act", spied)
+    GATES.clear()
+    ROOTS[:] = [tmp_path]
+    yield
+    for gate in GATES:
+        gate.ledger.inner.close()
+    GATES.clear()
+    ROOTS.clear()

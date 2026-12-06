@@ -869,6 +869,32 @@ class Step4Outcome(TaskOutcome):
     `subgoal`, `span`, `span_shared` (a submit of a commit's text), `latched` ([V2.116]: any act
     but a type, focus, scroll or wait at R0 or R1 once the task's send-text latch is set),
     `target_name`."""
+    asks: int = 0
+    """Packet c2b: asks shown to the person (the declared send's)."""
+    ask_wait_s: float = 0.0
+    """[V2.110] (10), [V2.135] Q7: seconds waited on the person's answers, on the ask-wait
+    clock; outside `max_wall_s` at step 4."""
+    goal_check_errors: int = 0
+    """[V2.113] (c), [V2.135] Q8: goal checks that ended `stopped/goal_check_error`."""
+    decision_ids_reused: int = 0
+    """[V2.99] (2): new decision ids the ledger already held (`blocked/decision_id_reused`)."""
+    gate_internal: int = 0
+    """[V2.135] Q8: yes answers that could not be spent (`stopped/gate_internal`)."""
+    void_failed: int = 0
+    void_refused: int = 0
+    settle_failed: int = 0
+    """[V2.135] Q9, [V2.138] (1), (2), (4): the gate ledger adapter's and the dispatch close's
+    refused writes, summed over the passes."""
+    send_outcome: Literal["dispatched_not_confirmed", "unknown", "not_dispatched"] | None = None
+    """[V2.103] Q10, [V2.135] Q5: what became of the task's last gated send (None: no gated
+    send); until 4c.4d's verdict a delivered send is `dispatched_not_confirmed`."""
+    gate_passes: int = 0
+    """[V2.141] (5): gate passes in the task, asked or not (capped by `GATE_PASS_LIMIT`)."""
+    ledger_errors: int = 0
+    """[V2.141] (8) SA-14: ledger errors during a gate pass that ended `wal_unavailable`."""
+    url_unread: int = 0
+    """[V2.145] (1): gate recomputes refused because the address was not read on the request's
+    read or the fresh one (a navigation would be invisible)."""
 
 
 def type_refusal(

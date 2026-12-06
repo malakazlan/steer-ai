@@ -484,6 +484,7 @@ def test_a_closed_record_is_never_voided() -> None:
         (["delivery_uncertain", "killed"], "unknown"),
         (["not_delivered", "not_delivered"], "not_delivered"),
         (["not_delivered", "stopped"], "not_delivered"),
+        (["not_delivered"], "not_delivered"),
     ],
     ids=[
         "raised",
@@ -496,6 +497,7 @@ def test_a_closed_record_is_never_voided() -> None:
         "kill_after_an_uncertain_call",
         "two_sent_nothing",
         "retry_stopped",
+        "one_call_sent_nothing",
     ],
 )
 def test_a_dispatch_closes_by_its_events(events: list[str], closed: str | None) -> None:
@@ -510,7 +512,12 @@ def test_the_dispatch_close_is_total_and_never_releases_by_default() -> None:
     unknown, never a released outcome."""
     alphabet = sorted(DISPATCH_EVENTS)
     released = {seq for seq, out in CLOSINGS.items() if out in RELEASED}
-    assert released == {("not_delivered", "not_delivered"), ("not_delivered", "stopped")}
+    assert released == {
+        ("not_delivered", "not_delivered"),
+        ("not_delivered", "stopped"),
+        ("not_delivered", "killed"),
+        ("not_delivered",),
+    }
     for length in range(5):
         for seq in itertools.product(alphabet, repeat=length):
             closed = close_dispatch(seq)
@@ -519,6 +526,14 @@ def test_the_dispatch_close_is_total_and_never_releases_by_default() -> None:
                 assert closed == "unknown", seq
             if closed in RELEASED:
                 assert seq in released
+
+
+def test_a_kill_after_a_call_that_sent_nothing_releases() -> None:
+    """[V2.138] (6), packet c2b note: a first call that provably sent nothing (v1's retry
+    codes, no step tried), then the kill flag seen before the retry: v1's certain nothing-sent,
+    a release, unlike a kill after a delivered or uncertain call."""
+    assert close_dispatch(["not_delivered", "killed"]) == "not_delivered"
+    assert close_dispatch(["delivered_verified", "killed"]) == "unknown"
 
 
 def test_no_events_is_unknown_not_a_void() -> None:

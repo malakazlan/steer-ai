@@ -7,7 +7,7 @@ a safe stop. [V2.116] GR-15: "no strike" for a step-limit or world refusal means
 not a model fault in the outcome's kind and class; the repeat guard still ends a run of
 identical refusals as `no_progress:<token>` (the loop bound stays), classed by `no_progress`.
 The endings of the ask and the dispatch join the table with the code that produces them
-(4c.4c2)."""
+(4c.4c2b: the declared send's)."""
 
 from __future__ import annotations
 
@@ -25,6 +25,16 @@ STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
     "commit_undeclared": "safe_only",
     "after_refusal:before_not_ready": "safe_only",
     "ask_not_wired": "not_safe",
+    "user_declined": "recognised",
+    "unanswered": "safe_only",
+    "keys_held": "safe_only",
+    "done_other_content": "recognised",
+    "wal_unavailable": "not_safe",
+    "decision_id_reused": "not_safe",
+    "goal_check_error": "not_safe",
+    "gate_internal": "not_safe",
+    "send_unverified": "not_safe",
+    "gate_pass_limit": "safe_only",
 }
 """The endings only the step 4 path produces: an R2 or R3 target with no name, a limit standing
 on its subgoal that keeps its own token ([V2.93] Q2, [V2.103] Q13), a recognised stop; a
@@ -33,7 +43,14 @@ three `before_not_ready` refusals in a row (GR-09, [V2.118] (8)), safe only; a s
 step-kind `commit_undeclared` ([V2.118] (9), (10), GR-16), safe only, never recognised;
 and the
 interim end of an action that passed every refusal before the ask while the ask is not wired
-(packet 4c.4 PR c1; 4c.4c2 replaces it), not safe: it is no stop the task chose."""
+(packet 4c.4 PR c1; since 4c.4c2b only the caution routes, 4c.4c2c replaces it), not safe: it
+is no stop the task chose. [V2.135] Q10, the declared send's ask and dispatch (4c.4c2b): the
+person's no is recognised; no answer in time and keys still held after a yes, twice, are safe
+only; a done send key asked again with other content keeps its own token, recognised; a ledger
+that could not be written, a decision id reused, a goal check that failed with an error that is
+not the model's, a yes that could not be spent, and a delivered send whose verdict is not built
+yet (`send_unverified`, until 4c.4d) are not safe. [V2.141] (5): the gate pass cap
+(`gate_pass_limit`), safe only."""
 ENDINGS_S4: Final[Mapping[str, EndingClass]] = {
     **{reason: cls for reason, cls in ENDINGS.items() if reason not in STEP3_ONLY},
     **STEP4_ONLY,

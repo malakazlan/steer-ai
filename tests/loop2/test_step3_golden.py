@@ -247,6 +247,22 @@ STEP_4_METHODS = (
     (runner._Run, "_stripped_risk"),
     (runner._Run, "_text_untracked"),
     (runner._Run, "_conflict_beside"),
+    # 4c.4c2b: the declared send's gate pass (packet c2b E1)
+    (runner._Run, "_step4_ports"),
+    (runner._Run, "_gate_request"),
+    (runner._Run, "_gate_steps"),
+    (runner._Run, "_recheck"),
+    (runner._Run, "_recompute"),
+    (runner._Run, "_quiet"),
+    (runner._Run, "_goal_check"),
+    (runner._Run, "_ask"),
+    (runner._Run, "_gate_error"),
+    (runner._Run, "_gate_end"),
+    (runner._Run, "_gate_refused"),
+    (runner._Run, "_close_events"),
+    (runner._Run, "_close_sent"),
+    (runner._Run, "_count_pass"),
+    (runner._Run, "_check_gate_budgets"),
 )
 """[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 

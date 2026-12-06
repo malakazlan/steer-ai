@@ -81,6 +81,8 @@ def _closings() -> dict[tuple[str, ...], str | None]:
     table: dict[tuple[str, ...], str | None] = {
         ("not_delivered", "not_delivered"): "not_delivered",
         ("not_delivered", "stopped"): "not_delivered",
+        ("not_delivered", "killed"): "not_delivered",  # [V2.138] (6): certain nothing-sent
+        ("not_delivered",): "not_delivered",  # [V2.141] (3): one call, not retried
     }
     for first in ((), ("not_delivered",)):
         table[(*first, "raised")] = "delivery_uncertain"
