@@ -195,9 +195,11 @@ class WorldPorts:
         )
         return self._handed(seen)
 
-    def watch(self, before: Observed, dispatch: Dispatch) -> Watched:
-        """The effect of the dispatch just sent, held by its kind (`watch_kind`)."""
-        kind = watch_kind(dispatch)
+    def watch(self, before: Observed, dispatch: Dispatch, *, full_hold: bool = False) -> Watched:
+        """The effect of the dispatch just sent, held by its kind (`watch_kind`). [V2.171] Q-A:
+        `full_hold` holds any dispatch as a submit to the submit guard, never ending early, and
+        returns a `HeldWatch` with every read (a gated declared send's hold, 4c.4d3)."""
+        kind = "submit" if full_hold else watch_kind(dispatch)
         times = self._times
         deadline = {
             "plain": times.deadline_s,
@@ -222,6 +224,7 @@ class WorldPorts:
             full=self._full_from,
             trigger=kind in {"trigger", "wait"},
             submit=kind == "submit",
+            full_hold=full_hold,
         )
         self._handed(watched.after)
         return watched

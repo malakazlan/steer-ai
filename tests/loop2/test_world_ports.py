@@ -29,7 +29,7 @@ from steerai.verify.predicates import FIELD_ROLES
 from steerai.world.effects import Observed, poll_tier, value_fact
 from steerai.world.elements import Element
 from steerai.world.observe2 import GROW_GUARD_S, FirstTouches
-from steerai.world.watch import SUBMIT_GUARD_S
+from steerai.world.watch import SUBMIT_GUARD_S, HeldWatch, Watched
 from tests.action.fakes import UIA_E_ELEMENTNOTAVAILABLE, com_error
 from tests.loop2.world_fakes import (
     FIELD,
@@ -756,6 +756,44 @@ def test_a_strong_change_is_followed_by_a_read_across_the_quiet_window(kind: str
     after = [at for at, _ in screen.reads if at > first_seen]
     assert after
     assert after[-1] - first_seen >= WorldTimes().quiet_s
+
+
+# ---- [V2.171] Q-A: the full hold, default off (packet 4c.4d O1; no caller in 4c.4d1) ------------
+
+
+def _held_ports() -> tuple[WorldPorts, Screen, Clock, Observed]:
+    """A page whose content arrives 0.3 s into the watch: conclusive for a submit."""
+    clock = Clock()
+    screen = Screen(observed(), clock)
+    ports = _ports(screen, clock)
+    before = ports.observe()
+    screen.reads.clear()
+    screen.changed = observed([*PAGE, element(77, "Text", "Sent", (9, 77), 1)])
+    screen.change_at = clock.now + 0.3
+    return ports, screen, clock, before
+
+
+@pytest.mark.parametrize("kind", ["submit", "trigger"])
+def test_a_full_hold_holds_the_submit_guard_and_keeps_every_read(kind: str) -> None:
+    """On, any dispatch (an Enter-send or a click-send) holds the submit guard, never ends
+    early, and returns every read; the adapter hands out the final read."""
+    ports, screen, clock, before = _held_ports()
+    start = clock.now
+    watched = ports.watch(before, _class_dispatch(kind), full_hold=True)
+    assert isinstance(watched, HeldWatch)
+    assert clock.now - start >= SUBMIT_GUARD_S
+    assert watched.timed_out is True
+    assert len([r for r in watched.reads if r.tier == "poll"]) == len(screen.reads)
+    assert watched.final == len(watched.reads) - 1
+    assert ports.last is watched.after
+
+
+@pytest.mark.parametrize("kind", sorted(DEADLINES))
+def test_the_watch_is_a_plain_watch_by_default(kind: str) -> None:
+    """Off by default: a plain `Watched` for every class (its timing is pinned in
+    `tests/world/test_watch_full_hold.py` and by the class tests above)."""
+    ports, _, _, before = _held_ports()
+    assert type(ports.watch(before, _class_dispatch(kind))) is Watched
 
 
 # ---- what the watch is told about the action ---------------------------------------------------
