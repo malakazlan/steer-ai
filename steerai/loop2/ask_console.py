@@ -571,18 +571,23 @@ class LineReader:
                 return
 
     def settle(self, quiet_s: float, limit_s: float, /) -> bool:
-        end = time.monotonic() + limit_s
+        """Quiet is counted from the later of this call and the reader's last read, so a line
+        already in the input buffer when the ask settles has time to be read (and stamped
+        before the block) even when the reader had been waiting long before."""
+        called = time.monotonic()
+        end = called + limit_s
         with self._cond:
             while True:
                 now = time.monotonic()
                 since = self._waiting_since
                 if self._ended:
                     return False
-                if since is not None and now - since >= quiet_s:
+                quiet = None if since is None else now - max(since, called)
+                if quiet is not None and quiet >= quiet_s:
                     return True
                 if now >= end:
                     return False
-                left = end - now if since is None else min(end - now, quiet_s - (now - since))
+                left = end - now if quiet is None else min(end - now, quiet_s - quiet)
                 self._cond.wait(timeout=max(left, 0.001))
 
     def get(self, timeout_s: float, /) -> Line | None:

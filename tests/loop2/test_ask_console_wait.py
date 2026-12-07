@@ -863,3 +863,51 @@ def test_the_console_with_its_real_reader_through_the_gate(typed: str, granted: 
         assert (end.kind, end.token) == ("ended", "unanswered")
         assert "write_ahead" not in script.events
         assert script.dispatched == []
+
+
+SETTLE_RUNS = 50
+
+
+def test_settle_reads_a_line_written_just_before_it_on_a_real_pipe() -> None:
+    """[V2.189] (1): a line already in the pipe when the ask settles the reader is read (and
+    stamped) before settle returns, warm reader, every time."""
+    pipe = _Pipe()
+    reader = LineReader(pipe.reader_end)
+    unread = 0
+    try:
+        assert reader.start() is True
+        assert reader.settle(0.05, 1.0) is True
+        for run_no in range(SETTLE_RUNS):
+            pipe.type(f"line {run_no}\n")
+            assert reader.settle(0.05, 1.0) is True
+            unread += reader.queued() != 1
+            reader.get(0.0)
+    finally:
+        pipe.close()
+        reader.join(5.0)
+        pipe.reader_end.close()
+    assert unread == 0
+
+
+def test_settle_fails_on_input_that_never_stops() -> None:
+    held = _Held()
+    reader = LineReader(held)
+    try:
+        assert reader.start() is True
+        stop = threading.Event()
+
+        def flood() -> None:
+            while not stop.is_set():
+                held.type("x\n")
+                stop.wait(0.005)
+
+        typist = threading.Thread(target=flood, name="t-flood")
+        typist.start()
+        try:
+            assert reader.settle(0.05, 0.3) is False
+        finally:
+            stop.set()
+            typist.join(5.0)
+    finally:
+        held.end()
+        reader.join(5.0)
