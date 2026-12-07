@@ -23,9 +23,10 @@ def _sha(text: str) -> str:
 # #530 under [V2.108] (one line) and in 4c.4c1 (the commit refusal legend, [V2.115] (4),
 # [V2.118] (4)), and in 4c.4c2b (the ask and the gate's refusals, packet c2b O18, less
 # [V2.141] SA-21), and in 4c.4c2c (the other asks, the unnamed control with text on the page,
-# `suggestions_open`, packet c2c; [V2.160] CA-19: the gate lines not about sends only); still
+# `suggestions_open`, packet c2c; [V2.160] CA-19: the gate lines not about sends only), and in
+# 4c.4d3 (what a send subgoal declares, [V2.173], and that code checks a send); still
 # s4-1: nothing ran on it.
-SYSTEM_RULES_S4 = "532680b06eea125de7a799ff86492a67e6eb36e111d1cb766a63461971e90a34"
+SYSTEM_RULES_S4 = "88ca8ed106f6586703c1502cc7215d76e88cebcebd70d86ef435d6683e701c78"
 # Guards the step 4 audit rules (audit-s4-1); a change needs a new version. Re-pinned in 4c.4d3
 # for the strict send verdict's line ([V2.172] (5)); still s4-1: nothing ran on it.
 AUDIT_RULES_S4 = "40df3f2de4930ddb2fb1b13e89dce61a907c31c39304803f686539623766ed30"

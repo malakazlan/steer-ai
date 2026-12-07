@@ -269,8 +269,11 @@ S4_SUBSTITUTIONS: Final[Substitutions] = (
         "pay). Code can raise it, never lower it.\n",
         "pay). Code can raise it, never lower it.\n- Type the text of a send last. Declare "
         "`commit` send on the key or click that sends it, in a subgoal whose one param is that "
-        "text, typed by that param. refused:send_not_typed: the field does not hold that param "
-        "as you typed it. refused:commit_conflict: two commit kinds in one subgoal, a send "
+        "text, typed by that param; that subgoal closes the page (one declared as closing a "
+        "value or a state is refused:commit_undeclared). Code checks a send itself once it has "
+        "gone out; never claim that subgoal. refused:send_not_typed: the field does not hold "
+        "that param as you typed it. refused:commit_conflict: two commit kinds in one subgoal, "
+        "a send "
         "declared under a subgoal not declared as that send, a send declared on anything but a "
         "click or an Enter, or a send button named for something else too. "
         "refused:commit_undeclared: an action would send text waiting in a field, or acts on "
@@ -303,7 +306,8 @@ pending only a type, a focus, a scroll or a wait goes out). 4c.4c1 (still contro
 commit refusal's model faults, once the runner calls `consent.commit_refusal`. 4c.4c2b (still
 controller-s4-1, nothing ran on it): the ask, and the gate's refusals the model can see.
 4c.4c2c (still controller-s4-1, nothing ran on it): the other asks, the unnamed control with
-text on the page, and `suggestions_open`."""
+text on the page, and `suggestions_open`. 4c.4d3 ([V2.173], still controller-s4-1, nothing ran
+on it): what a send subgoal declares, and that code checks the send."""
 SYSTEM_RULES_S4: Final = _s4_rules(SYSTEM_RULES, S4_SUBSTITUTIONS)
 
 

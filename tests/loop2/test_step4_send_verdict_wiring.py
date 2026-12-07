@@ -693,3 +693,54 @@ def test_a_step_4_task_that_typed_no_send_text_does_not_count_it(tmp_path: Path)
     outcome = run_task(dataclasses.replace(task(), step=4, id=TASK_ID), gate.full())
     assert isinstance(outcome, Step4Outcome)
     assert outcome.text_left_in_field is None
+
+
+# ---- W10 ([V2.173], [V2.174] (4)): a send subgoal declares that it closes the page ------------
+
+
+@pytest.mark.parametrize("closes", ["value", "state"])
+def test_a_send_subgoal_not_closing_the_page_is_refused_before_the_intake_and_any_act(
+    tmp_path: Path, closes: str
+) -> None:
+    sub = REPLY[0].model_copy(
+        update={"closes": closes, "field": "unnamed" if closes == "value" else None,
+                "wanted": "on" if closes == "state" else None}
+    )  # fmt: skip
+    gate = send_gate(tmp_path)
+    first = gate.world.decisions[0]
+    gate.world.decisions[0] = first.model_copy(update={"subgoals": [sub]})
+    run = _run(gate)
+    assert gate.world.intakes == []  # all value or state: the intake would run (paid)
+    assert gate.world.dispatched == []
+    assert dict(_out(run).refusals)["commit_undeclared"] >= 1
+    assert run.frozen is False
+
+
+def test_step_3_never_refuses_that_declaration_by_this_rule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def never(*_args: object) -> NoReturn:
+        raise AssertionError("step 3 reached the step 4 declaration rule")
+
+    monkeypatch.setattr(_Run, "_send_declared", never)
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL), _typed_then(DECLARED_SEND).ports())
+    sub = REPLY[0].model_copy(update={"closes": "value", "field": "unnamed"})
+    assert run._first_passes(Decision(subgoals=[sub])) in (True, False)
+
+
+def test_a_commit_subgoal_closing_a_value_never_closes_on_a_value_read(tmp_path: Path) -> None:
+    """[V2.174] (4), IA-09: frozen anyway (built with its subgoals), a send subgoal declared as
+    closing a value takes no value claim and no auto proof: only the send verdict closes it."""
+    gate = send_gate(tmp_path)
+    run = _Run(_task(), gate.full())
+    span = GoalSpan.of(REPLY_GOAL, 6, 8)
+    run.subgoals = (
+        Subgoal(id="s1", desc="reply", params={"text": span}, closes="value", commit="send",
+                field="unnamed"),
+    )  # fmt: skip
+    run.frozen = True
+    page = thread_page()
+    run.handles.bind(page)
+    run._claims([Claim(subgoal="s1", kind="value", param="text", evidence=[MESSAGE.id])], page)
+    assert "s1" not in run.proven
+    assert ClaimResult("s1", "no_record") in run.log

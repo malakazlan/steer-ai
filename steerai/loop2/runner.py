@@ -1525,9 +1525,27 @@ class _Run:
         return self._batch(decision.actions, observed, fresh)
 
     def _first_passes(self, decision: Decision) -> bool:
-        """A first Decision: one send per task (`_one_send`) before the paid intake call
-        ([V2.129] (11), GS-26), then the intake check (`_intake_passes`)."""
-        return (self.frozen or self._one_send(decision)) and self._intake_passes(decision)
+        """A first Decision: one send per task (`_one_send`) and, at step 4, a send subgoal that
+        closes the page (`_send_declared`), before the paid intake call ([V2.129] (11), GS-26,
+        [V2.173]), then the intake check (`_intake_passes`)."""
+        if self.frozen:
+            return self._intake_passes(decision)
+        if not self._one_send(decision):
+            return False
+        if self.task.step == 4 and not self._send_declared(decision):
+            return False
+        return self._intake_passes(decision)
+
+    def _send_declared(self, decision: Decision) -> bool:
+        """[V2.173], [V2.174] (4), step 4: a send subgoal declares that it closes the page (its
+        strict proof is of the page kind). A first Decision with a commit subgoal that closes a
+        value or a state is refused `commit_undeclared` (a step limit) before the intake and
+        before any act; nothing freezes. Step 3 is not keyed by it. False: refused."""
+        subs = decision.subgoals or []
+        if all(s.commit == "none" or s.closes == "page" for s in subs):
+            return True
+        self._refuse("commit_undeclared", kind="step")
+        return False
 
     def _one_send(self, decision: Decision) -> bool:
         """[V2.116] GR-08, [V2.118] (6), step 4: one send per task ([V2.92] W16). A first
