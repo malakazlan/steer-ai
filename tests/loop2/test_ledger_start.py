@@ -15,6 +15,7 @@ import ast
 import dataclasses
 import functools
 import json
+import os
 import subprocess
 import sys
 import time
@@ -167,6 +168,89 @@ def test_with_localappdata_unset_a_given_root_is_an_override(
     assert opened.marker == "override"
 
 
+# ---- [V2.191] (2): an OS error anywhere in the live start is closed ----------------------------
+
+
+@pytest.mark.parametrize("where", ["marker", "start"])
+def test_an_os_error_escaping_the_start_is_wal_unavailable(
+    monkeypatch: pytest.MonkeyPatch, root: Path, where: str
+) -> None:
+    def fail(*_args: object, **_kw: object) -> object:
+        raise PermissionError(13, "denied", str(root))
+
+    if where == "marker":
+        monkeypatch.setattr(ledger_start, "_same", fail)
+    else:
+        monkeypatch.setattr(wal, "start", fail)
+    with pytest.raises(LedgerStartError) as refused:
+        open_ledger("t-1", LedgerStart(root=root))
+    error = refused.value
+    assert error.facts()["detail"] == "wal_unavailable"
+    assert CANARY not in str(error)
+    assert error.__cause__ is None
+    assert error.__suppress_context__
+
+
+def test_an_os_error_in_the_start_is_a_blocked_line_without_a_traceback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, root: Path
+) -> None:
+    def fail(*_args: object, **_kw: object) -> object:
+        raise PermissionError(13, "denied", str(root))
+
+    run = _ledger_run(monkeypatch, tmp_path, root)
+    monkeypatch.setattr(wal, "start", fail)
+    assert run("--task-id", "t-os") == EXIT_BLOCKED
+    assert run.result()["detail"] == "wal_unavailable"
+    seen = run.stdout.getvalue() + run.stderr.getvalue()
+    assert CANARY not in seen
+    assert "Traceback" not in seen
+
+
+# ---- M7: the marker is the folder's identity, not its spelling ----------------------------------
+
+
+def _opened_marker(root: Path) -> str:
+    opened = open_ledger("t-1", LedgerStart(root=root))
+    opened.ledger.close()
+    return opened.marker
+
+
+@pytest.mark.parametrize("form", ["dotdot", "trailing"])
+def test_another_spelling_of_the_default_root_reads_default(appdata: Path, form: str) -> None:
+    default = _default(appdata)
+    default.mkdir(parents=True)
+    spelled = {
+        "dotdot": default / ".." / default.name,
+        "trailing": Path(str(default) + os.sep),
+    }[form]
+    assert _opened_marker(spelled) == "default"
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("form", ["upper", "short", "junction"])
+def test_a_windows_alias_of_the_default_root_reads_default(
+    appdata: Path, tmp_path: Path, form: str
+) -> None:
+    import ctypes  # noqa: PLC0415 - Windows only
+
+    default = _default(appdata)
+    default.mkdir(parents=True)
+    if form == "upper":
+        spelled = Path(str(default).upper())
+    elif form == "short":
+        buffer = ctypes.create_unicode_buffer(32768)
+        assert ctypes.windll.kernel32.GetShortPathNameW(str(default), buffer, len(buffer)) > 0
+        spelled = Path(buffer.value)
+        assert str(spelled) != str(default)  # an 8.3 name exists on this volume (measured)
+    else:
+        import _winapi  # noqa: PLC0415 - Windows only: the junction CPython's own tests use
+
+        spelled = tmp_path / "junction"
+        _winapi.CreateJunction(str(default), str(spelled))
+    assert _opened_marker(spelled) == "default"
+    assert list(default.glob("*.v2wal")) != []  # the ledger is in the default root itself
+
+
 # ---- what a refusal carries: closed facts only ---------------------------------------------------
 
 
@@ -236,24 +320,6 @@ def _called(call: ast.Call) -> str | None:
     if isinstance(func, ast.Attribute):
         return func.attr
     return func.id if isinstance(func, ast.Name) else None
-
-
-def test_no_product_code_passes_a_codec_to_the_ledger_start() -> None:
-    starters: list[str] = []
-    for path in sorted(PRODUCT.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        for call in _calls(path):
-            func = call.func
-            if isinstance(func, ast.Attribute) and func.attr == "start":
-                target = func.value
-                if isinstance(target, ast.Name) and target.id == "wal":
-                    starters.append(path.relative_to(PRODUCT).as_posix())
-                    assert not any(k.arg == "codec" for k in call.keywords), path
-                    assert len(call.args) == 2, path
-                    assert not call.keywords, path
-        if path.name != "wal.py":
-            assert "from steerai.loop2.wal import start" not in text, path
-    assert starters == ["loop2/ledger_start.py"]
 
 
 def test_the_live_start_has_no_codec_and_no_switch() -> None:
@@ -416,14 +482,33 @@ def test_a_second_start_after_an_unknown_refuses_and_after_a_clear_passes(root: 
     world.close()
 
 
-def test_a_world_held_ledger_refuses_another_world_of_the_same_task(root: Path) -> None:
+def test_a_world_held_ledger_refuses_another_world_on_the_root(root: Path) -> None:
+    """[V2.191] (4): one step 4 task per root, whatever its task id; busy after the bounded
+    wait, and free again once the first world closes."""
     first = _world(Platform(), root)
     try:
-        with pytest.raises(LedgerStartError) as refused:
-            _world(Platform(), root)
-        assert refused.value.facts() == {"detail": "ledger_locked", "ledger_root": "override"}
+        for task_id in ("t-1", "t-2"):
+            with pytest.raises(LedgerStartError) as refused:
+                _world(Platform(), root, task_id=task_id)
+            assert refused.value.facts() == {
+                "detail": "ledger_root_busy",
+                "ledger_root": "override",
+            }
     finally:
         first.close()
+    _world(Platform(), root, task_id="t-2").close()
+
+
+def test_a_world_whose_ledger_attribute_is_gone_still_closes(root: Path) -> None:
+    """LS-19: the close reads the ledger attribute defensively."""
+    platform = Platform()
+    world = _world(platform, root)
+    ledger = world._ledger
+    del world._ledger
+    world.close()
+    assert platform.monitor.closed == 1
+    assert ledger is not None
+    ledger.close()
 
 
 # ---- A9: the live world touches the ledger only through the start and the close ---------------
@@ -459,16 +544,156 @@ def test_the_live_world_never_writes_the_ledger() -> None:
     assert [c for c in calls if _called(c) == "open_ledger"] != []
 
 
-# ---- no product path reaches the start ---------------------------------------------------------
+# ---- G1, LS-14: no product code reaches the start, a codec or the seam -------------------------
+
+WAL = "steerai.loop2.wal"
+SEAM = "steerai.loop2.ledger_start"
+WORLD = "steerai.loop2.live_world.LiveWorld"
+GUARDED = {
+    f"{WAL}.start": {"loop2/wal.py", "loop2/ledger_start.py"},
+    f"{WAL}._start_under_root": {"loop2/wal.py"},
+    f"{WAL}._scan_and_open": {"loop2/wal.py"},
+    f"{SEAM}.LedgerStart": {"loop2/ledger_start.py", "loop2/live_world.py"},
+    f"{SEAM}.open_ledger": {"loop2/ledger_start.py", "loop2/live_world.py"},
+}
+"""Each guarded name, and the only product modules that may refer to it at all."""
+DYNAMIC = {"start", "_start_under_root", "_scan_and_open", "open_ledger", "LedgerStart"}
 
 
-def test_no_product_code_builds_a_world_with_a_ledger_start() -> None:
-    for path in sorted(PRODUCT.rglob("*.py")):
-        for call in _calls(path):
-            if _called(call) == "LiveWorld":
-                assert not any(k.arg == "ledger" for k in call.keywords), path
-            if _called(call) == "LedgerStart":
-                pytest.fail(f"{path}: a product path builds a LedgerStart")
+def _module_name(rel: str) -> str:
+    return "steerai." + rel.removesuffix(".py").replace("/", ".")
+
+
+def _imported(node: ast.AST) -> dict[str, str]:
+    if isinstance(node, ast.Import):
+        return {
+            (alias.asname or alias.name.split(".")[0]): (
+                alias.name if alias.asname else alias.name.split(".")[0]
+            )
+            for alias in node.names
+        }
+    if isinstance(node, ast.ImportFrom) and node.module is not None:
+        return {(a.asname or a.name): f"{node.module}.{a.name}" for a in node.names}
+    return {}
+
+
+def _bindings(tree: ast.Module, module: str) -> dict[str, str]:
+    """Each local name and the qualified name it stands for: imports under any alias, the
+    module's own top-level definitions, and plain assignments of a qualified name."""
+    names = {
+        node.name: f"{module}.{node.name}"
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.ClassDef)
+    }
+    for node in ast.walk(tree):
+        names.update(_imported(node))
+    for node in ast.walk(tree):  # aliases by assignment
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target = node.targets[0]
+            value = _qualified(node.value, names)
+            if isinstance(target, ast.Name) and value is not None:
+                names[target.id] = value
+    return names
+
+
+def _qualified(node: ast.AST, names: dict[str, str]) -> str | None:
+    if isinstance(node, ast.Name):
+        return names.get(node.id)
+    if isinstance(node, ast.Attribute):
+        base = _qualified(node.value, names)
+        return None if base is None else f"{base}.{node.attr}"
+    return None
+
+
+def _call_violations(rel: str, call: ast.Call, names: dict[str, str]) -> list[str]:
+    func = _qualified(call.func, names)
+    first = _qualified(call.args[0], names) if call.args else None
+    found: list[str] = []
+    if func == f"{WAL}.V2Ledger" and rel != "loop2/wal.py":
+        found.append(f"{rel}: builds a V2Ledger")
+    splat = any(isinstance(a, ast.Starred) for a in call.args)
+    if func == f"{WAL}.start" and (len(call.args) != 2 or call.keywords or splat):
+        found.append(f"{rel}: calls wal.start with more than (root, task_id)")
+    world = func == WORLD or (func == "functools.partial" and first == WORLD)
+    if world and any(k.arg in {"ledger", None} for k in call.keywords):
+        found.append(f"{rel}: builds a LiveWorld with a ledger start")
+    name = call.args[1] if func is None and _is_getattr(call) else None
+    dynamic = isinstance(name, ast.Constant) and name.value in DYNAMIC
+    if dynamic and rel not in {"loop2/wal.py", "loop2/ledger_start.py"}:
+        found.append(f"{rel}: a getattr of a guarded name")
+    return found
+
+
+def _is_getattr(call: ast.Call) -> bool:
+    return isinstance(call.func, ast.Name) and call.func.id == "getattr" and len(call.args) > 1
+
+
+def _violations(sources: dict[str, str]) -> list[str]:
+    """Every way a product module could reach the start, a codec or the seam."""
+    found: list[str] = []
+    for rel, text in sorted(sources.items()):
+        tree = ast.parse(text)
+        names = _bindings(tree, _module_name(rel))
+        for node in ast.walk(tree):
+            bases = node.bases if isinstance(node, ast.ClassDef) else []
+            if any(_qualified(base, names) == WORLD for base in bases):
+                found.append(f"{rel}: a subclass of LiveWorld")
+            loaded = isinstance(node, ast.Name | ast.Attribute) and isinstance(node.ctx, ast.Load)
+            qualified = _qualified(node, names) if loaded else None
+            allowed = GUARDED.get(qualified or "")
+            if allowed is not None and rel not in allowed:
+                found.append(f"{rel}: refers to {qualified}")
+            if isinstance(node, ast.Call):
+                found += _call_violations(rel, node, names)
+    return found
+
+
+def _product() -> dict[str, str]:
+    return {
+        path.relative_to(PRODUCT).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(PRODUCT.rglob("*.py"))
+    }
+
+
+def test_no_product_code_reaches_the_start_a_codec_or_the_seam() -> None:
+    assert _violations(_product()) == []
+
+
+BYPASSES = {
+    "alias import": "from steerai.loop2 import wal as w\nw.start(r, t, codec=c)\n",
+    "multi-name import": "from steerai.loop2.wal import WalError, start as s\ns(r, t, codec=c)\n",
+    "module import": "import steerai.loop2.wal\nsteerai.loop2.wal.start(r, t)\n",
+    "assigned alias": "from steerai.loop2 import wal\nf = wal.start\nf(r, t)\n",
+    "partial": (
+        "import functools\nfrom steerai.loop2 import wal\nfunctools.partial(wal.start, codec=c)\n"
+    ),
+    "keyword splat": "from steerai.loop2.live_world import LiveWorld\nLiveWorld(c, p, **kw)\n",
+    "ledger keyword": "from steerai.loop2.live_world import LiveWorld as W\nW(c, p, ledger=s)\n",
+    "partial world": (
+        "import functools\nfrom steerai.loop2.live_world import LiveWorld\n"
+        "functools.partial(LiveWorld, ledger=s)\n"
+    ),
+    "subclass": (
+        "from steerai.loop2 import live_world\nclass Mine(live_world.LiveWorld):\n    pass\n"
+    ),
+    "inner start": "from steerai.loop2 import wal\nwal._start_under_root(r, t)\n",
+    "scan and open": "from steerai.loop2.wal import _scan_and_open\n_scan_and_open(r, t)\n",
+    "direct ledger": "from steerai.loop2.wal import V2Ledger\nV2Ledger(p, fd=1)\n",
+    "seam": "from steerai.loop2.ledger_start import LedgerStart\nLedgerStart(root=r)\n",
+    "open": "from steerai.loop2 import ledger_start\nledger_start.open_ledger(t, s)\n",
+    "getattr": "from steerai.loop2 import wal\ngetattr(wal, 'start')(r, t)\n",
+}
+
+
+@pytest.mark.parametrize("bypass", sorted(BYPASSES))
+def test_the_pin_finds_every_spelling_of_a_bypass(bypass: str) -> None:
+    assert _violations({"loop2/cli.py": BYPASSES[bypass]}) != []
+
+
+def test_the_pin_allows_the_one_real_start() -> None:
+    allowed = "from steerai.loop2 import wal\nwal.start(root, task_id)\n"
+    assert _violations({"loop2/ledger_start.py": allowed}) == []
+    assert _violations({"loop2/cli.py": "from steerai.loop2.wal import WalError\n"}) == []
 
 
 def test_the_live_start_reads_no_environment_but_localappdata() -> None:
@@ -529,12 +754,12 @@ def test_a_ledger_error_is_a_blocked_line_with_its_own_token(
     holder = _open(root, "t-held")
     try:
         run = _ledger_run(monkeypatch, tmp_path, root)
-        assert run("--task-id", "t-held") == EXIT_BLOCKED
+        assert run("--task-id", "t-other") == EXIT_BLOCKED
         assert run.result() == {
-            "task_id": "t-held",
+            "task_id": "t-other",
             "status": "blocked",
             "code": ErrorCode.GATE_BLOCKED.value,
-            "detail": "ledger_locked",
+            "detail": "ledger_root_busy",
             "ledger_root": "override",
         }
         assert CANARY not in run.stdout.getvalue() + run.stderr.getvalue()
@@ -651,8 +876,8 @@ def test_a_killed_holder_of_the_live_start_frees_the_task_for_the_next_start(roo
     try:
         assert holder.stdout is not None
         assert holder.stdout.readline().strip() == b"held"
-        with pytest.raises(LedgerStartError, match="ledger_locked"):
-            open_ledger("t-1", LedgerStart(root=root))
+        with pytest.raises(LedgerStartError, match="ledger_root_busy"):
+            open_ledger("t-2", LedgerStart(root=root))
         holder.kill()
         holder.wait(timeout=60)
         deadline = time.monotonic() + RELEASE_WAIT_S

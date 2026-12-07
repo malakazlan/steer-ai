@@ -1240,7 +1240,8 @@ class LiveWorld:
             return
         self._closed = True
         try:
-            held, self._ledger = self._ledger, None
+            held = getattr(self, "_ledger", None)  # LS-19: read defensively
+            self._ledger = None
             if held is not None:  # never raises; the task lock is free before the session is
                 held.close()
             debug = getattr(self, "_debug", None)
