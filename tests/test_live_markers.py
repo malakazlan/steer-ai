@@ -78,6 +78,8 @@ FAKED: frozenset[str] = frozenset(
         "test_the_v2_platform_builds_its_monitor_in_the_bracket_mode_on_the_worlds_clock",
         "session/test_answer_bracket_monitor.py::"
         "test_a_monitor_whose_hook_thread_is_not_running_refuses_a_bracket_typed",
+        # [V2.193]: a HookMonitor refused at construction (no thread, no hook, no input)
+        "session/test_answer_bracket_monitor.py::test_the_bracket_needs_the_per_hook_monitor",
         # LW-03: the v2 platform's identity over a monkeypatched v1 `window_identity`
         "loop2/test_live_world.py::"
         "test_the_windows_identity_is_v1s_facts_or_none_when_any_part_is_unread",
