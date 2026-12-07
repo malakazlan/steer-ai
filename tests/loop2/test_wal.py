@@ -542,7 +542,8 @@ def test_the_file_lives_under_the_given_root_and_names_no_task_id(tmp_path: Path
     ledger.close()
     written = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
     assert ledger.path.parent == root
-    assert len(written) == 3  # the root, the ledger file and its lock file
+    assert len(written) == 4  # the root, the ledger file, its lock file, the root's lock (X15)
+    assert "run/root.v2rootlock" in written
     assert all("secretive" not in name for name in written)
 
 

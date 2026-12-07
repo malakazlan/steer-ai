@@ -29,6 +29,16 @@ a second handle in one process is refused with EACCES). The remarks add that the
 a process ends is timed by the OS, so a start right after a crash may be refused
 `ledger_locked`: that fails closed.
 
+**One start at a time per root (X15, [V2.181] note).** The session mutex is per Windows session,
+so `start` also locks `root.v2rootlock` under the root the same way, for the scan of every
+ledger and the create of its own, and gives it back before it returns. A held root is tried
+again every `ROOT_POLL_S` up to `root_wait_s` (`ROOT_WAIT_S`, provisional, unmeasured), then
+refused `ledger_root_busy`. Locking past the end of the file "is not an error" (LockFileEx
+remarks; `msvcrt.locking`: the region "may continue beyond the end of the file"); `flock`
+locks two `open` calls of one process independently (man7.org flock(2)). A running task's
+appends take no root lock, so a scan that meets a half-written line refuses
+`ledger_unreadable`: that fails closed.
+
 **No resume (Q9), over the user's ledger ([V2.93] Q4).** `start` reads its own file under the
 lock and every other `.v2wal` file under the same root without it: a record whose key is
 unsettled (`record.key_state` over all the key's records) in any of them refuses the start and
@@ -70,6 +80,7 @@ import os
 import re
 import sys
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -138,6 +149,11 @@ _SHA256: Final = re.compile("[0-9a-f]{64}")
 _STEM: Final = re.compile("[0-9a-f]{16}")
 _VERBS: Final = frozenset(get_args(Verb))
 _CONTENT: Final = b"steer-v2-content\x00"
+ROOT_LOCK: Final = "root.v2rootlock"
+"""X15: the lock file over the whole root; not a `.v2wal`, so no listing reads it."""
+ROOT_WAIT_S: Final = 2.0
+"""X15: how long a start waits for another start's scan; provisional, unmeasured."""
+ROOT_POLL_S: Final = 0.01
 EXIT_UNREADABLE: Final = 3
 """`--list-unsettled`: a file could not be read (torn, malformed, another task's)."""
 EXIT_REFUSED: Final = 4
@@ -155,6 +171,7 @@ WalToken = Literal[
     "ledger_readable",
     "ledger_absent",
     "wrong_thread",
+    "ledger_root_busy",
 ]
 
 _FIELDS: Final[dict[str, frozenset[str]]] = {
@@ -665,6 +682,26 @@ def _take_lock(root: Path, stem: str) -> int:
     return lock_fd
 
 
+def _take_root_lock(root: Path, wait_s: float) -> int:
+    """X15: the root's own lock file, locked exclusively, tried without blocking every
+    `ROOT_POLL_S` until `wait_s` has passed, then `ledger_root_busy`: never an unbounded wait."""
+    try:
+        fd = os.open(root / ROOT_LOCK, os.O_RDWR | os.O_CREAT | _BINARY)
+    except OSError as exc:
+        raise WalError("wal_unavailable", f"no root lock file: {type(exc).__name__}") from exc
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            _lock(fd)
+        except OSError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise WalError("ledger_root_busy", "another start holds the ledger root") from None
+            time.sleep(ROOT_POLL_S)
+        else:
+            return fd
+
+
 def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
@@ -704,16 +741,30 @@ def start(
     *,
     codec: Codec = DPAPI,
     max_record_bytes: int = DEFAULT_MAX_RECORD_BYTES,
+    root_wait_s: float = ROOT_WAIT_S,
 ) -> V2Ledger | StartRefusal:
-    """Take the task's lock and read every v2 file under `root` (its own under the lock): the
-    ledger, or the refusal naming the first unsettled action in any of them (Q9, [V2.93] Q4: no
-    resume; the lock is released and nothing is written). Raises `WalError`: `ledger_retired`,
-    `ledger_locked`, `ledger_unreadable` (torn or malformed, any file: fails closed) or
-    `wal_unavailable` (no directory, no codec, no durable write)."""
+    """Take the root lock, then the task's lock, and read every v2 file under `root` (its own
+    under the task lock): the ledger, or the refusal naming the first unsettled action in any
+    of them (Q9, [V2.93] Q4: no resume; the locks are released and nothing is written). The
+    root lock covers the scan and the create and is given back before returning (X15), so two
+    starts never both pass the scan at once. Raises `WalError`: `ledger_root_busy` (another
+    start held the root past `root_wait_s`), `ledger_retired`, `ledger_locked`,
+    `ledger_unreadable` (torn or malformed, any file: fails closed) or `wal_unavailable` (no
+    directory, no codec, no durable write)."""
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise WalError("wal_unavailable", f"no ledger directory: {type(exc).__name__}") from exc
+    root_fd = _take_root_lock(root, root_wait_s)
+    try:
+        return _start_under_root(root, task_id, codec=codec, max_record_bytes=max_record_bytes)
+    finally:
+        _release(root_fd)
+
+
+def _start_under_root(
+    root: Path, task_id: str, *, codec: Codec, max_record_bytes: int
+) -> V2Ledger | StartRefusal:
     stem = _stem(task_id)
     if _retired_path(root, stem).exists():
         raise WalError("ledger_retired", "the operator retired this task's ledger")
