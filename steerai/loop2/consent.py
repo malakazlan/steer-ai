@@ -230,10 +230,20 @@ def answers(answer: str, word: Literal["yes", "no"], decision_id: str) -> bool:
     return head == word and (not colon or tail == decision_id)
 
 
+def grants(answer: str, decision_id: str) -> bool:
+    """[V2.181] (1), packet 4c.5 X16: whether `answer` is the bound yes `yes:<decision id>` for
+    this ask, the only answer the step 4 gate grants. A bare `yes` is not one: the gate, and not
+    only the console, stands between a bare yes and a send (a late bare yes typed for an earlier
+    ask could otherwise answer the next one). Read by parts, as `answers` is."""
+    head, colon, tail = answer.partition(":")
+    return head == "yes" and bool(colon) and tail == decision_id
+
+
 @dataclass
 class Consents:
-    """[V2.15] Q6: the yes answers of one task. A yes is exactly `yes` or `yes:<decision id>` for
-    the open ask, the same for R2 and R3; it is bound to one action key and used once."""
+    """[V2.15] Q6, narrowed at step 4 by [V2.181] (1): the yes answers of one task. A yes is
+    exactly `yes:<decision id>` for the open ask (a bare `yes` is not one), the same for R2 and
+    R3; it is bound to one action key and used once. Only the step 4 gate pass uses it."""
 
     _answered: set[str] = field(default_factory=set)
     """Every decision answered, yes or not: one ask, one answer."""
@@ -244,11 +254,12 @@ class Consents:
     the task (no loop). Any other end of a pass clears it."""
 
     def grant(self, *, decision_id: str, action_key: str, answer: str) -> bool:
-        """Record `answer` to the open ask `decision_id`; True only for a yes."""
+        """Record `answer` to the open ask `decision_id`; True only for its bound yes
+        (`grants`)."""
         if decision_id in self._answered:
             return False
         self._answered.add(decision_id)
-        if not answers(answer, "yes", decision_id):
+        if not grants(answer, decision_id):
             return False
         self._granted[decision_id] = action_key
         return True

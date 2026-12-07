@@ -1150,3 +1150,24 @@ def test_an_address_unread_on_the_requests_read_only_asks_nothing(
     assert gate.asks == []
     assert _s4(outcome).url_unread == 1
     assert "write" not in gate.world.events
+
+
+@pytest.mark.parametrize("answer", ["yes", "YES", "yes:{short}"])
+def test_an_ask_port_that_answers_a_bare_or_short_yes_dispatches_nothing(
+    tmp_path: Path, answer: str
+) -> None:
+    """[V2.187] (7), [V2.181] (1): the port itself returns the answer, not the fake person that
+    binds a scripted yes; at step 4 the gate grants only `yes:<decision id>`."""
+    gate = _enter(tmp_path)
+
+    def bare(ask: Any) -> str:  # Any: the gate's `Ask`
+        gate.asks.append(ask)
+        return answer.format(short=ask.decision_id[:4])
+
+    gate._ask = bare  # type: ignore[method-assign]  # the port answers raw, unbound
+    outcome = _go(gate)
+    assert len(gate.asks) == 1
+    assert _sends(gate.world) == []
+    assert _end(outcome) == ("paused", "unanswered")
+    gate.ledger.inner.close()
+    assert on_disk(tmp_path) == []
