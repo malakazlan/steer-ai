@@ -18,14 +18,18 @@ from steerai.world.watch import watch as world_watch
 from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, r2_spy
 from tests.loop2.step4_send_pages import (
     BUBBLE_TEXT,
+    OLD,
+    TOAST,
     hold_of,
     send_gate,
+    sent_with,
     thread_page,
+    with_elements,
 )
 from tests.loop2.test_step4_caution_asks import _caution_enter
 from tests.loop2.test_step4_send_ask import _task
 from tests.loop2.test_world_ports import _class_dispatch, _held_ports
-from tests.loop2.world_fakes import report, task
+from tests.loop2.world_fakes import World, report, task
 
 pytestmark = pytest.mark.usefixtures("r2_spy")
 _ = r2_spy  # the fixture, imported for `usefixtures`
@@ -156,3 +160,33 @@ def test_a_caution_act_and_an_ungated_act_are_not_held(tmp_path: Path) -> None:
     run.go()
     assert gate.holds == [False, False]
     assert run.verdicts == {}
+
+
+# ---- W2 (O3): the verdict's before is the after-yes read --------------------------------------
+
+
+EARLY = dataclasses.replace(
+    BUBBLE_TEXT, id=79, runtime_id=(9, 79), parent_id=OLD.id, box=(0, 790, 100, 798)
+)
+"""A second text named the span inside the older message, arrived during the ask."""
+
+
+def test_an_element_that_arrived_while_the_ask_was_open_is_neither_evidence_nor_an_effect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """[V2.141] (2): the record's before is the read after the yes, so a toast and a message
+    named the span that arrived during the ask are in the before: not evidence, not extra."""
+    page = with_elements(thread_page(), EARLY, TOAST)
+    gate = send_gate(tmp_path, holds=[hold_of(page, sent_with(page))])
+
+    def arrived(world: World) -> None:
+        world.screen = page
+
+    gate.during_ask = arrived
+    spy = _spied(monkeypatch, gate)
+    run = _run(gate)
+    ((_, verdict),) = run.verdicts.values()
+    assert (verdict.tokens, verdict.evidence) == ((), (BUBBLE_TEXT.runtime_id,))
+    record = spy.calls[0]
+    assert record["patterns"].keys() == {BUBBLE_TEXT.runtime_id}
+    assert EARLY in gate.ledger.befores[-1].elements
