@@ -285,9 +285,12 @@ def test_an_injected_root_is_written_as_override_and_its_path_never(
     assert "qzledgerrootqz" not in run.stdout.getvalue()
 
 
-def test_the_v2_command_line_defines_no_ledger_option(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_v2_command_line_defines_no_ledger_option(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """[V2.181] (4): no ledger-root flag on the product command line; read from the parser
-    `parse_v2` really builds."""
+    `parse_v2` really builds. The price file is given, so no default is resolved from
+    LOCALAPPDATA (unset on Linux)."""
     built: list[argparse.ArgumentParser] = []
     original = cli._Parser.parse_args
 
@@ -296,7 +299,8 @@ def test_the_v2_command_line_defines_no_ledger_option(monkeypatch: pytest.Monkey
         return original(self, *args, **kw)
 
     monkeypatch.setattr(cli._Parser, "parse_args", capture)
-    cli.parse_v2(["--loop", "v2", "--goal", "g", "--hwnd", "16"])
+    price = str(tmp_path / "price.json")
+    cli.parse_v2(["--loop", "v2", "--goal", "g", "--hwnd", "16", "--price-file", price])
     (parser,) = built
     options = [o for a in parser._actions for o in a.option_strings]
     assert "--goal" in options
