@@ -478,14 +478,18 @@ class V2Ledger:
     ) -> tuple[str, Literal["model_fault", "limit"]]:
         """[V2.92] W16, [V2.93] Q6: a done key asked again, split by the content digest: the
         same as a done record's is `done_already` (model fault), another is a limit, no
-        strike. ValueError when the key is not done."""
+        strike. ValueError when the key is not done. Packet 4c.4d O14: the same content is
+        judged over the key's send (commit-kind) records only, a caution record sharing the key
+        never counts; by each record's STORED outcome, not the effective one an operator
+        finding gives (`record.finding_outcome`): a key done by a finding alone is never
+        `done_already`."""
         if self._state.key_state(key) != "done":
             raise ValueError("the key is not done")
         digest = self._digest(content)
         same = any(
             e.record.digest == digest
             for e in self._state.entries
-            if e.record.action_key == key and e.outcome in DONE
+            if e.record.action_key == key and e.record.kind == "commit" and e.outcome in DONE
         )
         return done_kind(same_digest=same)
 

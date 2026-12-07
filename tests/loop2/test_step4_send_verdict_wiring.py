@@ -46,7 +46,7 @@ from tests.loop2.step4_send_pages import (
 )
 from tests.loop2.test_step3_commit_r1 import MESSAGE, REPLY, REPLY_GOAL
 from tests.loop2.test_step4_caution_asks import _caution_enter
-from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, SEND_BUTTON, _typed_then
+from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, INNER_SEND, SEND_BUTTON, _typed_then
 from tests.loop2.test_step4_send_ask import _restart, _results, _task
 from tests.loop2.test_world_ports import _class_dispatch, _held_ports
 from tests.loop2.world_fakes import World, act, held, report, task
@@ -603,3 +603,46 @@ def test_a_single_call_that_sent_nothing_keeps_its_retry_through_a_new_ask(
 def test_the_one_send_refusal_comes_before_the_send_guards_exemption() -> None:
     source = ast.unparse(_methods(_runner_tree())["_classify"])
     assert source.index("_sent_already") < source.index("_send_guard")
+
+
+# ---- W8 (O13, [V2.167], [V2.171] Q-H): shared keys once a proven send continues ---------------
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_a_caution_act_on_the_key_of_a_proven_send_is_answered_done(
+    tmp_path: Path, how: str
+) -> None:
+    """[V2.172] note, checked: the key is the verb, the target's identity and the params, never
+    the commit, so a click-send and a foreign-draft click on its button share a key, and an
+    Enter-send and a query-caution Enter on its composer share one. On the runner's own
+    ledger after a proven send, a caution act on that key is `done`."""
+    gate = send_gate(tmp_path, how)
+    run = _run(gate)
+    assert _out(run).send_outcome == "appeared"
+    if how == "click":
+        caution, target = act("click", target=INNER_SEND.id, subgoal="s2"), INNER_SEND
+    else:
+        caution, target = act("press", key="Enter", subgoal="s2"), MESSAGE
+    key = gate.ledger.key_for(caution, target, text=None)
+    assert key in run.verdicts
+    assert gate.ledger.admit(key, "R2", kind="caution") == "done"
+    gate.ledger.inner.close()
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_after_a_proven_send_an_undeclared_act_on_its_target_is_never_asked(
+    tmp_path: Path, how: str
+) -> None:
+    """On these pages the caution route never reaches the send's own target: the Send button is
+    send class and the composer's Enter submits its form, so an undeclared act on either is
+    refused `commit_undeclared` before any ask (O13's runner case, as reachable)."""
+    later = (
+        act("click", target=INNER_SEND.id, subgoal="s2")
+        if how == "click"
+        else act("press", key="Enter", subgoal="s2")
+    )
+    gate = send_gate(tmp_path, how, later)
+    run = _run(gate)
+    assert len(gate.asks) == 1
+    assert dict(_out(run).refusals) == {"commit_undeclared": 1}
+    assert len([d for d in gate.world.dispatched if d.risk == "R2"]) == 1
