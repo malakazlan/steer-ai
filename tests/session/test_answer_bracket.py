@@ -571,3 +571,22 @@ def test_the_lag_is_wrap_safe_on_the_32_bit_tick() -> None:
     assert tick_lag(1_000, 1_250) == 250
     assert tick_lag(0xFFFF_FFF0, 0x10) == 0x20
     assert tick_lag(1_250, 1_000) == 0, "an event stamped after entry: a skewed tick"
+
+
+class _AnyWindow(Reads):
+    """An edge that names a process for any window at all."""
+
+    def process_of(self, window: int) -> int | None:
+        self.calls.append(f"process_of:{window!r}")
+        return TARGET
+
+
+@pytest.mark.parametrize("window", [True, False, 1.0])
+def test_a_bool_or_a_float_is_never_a_window_handle_even_when_a_process_would_answer(
+    window: object,
+) -> None:
+    """#566 item 9: `True` is the integer 1 to Python; it is still not a handle."""
+    reads = _AnyWindow()
+    assert resolve_process(reads, window) is None
+    assert reads.calls == []
+    assert resolve_process(reads, 1) == TARGET
