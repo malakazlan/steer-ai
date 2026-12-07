@@ -22,9 +22,9 @@ the evidence and the composer rule on the final full read only.
 [V2.183] (1): v1's appeared-template is anchored at the THREAD CONTAINER (the nearest
 ancestor of the outermost evidence listed in the before, through at most one new unnamed Group:
 [V2.186]), which must still hold something it held then, not hold the sent field, and sit in
-the recorded landmark; inside
-it T1's rules hold unchanged, so a flat thread (a label after the bubble in the same container)
-is still `scope_shifted`. Outside it only the extra-effect rule applies, on every read.
+the recorded landmark; inside it T1's rules hold unchanged, so a flat thread (a label after the
+bubble in the same container) is still `scope_shifted`. The branch in which the landmark itself
+is the container always ends `container_holds_field`, because the landmark holds the field. Outside it only the extra-effect rule applies, on every read.
 RECORDED LIMITS of that: outside the container an element that VANISHED, a REORDERED list, an
 UNNAMED mark (an error icon with no name) and a bubble inserted into an older container that is
 a reply thread are not seen. [V2.183] (2): a quiet final report is accepted only where the
@@ -36,6 +36,33 @@ exit-bar fixtures leave those out (a thread container already holding messages; 
 anywhere in the landmark, a label allowed; a bubble that is an unnamed Group with a Text child,
 or a ListItem without selection support). The bar tests the mechanism, not real applications:
 which layouts they have is unmeasured (the send-shape probe has not been run).
+
+RECORDED LIMITS ([V2.188]), in plain words:
+- SV-02, the important one: an application that draws its bubble and clears its composer
+  BEFORE the message is delivered (offline, a slow server) PROVES when its pending or failed
+  mark has no name, is drawn without an element, or arrives after the hold. The template's
+  pending and failed status checks never fire for the ruled bubble shape: they read names in
+  the evidence's descendants, and the status sits beside the Text under the bubble's Group. A
+  NAMED mark is an extra effect; a failed bubble that becomes activatable inside the hold is
+  caught by the pattern read; nothing catches a failure shown only after the hold. Hence the
+  outcome says the text appeared, never that it was delivered.
+- SV-03, SV-12: equal text from a source that is not the send proves (the other party sending
+  the same short message inside the hold; a counter showing the same digits): the verdict cannot
+  tell authorship. Short spans make it likelier.
+- SV-32: the verdict trusts the watch for how many reads a hold has.
+- SV-35: an identical bubble already in the before does not block a proof (a double send is the
+  ledger's matter).
+- The fold (`name_matches`): NFKC, whitespace collapsed, format characters (a zero-width space)
+  dropped, case folded; a name equal to the span only after folding proves, so some different
+  visible texts are equal (it matters only together with SV-03 or SV-12).
+
+EXPECTED FALSE NOT-PROVENS on real applications, each a question for the send-shape probe and
+none a reason to loosen a rule now: a thread that drops its oldest message when a new one
+arrives; a conversation list that updates its preview; a bubble given a new id when the server
+acknowledges it; bubbles that expose Invoke or selection; a named timestamp or receipt; a rich
+composer that rebuilds its text node; links, mentions and emoji in the message; a field whose
+nearest landmark is the composer's own form; a reply that quotes equal text; a bubble nested
+deeper than one new unnamed Group ([V2.186]).
 """
 
 from __future__ import annotations
