@@ -43,6 +43,7 @@ def ready(step: int) -> bool:
         record,
         runner,
         send_class,
+        send_judge,
         send_shape,
         send_verdict,
         stage1,

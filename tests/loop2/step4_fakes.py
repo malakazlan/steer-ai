@@ -165,9 +165,14 @@ class Gate:
     """[V2.172] (2): each field's raw value read, by RuntimeId (missing: unread)."""
     kill_on: str | None = None
     """Packet E5: the person's kill arrives at this point (`goal_check`, `keys`, `write`,
-    `acting`, `act`, `watch`): from then on `interrupted` reads `killed`; at `act` and `watch`
-    the port raises `PortInterrupted` (an act that may have landed)."""
+    `acting`, `act`, `watch`, `raw`, `pattern`): from then on `interrupted` reads `killed`; at
+    `act`, `watch` and the verdict's two reads the port raises `PortInterrupted` (an act that
+    may have landed)."""
     killed: bool = False
+    holds: list[bool] = field(default_factory=list)
+    """[V2.176]: each watch's `full_hold`, in order."""
+    reads: list[str] = field(default_factory=list)
+    """4c.4d3: the verdict's port reads in order (`raw`, `pattern`)."""
     asks: list[Ask] = field(default_factory=list)
     rows: list[GoalRow] = field(default_factory=list)
     yeses: set[str] = field(default_factory=set)
@@ -243,11 +248,25 @@ class Gate:
             same_foreground=self._same,
             read_editable=lambda element: self.editable.get(element.runtime_id),
             gate_key=self.armed,
-            read_pattern_facts=lambda element: self.patterns.get(element.runtime_id),
-            read_raw_value=lambda element: self.raw_values.get(
-                element.runtime_id, RawValueRead(None, None)
-            ),
+            read_pattern_facts=self._pattern,
+            read_raw_value=self._raw,
         )
+
+    def _pattern(self, element: Element) -> PatternRead | None:
+        self.world.events.append("pattern")
+        self.reads.append("pattern")
+        if self.kill_on == "pattern":
+            self.killed = True
+            raise PortInterrupted("killed")
+        return self.patterns.get(element.runtime_id)
+
+    def _raw(self, element: Element) -> RawValueRead:
+        self.world.events.append("raw")
+        self.reads.append("raw")
+        if self.kill_on == "raw":
+            self.killed = True
+            raise PortInterrupted("killed")
+        return self.raw_values.get(element.runtime_id, RawValueRead(None, None))
 
     def full(self) -> Ports:
         """The world's ports with these step 4 ports, and the kill of `kill_on`."""
@@ -278,11 +297,12 @@ class Gate:
                 self.armed.returned(result.action)
             return result
 
-        def watch(before: Observed, sent: Dispatch) -> Watched:
+        def watch(before: Observed, sent: Dispatch, *, full_hold: bool = False) -> Watched:
+            self.holds.append(full_hold)
             if self.kill_on == "watch" and sent.risk in ("R2", "R3"):
                 self.killed = True
                 raise PortInterrupted("killed")
-            return base.watch(before, sent)
+            return base.watch(before, sent, full_hold=full_hold)
 
         return dataclasses.replace(
             base, step4=self.ports(), interrupted=interrupted, act=act, watch=watch

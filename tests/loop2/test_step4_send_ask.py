@@ -589,7 +589,7 @@ def test_an_enter_send_never_goes_through_the_enter_table(tmp_path: Path) -> Non
     ]
     outcome = _go(gate)
     assert _end(outcome) == ("blocked", "send_unverified")
-    assert ("submit", 1, 0) in outcome.watch_deadlines  # the watch's full submit hold
+    assert ("submit", 1, 1) in outcome.watch_deadlines  # the full hold, to its deadline
 
 
 def test_a_click_send_is_held_as_a_submit(tmp_path: Path) -> None:
@@ -811,9 +811,9 @@ def test_what_arrived_during_the_ask_is_in_the_before_read(tmp_path: Path) -> No
     ports = gate.full()
     watch = ports.watch
 
-    def seen(before: Any, sent: Any) -> Any:  # Any: the watch port's own types
+    def seen(before: Any, sent: Any, *, full_hold: bool = False) -> Any:  # Any: the port's types
         befores.append(before)
-        return watch(before, sent)
+        return watch(before, sent, full_hold=full_hold)
 
     outcome = runner.run_task(_task(), dataclasses.replace(ports, watch=seen))
     assert _end(outcome) == ("blocked", "send_unverified")

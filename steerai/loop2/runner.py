@@ -31,6 +31,7 @@ from steerai.loop2.actuate import may_retry, press_allowed, type_focus_ok
 from steerai.loop2.batch import batch_continues
 from steerai.loop2.claims import (
     Checked,
+    CommitRecord,
     NoLandmark,
     RuntimeId,
     Sent,
@@ -169,6 +170,7 @@ from steerai.loop2.loop import (
     calls_made,
     deny_facts,
     goal_check_within,
+    observer_scope,
     parent_kind,
     render_reason,
     type_refusal,
@@ -203,6 +205,8 @@ from steerai.loop2.send_class import (
     strip_send_id,
     strip_send_words,
 )
+from steerai.loop2.send_judge import judge_send
+from steerai.loop2.send_verdict import SendVerdict
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
@@ -255,7 +259,7 @@ from steerai.world.elements import Element
 from steerai.world.model import normalise_name
 from steerai.world.observe2 import FIRST_READY_S, YOUNG_S, document_nodes
 from steerai.world.reads import ReadCost
-from steerai.world.watch import Watched
+from steerai.world.watch import HeldWatch, Watched
 
 VERIFYING_VERBS: Final = READ_BACK_VERBS - {"focus"}
 """[V2.85] (i): the verbs whose read-back is the value or state itself."""
@@ -993,6 +997,9 @@ class _Run:
         """#525 CR-08: the claim kind that closed a page subgoal, when not navigated (step 4)."""
         self.claims_ended: set[str] = set()
         """[V2.103] Q14: the subgoals whose claims the loop guard ended (step 4)."""
+        self.verdicts: dict[str, tuple[str, SendVerdict]] = {}
+        """Packet 4c.4d O1: each held declared send's verdict with its subgoal, by the record's
+        action key, computed once at the end of its hold; in memory only."""
         self.consents = Consents()
         """[V2.15] Q6: the task's yes answers, one per ask, each spent once (step 4)."""
         self._muted: list[str] | None = None
@@ -3223,6 +3230,35 @@ class _Run:
             self.step4.gate_internal += 1
             raise _End("stopped", Reason("gate_internal"))
 
+    def _judge_sent(
+        self, pass_: _GatePass, watched: Watched, sent: Dispatch, before: Observed
+    ) -> SendVerdict:
+        """[V2.186], packet 4c.4d O1: the verdict on a held declared send, once, from its full
+        hold (`send_judge.judge_send`: the raw value read, the pattern reads, the verdict),
+        stored by the record's action key. `acted` and the scope Document are the values the
+        watch's observer was given (`observer_scope`); the record's before is the after-yes
+        read ([V2.141] (2)); the sent field's record (its empty digest) is the one made at type
+        time."""
+        record = pass_.ledger.acting
+        if record is None or not isinstance(watched, HeldWatch):
+            raise AssertionError("a held send closes an acting record on a full hold")
+        subgoal = self._subgoal(sent.action.subgoal)
+        acted, scope = observer_scope(before, sent, full_hold=True)
+        step4 = self._step4_ports()
+        verdict = judge_send(
+            CommitRecord(record.action_key, record.subgoal, record.phase, record.before),
+            watched,
+            sent=self.send_record(subgoal),
+            span=next(iter(subgoal.params.values())),
+            acted=acted,
+            scope_document=scope,
+            read_raw_value=step4.read_raw_value,
+            read_pattern_facts=step4.read_pattern_facts,
+            interrupted=self.ports.interrupted,
+        )
+        self.verdicts[record.action_key] = (subgoal.id, verdict)
+        return verdict
+
     def _close_sent(self, pass_: _GatePass, watched: Watched) -> NoReturn:
         """[V2.135] Q5, packet c2b O22, the interim until 4c.4d: a delivered send's record
         closes by `close_token` once the watch's hold ended, and the task ends at once
@@ -3741,12 +3777,17 @@ class _Run:
         if sent.action.verb == "focus" and act.read_back is True and element is not None:
             self.turn.focused = element.runtime_id
         pending_before = list(self.pending)  # each pending field as found just before dispatch
+        send = gated is not None and gated.classified.route == "declared_send"
         watch_started = self.ports.clock()
-        watched = self.ports.watch(before, sent)
-        self.turn.watches.append(WatchFacts(watch_kind(sent), self.ports.clock() - watch_started))
+        if send:  # [V2.171] Q-A, [V2.176]: a gated declared send's full hold, never ended early
+            watched = self.ports.watch(before, sent, full_hold=True)
+        else:
+            watched = self.ports.watch(before, sent)
+        kind: WatchKind = "submit" if send else watch_kind(sent)  # [V2.176]: a held submit
+        self.turn.watches.append(WatchFacts(kind, self.ports.clock() - watch_started))
         # [V2.48]: counted only once the watch returned; one that raised (a kill, a port error)
         # never reached a deadline verdict and is in neither count
-        counted = self.watch_counts[watch_kind(sent)]
+        counted = self.watch_counts[kind]
         counted[0] += 1
         counted[1] += watched.timed_out
         self.read_costs.append(watched.read_cost)
@@ -3758,7 +3799,8 @@ class _Run:
         if element is not None:
             self.last_acted = _acted(element, observed)
         self._note(self._log_entry(sent, act, report))
-        if gated is not None and gated.classified.route == "declared_send":
+        if gated is not None and send:
+            self._judge_sent(gated, watched, sent, before)
             self._close_sent(gated, watched)
         owner = sent.action.subgoal
         if owner is not None and sent.action.verb in VERIFYING_VERBS and act.read_back is True:
