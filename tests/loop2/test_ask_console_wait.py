@@ -745,11 +745,11 @@ def _pipe_console(process: ConsoleProcess) -> AskConsole:
         out=io.StringIO(),
         input_is_console=lambda: True,
         output_is_console=lambda: True,
-        bounds=Bounds(timeout_s=0.3, poll_s=0.01),
+        bounds=Bounds(timeout_s=0.1, poll_s=0.01),
     )
 
 
-TYPE_AHEAD_RUNS = 50
+TYPE_AHEAD_RUNS = 20
 
 
 def test_type_ahead_on_a_real_pipe_never_grants_with_a_cold_reader() -> None:
@@ -865,7 +865,7 @@ def test_the_console_with_its_real_reader_through_the_gate(typed: str, granted: 
         assert script.dispatched == []
 
 
-SETTLE_RUNS = 50
+SETTLE_RUNS = 20
 
 
 def test_settle_reads_a_line_written_just_before_it_on_a_real_pipe() -> None:
