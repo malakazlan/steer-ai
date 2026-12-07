@@ -109,7 +109,9 @@ def landmarks_of(snapshot: Snapshot) -> dict[tuple[int, ...], Landmark | None]:
     for e in snapshot.elements:
         node: Element | None = by_id.get(e.parent_id) if e.parent_id is not None else None
         mark = None
-        while node is not None:
+        walked: set[int] = set()
+        while node is not None and node.id not in walked:
+            walked.add(node.id)
             if node.runtime_id == MAIN:
                 mark = Landmark(kind="main", runtime_id=MAIN)
                 break
@@ -1173,8 +1175,11 @@ def test_evidence_that_arrives_late_in_the_hold_proves() -> None:
 def test_two_outermost_evidence_elements_of_different_roles_are_a_duplicate() -> None:
     """Two copies of one message, a Group named the span and a separate bubble whose Text is
     named the span: a duplicate whatever their roles."""
-    copies = (("g", "Group", "ok thanks", (7, 30), "thread"), ("c", "Group", "", (7, 32), "thread"))
-    copies += (("ct", "Text", "ok thanks", (7, 33), "c"),)
+    copies: tuple[Row, ...] = (
+        ("g", "Group", "ok thanks", (7, 30), "thread"),
+        ("c", "Group", "", (7, 32), "thread"),
+        ("ct", "Text", "ok thanks", (7, 33), "c"),
+    )
     after = build(page(copies, hint=HINT_BACK), taken_at=5.0)
     result = judge(hold_on(after), patterns=clear((7, 30), (7, 33)))
     assert result == SendVerdict(
@@ -1192,3 +1197,56 @@ def test_an_off_screen_bubble_is_not_evidence() -> None:
     assert result.evidence == ()
     assert not result.proven
     assert set(result.tokens) >= {"no_match", "extra_effect"}
+
+
+# ---- [V2.188] SV-31: a malformed parent chain ends, never loops ------------------------------
+
+
+def cyclic(snapshot: Snapshot, a: tuple[int, ...], b: tuple[int, ...]) -> Snapshot:
+    """`a` and `b` made each other's parent."""
+    ids = {e.runtime_id: e.id for e in snapshot.elements}
+    swap = {a: ids[b], b: ids[a]}
+    elements = [
+        dataclasses.replace(e, parent_id=swap.get(e.runtime_id, e.parent_id))
+        for e in snapshot.elements
+    ]
+    return dataclasses.replace(snapshot, elements=elements)
+
+
+def canned(after: Snapshot) -> HeldWatch:
+    """A one-read hold with a canned report: the observer is not run on a malformed tree (its
+    own loops are outside this PR, noted)."""
+    seen = full(after)
+    changed = report("content_changed")
+    reads = (HoldRead("full", changed, seen, GUARD_MS),)
+    return HeldWatch(
+        changed,
+        seen,
+        None,
+        None,
+        True,
+        reads=reads,
+        final=0,
+        final_stable=True,
+        still_changing=False,
+    )
+
+
+@pytest.mark.parametrize(
+    "pair",
+    [((7, 30), (7, 31)), ((7, 12), (7, 13)), ((7, 3), (7, 30))],
+    ids=["the_bubble", "elsewhere_in_the_page", "the_thread_and_bubble"],
+)
+def test_a_parent_cycle_on_the_final_read_ends_not_proven(
+    pair: tuple[tuple[int, ...], tuple[int, ...]],
+) -> None:
+    result = judge(canned(cyclic(AFTER, *pair)))
+    assert not result.proven
+
+
+def test_a_parent_cycle_in_the_before_ends_not_proven() -> None:
+    before = cyclic(BEFORE, (7, 12), (7, 13))
+    record = dataclasses.replace(RECORD, before=before)
+    result = judge(canned(AFTER), record=record)
+    assert not result.proven
+    assert "container_not_in_before" in result.tokens

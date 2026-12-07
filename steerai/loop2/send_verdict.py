@@ -308,6 +308,8 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     tokens.extend(picked.tokens)
     tokens.extend(_report(final, picked.elements, acted))
     container, refused = _container(record.before, final.seen, picked.elements, sent)
+    if _cyclic(record.before) or any(_cyclic(r.seen.snapshot) for r in held.reads):
+        refused = [*refused, "container_not_in_before"]
     tokens.extend(refused)
     if container is not None and not refused:
         tokens.extend(
@@ -567,6 +569,24 @@ def _thread(element: Element, by_id: dict[int, Element], was: set[RuntimeId]) ->
     if node is None or node.runtime_id not in was:
         return None
     return node
+
+
+def _cyclic(snapshot: Snapshot) -> bool:
+    """[V2.188] SV-31: a parent chain that comes back on itself (a malformed tree): the thread
+    container cannot be established, `container_not_in_before`, and the template (whose own
+    walks have no guard, noted) is not run."""
+    by_id = {e.id: e for e in snapshot.elements}
+    done: set[int] = set()
+    for element in snapshot.elements:
+        path: set[int] = set()
+        node: Element | None = element
+        while node is not None and node.id not in done:
+            if node.id in path:
+                return True
+            path.add(node.id)
+            node = _parent(node, by_id)
+        done |= path
+    return False
 
 
 def _parent(element: Element, by_id: dict[int, Element]) -> Element | None:
