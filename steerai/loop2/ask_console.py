@@ -23,19 +23,25 @@ the decision id; the person types `yes <code>`; the console maps it to the gate'
 
 from __future__ import annotations
 
+import os
 import queue
 import re
 import sys
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Final, Literal, Protocol, TextIO
+from typing import Final, Literal, Protocol, TextIO, runtime_checkable
 
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2.act_guards import KEY_CHORDS
 from steerai.loop2.consent import ASK_TIMEOUT_S
 from steerai.orchestrator.gate import Ask
+
+if sys.platform == "win32":
+    import ctypes
+    import msvcrt
 
 MARKER: Final = "|"
 """[V2.187] (1): the first character of every line the console writes; escaped in values."""
@@ -393,29 +399,99 @@ def parse_ask(text: str) -> ShownAsk:
     )
 
 
+# --- who is there ([V2.110] (7), [V2.187] (4)) --------------------------------------------------
+
+
+@runtime_checkable
+class _HasFileno(Protocol):
+    def fileno(self) -> int: ...
+
+
+if sys.platform == "win32":
+
+    def _console_mode_ok(fd: int) -> bool:
+        """Whether GetConsoleMode succeeds on the descriptor's OS handle: it reads the mode of
+        a console input buffer or screen buffer and fails (returns zero) for any other handle
+        (Microsoft Learn, GetConsoleMode). `os.isatty` alone is not enough on Windows: it is
+        the C runtime's `_isatty`, true for every character device, the null device NUL
+        included (Microsoft Learn, _isatty: "a terminal, console, printer, or serial port")."""
+        mode = ctypes.c_ulong(0)
+        handle = msvcrt.get_osfhandle(fd)
+        return bool(ctypes.windll.kernel32.GetConsoleMode(handle, ctypes.byref(mode)))
+
+else:
+
+    def _console_mode_ok(fd: int) -> bool:  # noqa: ARG001 - a tty elsewhere is the console
+        return True
+
+
+def is_console(stream: object, mode_probe: Callable[[int], bool] = _console_mode_ok) -> bool:
+    """[V2.187] (4) AC-18: whether `stream` is a real console: it has a descriptor, the runtime
+    calls it a terminal (`os.isatty`), and on Windows the console mode read succeeds on its
+    handle (`mode_probe`). Any failure to tell is False."""
+    if not isinstance(stream, _HasFileno):
+        return False
+    try:
+        fd = stream.fileno()
+        return os.isatty(fd) and mode_probe(fd)
+    except (OSError, ValueError):
+        return False
+
+
 # --- the transport -----------------------------------------------------------------------------
 
 POLL_S: Final = 0.1
 """How often the wait reads the kill and the clock (unmeasured; v1's `KILL_POLL_S`)."""
+GRACE_S: Final = 0.2
+"""[V2.187] (3), [V2.189] (1): a line whose read completes before the block's write ended plus
+this many seconds is dropped, so a line that sat in the input buffer while the block was
+written never answers it (no person reads a four-character code and types it in this time).
+Unmeasured against people; the real-pipe test measures the buffered case."""
+SETTLE_QUIET_S: Final = 0.05
+SETTLE_LIMIT_S: Final = 1.0
+"""[V2.189] (1): before the block is written the reader must have been waiting in its read,
+with nothing read, for `SETTLE_QUIET_S`, within `SETTLE_LIMIT_S`; else the ask answers
+`unanswered` with nothing shown (input that never stops is not a person answering).
+Unmeasured."""
+QUEUE_LINES: Final = 64
+"""[V2.187] (3) AC-27: the reader's queue is bounded; a line that finds it full is dropped."""
 MAX_ANSWER_CHARS: Final = 4096
 """A line longer than this is no answer (v1's RN-42 bound)."""
 READER_THREAD: Final = "steer-ask-console-read"
 _OVERLONG: Final = "\x00overlong\n"
 """What the reader delivers for an overlong line: never an answer."""
 _ENDED: Final = ""
-"""What `LineSource.get` returns once stdin has ended (a real line is never empty)."""
+"""The text of the `Line` that says the input has ended (a real line is never empty)."""
+
+
+@dataclass(frozen=True)
+class Line:
+    """One line the reader read, stamped on its monotonic clock when the read completed."""
+
+    text: str
+    at: float
 
 
 class LineSource(Protocol):
-    """The console's input: one persistent reader feeding a queue ([V2.121] VP-19, X7)."""
+    """The console's input: one persistent reader feeding a bounded queue ([V2.121] VP-19)."""
 
-    def drain(self) -> None:
-        """Drop every line that has arrived so far (type-ahead, answers to closed asks)."""
+    def start(self) -> bool:
+        """Starts the reader once; True while it runs and the input has not ended. False for
+        a second reader in the process, an ended input or a dead reader."""
         ...
 
-    def get(self, timeout_s: float, /) -> str | None:
-        """The next line, waiting at most `timeout_s`; None when none came; `""` once the
-        input has ended."""
+    def now(self) -> float:
+        """The clock the lines are stamped on."""
+        ...
+
+    def settle(self, quiet_s: float, limit_s: float, /) -> bool:
+        """Waits (bounded by `limit_s`) until the reader has waited in its read with nothing
+        read for `quiet_s`; False when it did not."""
+        ...
+
+    def get(self, timeout_s: float, /) -> Line | None:
+        """The next line, waiting at most `timeout_s`; None when none came; a `Line` with an
+        empty text once the input has ended."""
         ...
 
 
@@ -431,65 +507,97 @@ _LIVE: list[threading.Thread] = []
 
 
 class LineReader:
-    """The one reader of a stream: a daemon thread started on first use reads lines into a
-    queue, so a blocking `readline` (which cannot be interrupted on Windows) is never owned by
-    one ask: a timed-out or killed ask leaves no thread of its own that could swallow the next
-    ask's line, and what arrives between asks is dropped when the next one opens. A second
-    reader thread while one lives is refused (`gate_blocked`)."""
+    """The one reader of a stream: a daemon thread, started by the first ask before anything
+    is rendered, reads lines into a bounded queue, each stamped on the monotonic clock when its
+    read completed. A blocking `readline` (which cannot be interrupted on Windows) is never
+    owned by one ask, so a timed-out or killed ask leaves no thread of its own that could
+    swallow the next ask's line. A second reader thread while one lives is refused."""
 
-    def __init__(self, stream: LineStream) -> None:
+    def __init__(self, stream: LineStream, *, capacity: int = QUEUE_LINES) -> None:
         self._stream = stream
-        self._queue: queue.Queue[str] = queue.Queue()
+        self._queue: queue.Queue[Line] = queue.Queue(maxsize=capacity)
         self._thread: threading.Thread | None = None
+        self._cond = threading.Condition()
+        self._waiting_since: float | None = None
         self._ended = False
+        self.dropped = 0
+        """Lines dropped because the queue was full (read by the reader thread only)."""
 
-    def _start(self) -> None:
+    def start(self) -> bool:
         with _READERS_LOCK:
-            if self._thread is not None:
-                return
-            if any(t.is_alive() for t in _LIVE):
-                raise _refuse("second_console_reader")
-            _LIVE.clear()
-            self._thread = threading.Thread(target=self._run, name=READER_THREAD, daemon=True)
-            _LIVE.append(self._thread)
-            self._thread.start()
+            if self._thread is None:
+                if any(t.is_alive() for t in _LIVE):
+                    return False
+                _LIVE.clear()
+                self._thread = threading.Thread(target=self._run, name=READER_THREAD, daemon=True)
+                _LIVE.append(self._thread)
+                self._thread.start()
+        with self._cond:
+            return self._thread.is_alive() and not self._ended
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def _read(self) -> str:
+        try:
+            line = self._stream.readline(MAX_ANSWER_CHARS + 1)
+            if len(line) > MAX_ANSWER_CHARS:
+                while line and not line.endswith("\n"):  # the rest of the overlong line
+                    line = self._stream.readline(MAX_ANSWER_CHARS + 1)
+                line = _OVERLONG
+        except (AttributeError, OSError, ValueError, UnicodeError):
+            line = _ENDED  # no stdin, or an unreadable one, answers nothing more
+        return line
 
     def _run(self) -> None:
         while True:
+            with self._cond:
+                self._waiting_since = time.monotonic()
+                self._cond.notify_all()
+            text = self._read()
+            line = Line(text, time.monotonic())
+            with self._cond:
+                self._waiting_since = None
+                if text == _ENDED:
+                    self._ended = True
+                self._cond.notify_all()
             try:
-                line = self._stream.readline(MAX_ANSWER_CHARS + 1)
-                if len(line) > MAX_ANSWER_CHARS:
-                    while line and not line.endswith("\n"):  # the rest of the overlong line
-                        line = self._stream.readline(MAX_ANSWER_CHARS + 1)
-                    line = _OVERLONG
-            except (AttributeError, OSError, ValueError, UnicodeError):
-                line = _ENDED  # no stdin, or an unreadable one, answers nothing more
-            self._queue.put(line)
-            if line == _ENDED:
+                self._queue.put_nowait(line)
+            except queue.Full:  # AC-27: a line that finds the queue full is never an answer
+                self.dropped += 1
+            if text == _ENDED:
                 return
 
-    def drain(self) -> None:
-        self._start()
-        while True:
-            try:
-                line = self._queue.get_nowait()
-            except queue.Empty:
-                return
-            self._ended = self._ended or line == _ENDED
+    def settle(self, quiet_s: float, limit_s: float, /) -> bool:
+        end = time.monotonic() + limit_s
+        with self._cond:
+            while True:
+                now = time.monotonic()
+                since = self._waiting_since
+                if self._ended:
+                    return False
+                if since is not None and now - since >= quiet_s:
+                    return True
+                if now >= end:
+                    return False
+                left = end - now if since is None else min(end - now, quiet_s - (now - since))
+                self._cond.wait(timeout=max(left, 0.001))
 
-    def get(self, timeout_s: float, /) -> str | None:
-        self._start()
-        if self._ended:
-            return _ENDED
+    def get(self, timeout_s: float, /) -> Line | None:
+        with self._cond:
+            if self._ended and self._queue.empty():
+                return Line(_ENDED, time.monotonic())
         try:
-            line = self._queue.get(timeout=max(timeout_s, 0.0))
+            return self._queue.get(timeout=max(timeout_s, 0.0))
         except queue.Empty:
-            return None
-        self._ended = line == _ENDED
-        return line
+            with self._cond:
+                return Line(_ENDED, time.monotonic()) if self._ended else None
 
     def alive(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def queued(self) -> int:
+        return self._queue.qsize()
 
     def join(self, timeout_s: float) -> None:
         """For tests: wait for the thread to end after its stream ended."""
@@ -497,25 +605,56 @@ class LineReader:
             self._thread.join(timeout_s)
 
 
-_PROCESS: list[LineReader] = []
+class ConsoleProcess:
+    """[V2.187] (3), (5): the step 4 console's state for the whole process: the one reader,
+    every code shown so far, and the one ask that may be open at a time."""
+
+    def __init__(self, lines: LineSource) -> None:
+        self.lines = lines
+        self._shown: set[str] = set()
+        self._open = threading.Lock()
+
+    def shown(self, code: str) -> bool:
+        return code in self._shown
+
+    def show(self, code: str) -> None:
+        self._shown.add(code)
+
+    def claim(self) -> bool:
+        """True when no other ask is open in this process (then this one is)."""
+        return self._open.acquire(blocking=False)
+
+    def release(self) -> None:
+        self._open.release()
 
 
-def process_reader() -> LineReader:
-    """The process's one reader of `sys.stdin`, made on first call; its thread starts on the
-    first ask that waits."""
+_PROCESS: list[ConsoleProcess] = []
+
+
+def process_console() -> ConsoleProcess:
+    """The process's console state, reading `sys.stdin`; made on first call. Nothing is read at
+    import: the reader starts with the first ask."""
     with _READERS_LOCK:
         if not _PROCESS:
-            _PROCESS.append(LineReader(sys.stdin))
+            _PROCESS.append(ConsoleProcess(LineReader(sys.stdin)))
         return _PROCESS[0]
 
 
-def _stdin_is_console() -> bool:
-    """[V2.110] (7): whether stdin reads as an interactive console. Whether a pseudo-console
-    reads as one is a later probe (packet 4c.5 P15)."""
-    try:
-        return bool(sys.stdin.isatty())
-    except (AttributeError, ValueError, OSError):
-        return False
+@dataclass(frozen=True)
+class Bounds:
+    """The console's waits, each positive ([V2.187] (3) AC-26)."""
+
+    timeout_s: float = ASK_TIMEOUT_S
+    poll_s: float = POLL_S
+    grace_s: float = GRACE_S
+    settle_quiet_s: float = SETTLE_QUIET_S
+    settle_limit_s: float = SETTLE_LIMIT_S
+
+    def __post_init__(self) -> None:
+        if min(self.timeout_s, self.poll_s, self.settle_quiet_s, self.settle_limit_s) <= 0:
+            raise _refuse("ask_console_bounds")
+        if self.grace_s < 0:
+            raise _refuse("ask_console_bounds")
 
 
 def _nothing() -> None:
@@ -523,102 +662,135 @@ def _nothing() -> None:
 
 
 Reply = Literal["bound", "no", "code_needed", "help"]
+Closed = Literal["no answer in time", "stopped", "refused", "input ended"]
+"""[V2.187] (3) AC-17: why an ask ended without a yes, on its one closing line."""
 
 
 class AskConsole:
     """The step 4 ask port (`loop.AskPort`): shows one ask on the person's screen and returns
     the answer token: `yes:<decision id>`, `no`, `unanswered` or `killed`. Never a bare `yes`.
 
-    In order: the kill read, before anything is rendered ([V2.114] GC-12: killed, nothing is
-    shown); a non-interactive stdin answers `no` with nothing shown ([V2.110] (7)); the render
-    (an unknown reason token or any other value outside its closed tables answers
-    `unanswered`, nothing shown); the block is written; every line that arrived before it is
-    dropped; `on_open`; the wait on the injected clock, bounded by the console's own
-    `timeout_s` (`unanswered` when it runs out) and polling the kill (`killed`); `on_close`.
-    `on_open` and `on_close` are called exactly once each around the wait, whatever ends it:
-    the seam for the monitor's ask bracket (another PR).
+    In order ([V2.187] (3)): the kill read, before anything is rendered ([V2.114] GC-12:
+    killed, nothing shown); the input AND the output must be real consoles, else `no` with
+    nothing shown ([V2.110] (7), [V2.187] (4)); one open ask per process (a second answers
+    `unanswered`, nothing shown); the reader started and checked (refused, ended or dead:
+    `unanswered`, nothing shown); the render (anything outside its closed tables:
+    `unanswered`, nothing shown); a code shown before in this process: `unanswered`, nothing
+    shown; the reader settled; then `on_open`, the block, the wait, the closing line and
+    `on_close`. `on_open` and `on_close` bracket the write and the wait and are each called
+    exactly once, whatever ends it, a raising `on_open` included; a raising hook propagates and
+    never yields a grant. The seam for the monitor's ask bracket (another PR).
 
-    The code ([V2.180] Q1, [V2.181] (1)): only `yes <code>` for the OPEN ask maps to
-    `yes:<decision id>`; a wrong code answers `no` at once (one guess); a bare `yes` gets one
-    line saying the code is needed and the wait goes on inside the same timeout; `no` answers
-    no; any other line gets one line of help. Recorded edge ([V2.181] notes): when the open
-    ask's code equals the code of the previous ask this console showed, a late answer to that
-    ask would map to this one, so the ask answers `no` at once, with nothing shown (the gate
-    may ask again under a new decision id). The code binds an answer to an ask; it does not
-    authenticate the person (a process of the same user hosting Steer can answer).
+    The wait runs on the injected monotonic `clock` to one fixed deadline (`unanswered`) and
+    polls the kill (`killed`); a line read before the block's write ended plus `GRACE_S` is
+    dropped; an ended input answers `unanswered`. Every ask that ends without a yes writes one
+    closing line naming its code and why; at most one help line per ask.
+
+    The code ([V2.180] Q1, [V2.181] (1), [V2.187] (5), [V2.189]): the answer line is
+    normalised (NFKC) first; only `yes <code>` for the OPEN ask maps to `yes:<decision id>`; a
+    wrong code answers `no` at once (one guess); a bare `yes` gets the help line and the wait
+    goes on inside the same deadline; `no` answers no. A code equal to ANY code shown earlier
+    in this process answers `unanswered` with nothing shown: a late answer to that ask would
+    map to this one. The code binds an answer to an ask; it does not authenticate the person
+    (any process of the same user can read the console and inject keys).
 
     What it writes may hold names and text (the person's own screen); what it returns is a
     closed token, and it logs nothing."""
 
-    def __init__(  # noqa: PLR0913 - the world's reads and the bounds, keyword-only
+    def __init__(  # noqa: PLR0913 - the world's reads and the hooks, keyword-only
         self,
         *,
         killed: Callable[[], bool],
         clock: Callable[[], float],
-        lines: LineSource | None = None,
+        process: ConsoleProcess | None = None,
         out: TextIO | None = None,
-        interactive: Callable[[], bool] = _stdin_is_console,
-        timeout_s: float = ASK_TIMEOUT_S,
-        poll_s: float = POLL_S,
+        input_is_console: Callable[[], bool] | None = None,
+        output_is_console: Callable[[], bool] | None = None,
+        bounds: Bounds | None = None,
         on_open: Callable[[], None] = _nothing,
         on_close: Callable[[], None] = _nothing,
     ) -> None:
         self._killed = killed
         self._clock = clock
-        self._lines = process_reader() if lines is None else lines
+        self._process = process_console() if process is None else process
         self._out = sys.stderr if out is None else out
-        self._interactive = interactive
-        self._timeout_s = timeout_s
-        self._poll_s = poll_s
+        out_stream = self._out
+        self._input_ok = input_is_console or (lambda: is_console(sys.stdin))
+        self._output_ok = output_is_console or (lambda: is_console(out_stream))
+        self._bounds = Bounds() if bounds is None else bounds
         self._on_open = on_open
         self._on_close = on_close
-        self._previous_code: str | None = None
-        """The code of the last ask this console showed, in this process."""
 
     def __call__(self, ask: Ask, /) -> str:
         if self._killed():
             return "killed"
-        if not self._interactive():
+        if not (self._input_ok() and self._output_ok()):
             return "no"
+        if not self._process.claim():
+            return "unanswered"
+        try:
+            return self._show(ask)
+        finally:
+            self._process.release()
+
+    def _show(self, ask: Ask) -> str:
+        lines, bounds = self._process.lines, self._bounds
+        if not lines.start():
+            return "unanswered"
         try:
             block = render_ask(ask)
         except SteerError:
             return "unanswered"
         code = short_code(ask.decision_id)
-        if code == self._previous_code:
-            return "no"
-        self._previous_code = code
-        if not self._write(block):
+        if self._process.shown(code):
             return "unanswered"
-        self._lines.drain()
-        self._on_open()
+        if not lines.settle(bounds.settle_quiet_s, bounds.settle_limit_s):
+            return "unanswered"
         try:
-            return self._wait(ask.decision_id, code)
+            self._on_open()
+            self._process.show(code)
+            if not self._write(block):
+                return "unanswered"
+            cutoff = lines.now() + bounds.grace_s
+            answer, closed = self._wait(ask.decision_id, code, cutoff)
+            if closed is not None:
+                self._write(f"{_LINE}ask {code} closed: {closed}\n")
+            return answer
         finally:
             self._on_close()
 
-    def _wait(self, decision_id: str, code: str) -> str:
-        deadline = self._clock() + self._timeout_s
+    def _wait(self, decision_id: str, code: str, cutoff: float) -> tuple[str, Closed | None]:  # noqa: PLR0911 - one return per way the wait ends
+        lines, bounds = self._process.lines, self._bounds
+        last = self._clock()
+        deadline = last + bounds.timeout_s
+        helped = False
         while True:
             if self._killed():
-                return "killed"
-            left = deadline - self._clock()
-            if left <= 0:
-                return "unanswered"
-            line = self._lines.get(min(self._poll_s, left))
+                return "killed", "stopped"
+            now = self._clock()
+            if now < last:
+                return "unanswered", "stopped"  # AC-26: a clock that runs back ends the wait
+            last = now
+            if now >= deadline:
+                return "unanswered", "no answer in time"
+            line = lines.get(min(bounds.poll_s, deadline - now))
             if line is None:
                 continue
-            if line == _ENDED:
-                return "unanswered"
+            if line.text == _ENDED:
+                return "unanswered", "input ended"
+            if line.at < cutoff:
+                continue  # read before the block was shown: never its answer
             if self._killed():
-                return "killed"
-            reply = _reply(line, code)
+                return "killed", "stopped"
+            reply = _reply(line.text, code)
             if reply == "bound":
-                return f"yes:{decision_id}"
+                return f"yes:{decision_id}", None
             if reply == "no":
-                return "no"
-            needed = "the code is needed: " if reply == "code_needed" else ""
-            self._write(f"{_LINE}{needed}type yes {code} to approve, or no to refuse\n")
+                return "no", "refused"
+            if not helped:
+                helped = True
+                needed = "the code is needed: " if reply == "code_needed" else ""
+                self._write(f"{_LINE}{needed}type yes {code} to approve, or no to refuse\n")
 
     def _write(self, text: str) -> bool:
         try:
@@ -634,11 +806,12 @@ class AskConsole:
 
 
 def _reply(line: str, code: str) -> Reply:
-    """One typed line against the open ask's code: `no` alone, in any case, is a no; `yes` and
-    the code (any case, any whitespace around or between) is the bound yes; `yes` with anything
-    else after it is a wrong code and a no at once (one guess); a bare `yes` needs the code;
-    any other line gets help. Only the open ask's code is ever compared."""
-    words = [word.lower() for word in line.split()]
+    """One typed line against the open ask's code, after NFKC normalisation ([V2.187] (5)
+    AC-21: full-width input works): `no` alone, in any case, is a no; `yes` and the code (any
+    case, any whitespace around or between) is the bound yes; `yes` with anything else after
+    it is a wrong code and a no at once (one guess); a bare `yes` needs the code; any other
+    line gets help. Only the open ask's code is ever compared."""
+    words = [word.lower() for word in unicodedata.normalize("NFKC", line).split()]
     if words == ["no"]:
         return "no"
     if not words or words[0] != "yes":
