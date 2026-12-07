@@ -733,7 +733,9 @@ class AskConsole:
     shown; the reader settled; then `on_open`, the block, the wait, the closing line and
     `on_close`. `on_open` and `on_close` bracket the write and the wait and are each called
     exactly once, whatever ends it, a raising `on_open` included; a raising hook propagates and
-    never yields a grant. The seam for the monitor's ask bracket (another PR).
+    never yields a grant. The seam for the monitor's ask bracket (another PR). The ask's code is
+    recorded as shown when the block's write is attempted, so a write that fails part-way (the
+    person may have seen part of it), or even before its first byte, counts as shown.
 
     The wait runs on the injected monotonic `clock` to one fixed deadline (`unanswered`) and
     polls the kill (`killed`); a line read before the block's write ended plus `GRACE_S` is

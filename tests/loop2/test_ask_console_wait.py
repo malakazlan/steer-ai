@@ -911,3 +911,101 @@ def test_settle_fails_on_input_that_never_stops() -> None:
     finally:
         held.end()
         reader.join(5.0)
+
+
+class _HalfWritten(io.StringIO):
+    """A stream that takes part of the block, then fails."""
+
+    def write(self, text: str) -> int:
+        super().write(text[: len(text) // 2])
+        raise OSError("gone")
+
+
+class _NothingWritten(io.StringIO):
+    def write(self, text: str) -> int:  # noqa: ARG002 - the stream's shape
+        raise OSError("gone")
+
+
+@pytest.mark.parametrize("stream", [_HalfWritten, _NothingWritten])
+def test_a_write_that_fails_still_counts_its_code_as_shown(stream: type[io.StringIO]) -> None:
+    """The tester's M16, the rule chosen: the code is recorded when the write is attempted, so
+    a block that failed part-way (the person may have seen part of it), or even before its
+    first byte, counts as shown; a later ask with that code answers unanswered, not shown."""
+    world = World()
+    process = ConsoleProcess(Lines(world, [(LATER, f"yes {CODE}\n")]))
+    out = stream()
+    console = AskConsole(
+        killed=world.killed,
+        clock=world.clock,
+        process=process,
+        out=out,
+        input_is_console=lambda: True,
+        output_is_console=lambda: True,
+    )
+    assert console(SEND_ENTER) == "unanswered"
+    assert process.shown(CODE) is True
+    written = out.getvalue()
+    assert console(SEND_ENTER) == "unanswered"
+    assert out.getvalue() == written
+
+
+@dataclass
+class _LateQueue:
+    """The real reader, whose queue the console reads only after the grace window: the line
+    was read (its read completed) while the block was being shown, before the grace ended."""
+
+    pipe: _Pipe
+    reader: LineReader
+    line: str
+    waited: bool = False
+    got: list[Line] = field(default_factory=list)
+
+    def start(self) -> bool:
+        return self.reader.start()
+
+    def now(self) -> float:
+        return self.reader.now()
+
+    def settle(self, quiet_s: float, limit_s: float, /) -> bool:
+        return self.reader.settle(quiet_s, limit_s)
+
+    def type_now(self) -> None:
+        self.pipe.type(self.line)
+
+    def get(self, timeout_s: float, /) -> Line | None:
+        if not self.waited:
+            self.waited = True
+            threading.Event().wait(GRACE_S + 0.1)  # the queue is read only after the grace
+        got = self.reader.get(timeout_s)
+        if got is not None:
+            self.got.append(got)
+        return got
+
+    def clock(self) -> float:
+        """Still until the typed line was taken from the queue, then past any deadline."""
+        return 1e9 if self.got else 0.0
+
+
+def test_a_lines_stamp_is_when_its_read_completed_not_when_the_queue_was_read() -> None:
+    """The tester's N3: a line whose read completed before the grace ended is dropped even
+    when the console takes it from the queue after the grace."""
+    pipe = _Pipe()
+    reader = LineReader(pipe.reader_end)
+    late = _LateQueue(pipe, reader, f"yes {CODE}\n")
+    console = AskConsole(
+        killed=lambda: False,
+        clock=late.clock,
+        process=ConsoleProcess(late),
+        out=io.StringIO(),
+        input_is_console=lambda: True,
+        output_is_console=lambda: True,
+        bounds=Bounds(poll_s=0.02),
+        on_open=late.type_now,
+    )
+    try:
+        assert console(SEND_ENTER) == "unanswered"
+    finally:
+        pipe.close()
+        reader.join(5.0)
+        pipe.reader_end.close()
+    assert [line.text for line in late.got] == [f"yes {CODE}\n"]
