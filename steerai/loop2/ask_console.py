@@ -126,6 +126,47 @@ Khmer inherent vowels, the Mongolian selectors, the zero-width and bidi marks, t
 operators, the variation selectors, the specials, the shorthand format controls, the musical
 format controls and the tag block) plus the Braille blank U+2800. A closed list: each is shown
 escaped."""
+MARKER_LOOKALIKES: Final = frozenset(
+    chr(point)
+    for point in (
+        0x01C0,  # LATIN LETTER DENTAL CLICK
+        0x01C1,  # LATIN LETTER LATERAL CLICK
+        0x05C0,  # HEBREW PUNCTUATION PASEQ
+        0x0964,  # DEVANAGARI DANDA
+        0x0965,  # DEVANAGARI DOUBLE DANDA
+        0x2016,  # DOUBLE VERTICAL LINE
+        0x2223,  # DIVIDES
+        0x2225,  # PARALLEL TO
+        0x23B8,  # LEFT VERTICAL BOX LINE
+        0x23B9,  # RIGHT VERTICAL BOX LINE
+        0x23D0,  # VERTICAL LINE EXTENSION
+        0x23F8,  # DOUBLE VERTICAL BAR
+        0x2502,  # BOX DRAWINGS LIGHT VERTICAL
+        0x2503,  # BOX DRAWINGS HEAVY VERTICAL
+        0x2506,  # BOX DRAWINGS LIGHT TRIPLE DASH VERTICAL
+        0x2507,  # BOX DRAWINGS HEAVY TRIPLE DASH VERTICAL
+        0x250A,  # BOX DRAWINGS LIGHT QUADRUPLE DASH VERTICAL
+        0x250B,  # BOX DRAWINGS HEAVY QUADRUPLE DASH VERTICAL
+        0x254E,  # BOX DRAWINGS LIGHT DOUBLE DASH VERTICAL
+        0x254F,  # BOX DRAWINGS HEAVY DOUBLE DASH VERTICAL
+        0x2551,  # BOX DRAWINGS DOUBLE VERTICAL
+        0x258F,  # LEFT ONE EIGHTH BLOCK
+        0x2595,  # RIGHT ONE EIGHTH BLOCK
+        0x2758,  # LIGHT VERTICAL BAR
+        0x2759,  # MEDIUM VERTICAL BAR
+        0x275A,  # HEAVY VERTICAL BAR
+        0x2980,  # TRIPLE VERTICAL BAR DELIMITER
+        0x2AFC,  # LARGE TRIPLE VERTICAL BAR OPERATOR
+        0xFF5C,  # FULLWIDTH VERTICAL LINE
+        0xFFE8,  # HALFWIDTH FORMS LIGHT VERTICAL
+        0x107B6,  # MODIFIER LETTER DENTAL CLICK
+    )
+)
+"""[V2.190] (4): characters drawn as one or more plain vertical strokes, as the marker is,
+chosen from the Unicode names (vertical line, vertical bar, the box-drawing verticals, the
+one-eighth blocks, divides and parallel, the click letters, the dandas and the paseq); each is
+shown escaped inside a value, so no wrapped segment can begin with a look-alike of the marker.
+Bars carrying another mark (a dot, a circle, a turnstile, an arrow) are not listed."""
 COMBINING_CAP: Final = 2
 """[V2.187] (6) AC-08: at most this many combining marks are shown on one base character; the
 rest are shown escaped, so stacked marks cannot paint over neighbouring lines."""
@@ -167,7 +208,13 @@ def escape(value: str) -> str:
         elif ch == " ":
             spaced = i in (0, last) or value[i - 1] == " " or value[i + 1] == " "
             out.append(_code(ch) if spaced else ch)
-        elif ch == MARKER or not ch.isprintable() or _invisible(ch) or marks > COMBINING_CAP:
+        elif (
+            ch == MARKER
+            or ch in MARKER_LOOKALIKES
+            or not ch.isprintable()
+            or _invisible(ch)
+            or marks > COMBINING_CAP
+        ):
             out.append(_code(ch))
         else:
             out.append(ch)

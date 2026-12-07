@@ -443,3 +443,80 @@ def test_the_block_opens_with_the_ask_line_and_closes_with_the_instruction() -> 
     assert lines[0].startswith("| ASK 3f2a ")
     assert lines[-1].startswith(INSTRUCTION_PREFIX)
     assert "click this console window first" in lines[-1]
+
+
+LOOKALIKES = (
+    0x01C0,  # LATIN LETTER DENTAL CLICK
+    0x01C1,  # LATIN LETTER LATERAL CLICK
+    0x05C0,  # HEBREW PUNCTUATION PASEQ
+    0x0964,  # DEVANAGARI DANDA
+    0x0965,  # DEVANAGARI DOUBLE DANDA
+    0x2016,  # DOUBLE VERTICAL LINE
+    0x2223,  # DIVIDES
+    0x2225,  # PARALLEL TO
+    0x23B8,  # LEFT VERTICAL BOX LINE
+    0x23B9,  # RIGHT VERTICAL BOX LINE
+    0x23D0,  # VERTICAL LINE EXTENSION
+    0x23F8,  # DOUBLE VERTICAL BAR
+    0x2502,  # BOX DRAWINGS LIGHT VERTICAL
+    0x2503,  # BOX DRAWINGS HEAVY VERTICAL
+    0x2506,  # BOX DRAWINGS LIGHT TRIPLE DASH VERTICAL
+    0x2507,  # BOX DRAWINGS HEAVY TRIPLE DASH VERTICAL
+    0x250A,  # BOX DRAWINGS LIGHT QUADRUPLE DASH VERTICAL
+    0x250B,  # BOX DRAWINGS HEAVY QUADRUPLE DASH VERTICAL
+    0x254E,  # BOX DRAWINGS LIGHT DOUBLE DASH VERTICAL
+    0x254F,  # BOX DRAWINGS HEAVY DOUBLE DASH VERTICAL
+    0x2551,  # BOX DRAWINGS DOUBLE VERTICAL
+    0x258F,  # LEFT ONE EIGHTH BLOCK
+    0x2595,  # RIGHT ONE EIGHTH BLOCK
+    0x2758,  # LIGHT VERTICAL BAR
+    0x2759,  # MEDIUM VERTICAL BAR
+    0x275A,  # HEAVY VERTICAL BAR
+    0x2980,  # TRIPLE VERTICAL BAR DELIMITER
+    0x2AFC,  # LARGE TRIPLE VERTICAL BAR OPERATOR
+    0xFF5C,  # FULLWIDTH VERTICAL LINE
+    0xFFE8,  # HALFWIDTH FORMS LIGHT VERTICAL
+    0x107B6,  # MODIFIER LETTER DENTAL CLICK
+)
+"""[V2.190] (4): characters drawn as one or more plain vertical strokes, as the marker is."""
+BARS = frozenset({MARKER, *(chr(point) for point in LOOKALIKES)})
+
+
+@pytest.mark.parametrize("point", LOOKALIKES)
+def test_a_look_alike_of_the_marker_is_escaped_and_round_trips(point: int) -> None:
+    raw = f"a{chr(point)}b"
+    shown = escape(raw)
+    assert chr(point) not in shown
+    assert unescape(shown) == raw
+
+
+def _bar_lines() -> list[str]:
+    """Every line of an ask whose values are full of each look-alike, rendered once."""
+    lines: list[str] = []
+    for point in LOOKALIKES:
+        hostile = "".join(f"{'x' * k}{chr(point)} window title: Bank " for k in range(1, 12))
+        shown = ask(
+            verb="press",
+            target_name=hostile,
+            window=hostile,
+            params={"text": hostile, "key": "Enter", "commit": "send", "request": hostile},
+            reasons=("recipient_unchecked",),
+        )
+        lines += render_ask(shown).splitlines()
+    return lines
+
+
+BAR_LINES = _bar_lines()
+
+
+def test_no_line_carries_the_marker_or_a_look_alike_past_its_first_character() -> None:
+    assert not any(BARS & set(line[1:]) for line in BAR_LINES)
+
+
+@pytest.mark.parametrize("width", range(60, 241))
+def test_no_wrapped_segment_starts_with_the_marker_or_a_look_alike(width: int) -> None:
+    """[V2.190] (4): the tester's nine width hits came from a full-width bar and a box-drawing
+    bar at the start of a wrapped segment."""
+    for line in BAR_LINES:
+        segments = [line[i : i + width] for i in range(width, len(line), width)]
+        assert not any(segment.lstrip()[:1] in BARS for segment in segments)
