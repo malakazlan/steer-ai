@@ -790,3 +790,22 @@ def test_a_latched_refusal_with_no_why_counts_no_none_key(tmp_path: Path) -> Non
     )  # fmt: skip
     assert run.step4.latched_high == {}
     assert run.commit_guards == {"latched": 1}
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_a_send_not_proven_is_never_sent_again_even_with_a_resend_queued(
+    tmp_path: Path, how: str
+) -> None:
+    """O4: no retry. The model's next Decision (a second declared send) is never decided on."""
+    again = (
+        DECLARED_SEND
+        if how == "enter"
+        else act("click", target=INNER_SEND.id, subgoal="s1", commit="send")
+    )
+    gate = send_gate(tmp_path, how, again, answers=["yes", "yes"])
+    page = gate.world.screen
+    gate.world.holds = [hold_of(page, page), hold_of(page, sent_with(page))]
+    run = _run(gate)
+    assert (_out(run).status, _out(run).reason) == ("blocked", "send_not_confirmed")
+    assert len(gate.asks) == 1
+    assert len([d for d in gate.world.dispatched if d.risk == "R2"]) == 1
