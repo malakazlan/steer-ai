@@ -182,8 +182,27 @@ CLEAR = PatternRead(
 EMPTIED = RawValueRead(raw_empty=True, fact=ValueFact(filled=False, digest="e"))
 
 
-def clear(*rids: tuple[int, ...]) -> dict[tuple[int, ...], PatternRead | None]:
-    return {rid: dataclasses.replace(CLEAR, runtime_id=rid) for rid in rids}
+class Clear(dict[tuple[int, ...], PatternRead | None]):
+    """Inert pattern reads that `judge` gives the identity (role, name) each element has on the
+    final read, as the live port reads it in the same call."""
+
+
+def clear(*rids: tuple[int, ...]) -> Clear:
+    return Clear({rid: dataclasses.replace(CLEAR, runtime_id=rid) for rid in rids})
+
+
+def identified(
+    patterns: Mapping[tuple[int, ...], PatternRead | None], final: Snapshot
+) -> Mapping[tuple[int, ...], PatternRead | None]:
+    if not isinstance(patterns, Clear):
+        return patterns
+    seen = {e.runtime_id: e for e in final.elements}
+    return {
+        rid: read
+        if read is None or rid not in seen
+        else dataclasses.replace(read, role=seen[rid].role, name=seen[rid].name)
+        for rid, read in patterns.items()
+    }
 
 
 def held(
@@ -234,7 +253,9 @@ def judge(
         sent=sent,
         span=span,
         scope_document=(7, 1),
-        patterns=clear((7, 31)) if patterns is None else patterns,
+        patterns=identified(
+            clear((7, 31)) if patterns is None else patterns, hold.reads[hold.final].seen.snapshot
+        ),
         raw=raw,
         guard_ms=GUARD_MS,
         acted=acted,
@@ -1109,3 +1130,19 @@ def test_a_case_or_space_difference_on_an_earlier_read_is_the_same_look() -> Non
     other = (BUBBLE[0], ("t3", "Text", "OK  thanks", (7, 31), "b3"))
     mid = build(page(other, hint=HINT_BACK), taken_at=1.0)
     assert judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000))).proven
+
+
+# ---- [V2.188] SV-09: the verdict checks the pattern read's identity again --------------------
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{"runtime_id": (1, 1)}, {"role": "Button"}, {"name": "OK thanks"}],
+    ids=["other_runtime_id", "other_role", "other_name"],
+)
+def test_a_pattern_read_of_another_identity_is_unread(changes: dict[str, object]) -> None:
+    """A second check that can only fail closed: the port's check stays the first one."""
+    read = dataclasses.replace(CLEAR, **changes)  # type: ignore[arg-type] # one field each, typed by the ids
+    result = judge(hold_on(AFTER), patterns={(7, 31): read})
+    assert result.evidence == ()
+    assert not result.proven

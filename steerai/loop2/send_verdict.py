@@ -452,9 +452,14 @@ def _place(
 
 
 def _inert(patterns: Mapping[RuntimeId, PatternRead | None], element: Element) -> bool:
-    """Condition (2)'s pattern half: read, and every one of the five patterns read False."""
+    """Condition (2)'s pattern half: read, and every one of the five patterns read False.
+    [V2.188] SV-09, amending the one-place rule of [V2.176]: a read whose RuntimeId, role or
+    name differ from the element's is unread here too (the port's check is the first one; this
+    second one can only fail closed)."""
     read = patterns.get(element.runtime_id)
     if read is None:
+        return False
+    if (read.runtime_id, read.role, read.name) != (element.runtime_id, element.role, element.name):
         return False
     return all(getattr(read, name) is False for name in INTERACTIVE)
 
