@@ -9,6 +9,8 @@ Construction fails closed, so the task never starts, in this order (packet §1, 
 1. the process is not Per-Monitor-V2 DPI aware: `PERCEPTION_DEGRADED` / `dpi_context`;
 2. UIA cannot be created: `PERCEPTION_DEGRADED` / `uia_unavailable`;
 3. the hook monitor or the kill hot key cannot start: `GATE_BLOCKED` / `monitor_unavailable`;
+   then, only for a world built with a `LedgerStart` (step 4), the write-ahead ledger's start
+   (`ledger_start`): `GATE_BLOCKED` / its closed token, before the start probe or any raise;
 4. at trace level `debug` (names, the prompt), DPAPI cannot protect: `GATE_BLOCKED` /
    `trace_needs_dpapi`. A plaintext trace holds closed tokens and counts only.
 A failure after the monitor started closes it.
@@ -58,11 +60,13 @@ from steerai.loop2.controller import (
 )
 from steerai.loop2.decide_port import Call, Counter, DecideCalls, TaskGenerations
 from steerai.loop2.focus_hit import ACTING_PATTERN_IDS, UIA_TEXT_PATTERN
+from steerai.loop2.ledger_start import LedgerRoot, LedgerStart, open_ledger
 from steerai.loop2.listing import LISTING_CAP
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
 from steerai.loop2.task import Step, Task
 from steerai.loop2.turn_trace import TURN_FACTS
+from steerai.loop2.wal import V2Ledger
 from steerai.loop2.world_ports import KILL_POLL_S, WorldPorts, WorldTimes, kill_sleep
 from steerai.orchestrator.loop import IDLE_S, WAIT_POLL_S
 from steerai.orchestrator.trace import Trace
@@ -450,8 +454,15 @@ class LiveWorld:
     """One task's live world: build it (fail closed), take `ports(task)` once, `close()`."""
 
     def __init__(
-        self, config: LiveConfig, platform: Platform, *, watch_losses: bool = False
+        self,
+        config: LiveConfig,
+        platform: Platform,
+        *,
+        watch_losses: bool = False,
+        ledger: LedgerStart | None = None,
     ) -> None:
+        """`ledger`: step 4's write-ahead ledger is started (packet 4c.5 A2); None, the default,
+        starts none (step 3). No product path passes it while step 4 is not live."""
         self._config = config
         self._platform = platform
         self._watch_losses = watch_losses
@@ -488,6 +499,8 @@ class LiveWorld:
         self._monitor = monitor
         try:  # #362: everything after the monitor started closes the world on a failure
             self._init_state()
+            if ledger is not None:  # [V2.103] Q3: after the session, before anything is sent
+                self._start_ledger(ledger)
             if held == "abandoned":
                 self._token("session_abandoned")  # a previous Steer died holding it
             debug = self._debug_sink()
@@ -554,6 +567,10 @@ class LiveWorld:
     def _init_state(self) -> None:
         """The world's own state, set once the monitor runs."""
         self._closed = False
+        self._ledger: V2Ledger | None = None
+        """Step 4's write-ahead ledger, held under its task lock until `close`."""
+        self.ledger_root: LedgerRoot | None = None
+        """[V2.184] (3): the marker of the root the ledger opened; None with no ledger."""
         self._ported = False
         self._trace_lock = threading.Lock()
         """One lock for every clear-trace write: the decide worker writes late errors."""
@@ -575,6 +592,14 @@ class LiveWorld:
         self.cover_seen: tuple[CoverToken, dict[str, int] | None] | None = None
         """[V2.67] C: the last cover read (token, the windows above), for the report."""
         """[V2.64] the nudge the start applied, or None."""
+
+    def _start_ledger(self, start: LedgerStart) -> None:
+        """Packet 4c.5 A2, [V2.135] Q13: step 4's ledger, on this (the loop) thread, held for
+        the task and released at `close`. A refusal raises `LedgerStartError` (a blocked start:
+        nothing was raised, probed or asked yet)."""
+        opened = open_ledger(self._config.task_id, start)
+        self._ledger = opened.ledger
+        self.ledger_root = opened.marker
 
     def _debug_sink(self) -> DebugSink:
         config = self._config
@@ -1215,6 +1240,9 @@ class LiveWorld:
             return
         self._closed = True
         try:
+            held, self._ledger = self._ledger, None
+            if held is not None:  # never raises; the task lock is free before the session is
+                held.close()
             debug = getattr(self, "_debug", None)
             if debug is not None:
                 self.debug_failure = debug.flush()  # its closed failure token, or None
