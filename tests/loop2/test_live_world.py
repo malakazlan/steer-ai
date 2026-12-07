@@ -42,6 +42,7 @@ from steerai.loop2.live_world import Platform as LivePlatform
 from steerai.loop2.loop import Dispatch, PortInterrupted, TokenUsage
 from steerai.loop2.runner import run_task
 from steerai.orchestrator.trace import ListTrace
+from steerai.session.hook_classifier import InputKind
 from steerai.world.cover import CoverFacts
 from steerai.world.model import Snapshot
 from tests.action.fakes import (
@@ -121,6 +122,16 @@ class Monitor:
 
     def latency(self) -> tuple[int, int | None, int | None]:
         return self.timed
+
+    def mark_ask_open(self, target: int) -> None:
+        """[V2.181] (2): the answer bracket; no world code opens one yet."""
+        raise AssertionError(f"no ask bracket is opened on the live path yet ({target})")
+
+    def mark_ask_closed(self) -> None:
+        raise AssertionError("no ask bracket is opened on the live path yet")
+
+    def input_since_answer(self) -> InputKind | None:
+        raise AssertionError("no ask bracket is read on the live path yet")
 
     def close(self) -> None:
         self.closed += 1

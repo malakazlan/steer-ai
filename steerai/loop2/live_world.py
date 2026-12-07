@@ -67,6 +67,7 @@ from steerai.loop2.world_ports import KILL_POLL_S, WorldPorts, WorldTimes, kill_
 from steerai.orchestrator.loop import IDLE_S, WAIT_POLL_S
 from steerai.orchestrator.trace import Trace
 from steerai.planner.claude_planner import DEFAULT_MODEL, EFFORT
+from steerai.session.hook_classifier import InputKind
 from steerai.session.monitor import probe_deadline_s
 from steerai.world.cover import CoverFacts, CoverToken, above_counts, cover_of
 from steerai.world.effects import Observed, ValueFact, poll_tier, top_document
@@ -146,6 +147,20 @@ class Monitor(Protocol):
 
     def latency(self) -> tuple[int, int | None, int | None]:
         """LW-01: (callbacks timed, p95 ms, p99 ms)."""
+        ...
+
+    def mark_ask_open(self, target: int) -> None:
+        """[V2.181] (2), B10, X13: the step 4 ask's answer bracket, bound to the target window's
+        handle; a second open is refused (ValueError). No caller opens one yet (the wiring PR)."""
+        ...
+
+    def mark_ask_closed(self) -> None:
+        """The ask is over; with no bracket open it does nothing."""
+        ...
+
+    def input_since_answer(self) -> InputKind | None:
+        """[V2.181] (2), [V2.90] (3), C2: the class of takeover input since the bracket opened
+        (the answer key's own key-up after the close excluded); None when there was none."""
         ...
 
     def close(self) -> None: ...
@@ -1556,11 +1571,12 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
 
         monitor = HookMonitor(
             kill_key=kill_key,
-            monotonic=clock,
+            monotonic=clock,  # C4: the world's clock, `Ports.clock`, stamps every event
             extra_info=extra_info,
             per_hook=True,  # [V2.57] LW-01
             probe_vk=PROBE_VK,
             probe_deadline_s=deadline_s,  # [V2.59]
+            answer_bracket=True,  # [V2.181] (2); no window reads until the ask-bracket probe
         )
         monitor.start()
         return monitor
