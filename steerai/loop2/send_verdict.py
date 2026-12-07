@@ -406,7 +406,9 @@ def _equal_new(
 ) -> list[Element]:
     """Condition (1) inside the scope Document: new since `before` by RuntimeId and named the
     span after folding; never the Document itself, nothing inside the sent field, nothing that
-    is or sits under a Menu or ToolTip (§3.1 rule 7)."""
+    is or sits under a Menu or ToolTip (§3.1 rule 7), and nothing the snapshot marks off-screen
+    ([V2.188] SV-13: `Element.offscreen`, UIA's IsOffscreen, read on every snapshot, poll and
+    full; judged here on the final full read, where the evidence is picked)."""
     by_id = {e.id: e for e in after.elements}
     was = {e.runtime_id for e in before.elements if e.runtime_id}
     return [
@@ -415,6 +417,7 @@ def _equal_new(
         if e.runtime_id
         and e.runtime_id not in was
         and e.role != "Document"
+        and not e.offscreen
         and name_matches(e.name, span.text, scoped=True)
         and _inside(e, by_id, document)
         and not _inside(e, by_id, field)

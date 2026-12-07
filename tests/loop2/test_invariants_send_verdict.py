@@ -1180,3 +1180,15 @@ def test_two_outermost_evidence_elements_of_different_roles_are_a_duplicate() ->
     assert result == SendVerdict(
         proven=False, tokens=("duplicate_effect",), evidence=((7, 30), (7, 33))
     )
+
+
+# ---- [V2.188] SV-13: an off-screen element is not evidence -----------------------------------
+
+
+def test_an_off_screen_bubble_is_not_evidence() -> None:
+    after = build(page(BUBBLE, hint=HINT_BACK), taken_at=5.0)
+    hidden = [dataclasses.replace(e, offscreen=e.runtime_id == (7, 31)) for e in after.elements]
+    result = judge(hold_on(dataclasses.replace(after, elements=hidden)))
+    assert result.evidence == ()
+    assert not result.proven
+    assert set(result.tokens) >= {"no_match", "extra_effect"}
