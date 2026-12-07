@@ -1250,3 +1250,23 @@ def test_a_parent_cycle_in_the_before_ends_not_proven() -> None:
     result = judge(canned(AFTER), record=record)
     assert not result.proven
     assert "container_not_in_before" in result.tokens
+
+
+# ---- [V2.188] SV-34: condition (b)'s survivor is still inside the container ------------------
+
+
+def test_a_survivor_moved_out_of_the_container_does_not_count() -> None:
+    """The container's earlier rows are still listed, but moved out of it by the final read."""
+    head = [
+        *NAV,
+        ("main", "Group", "Conversation", MAIN, "doc"),
+        ("thread", "List", "Messages", (7, 3), "main"),
+    ]
+    rows = [("b1", "Group", "", (7, 4), "thread"), ("t1", "Text", "hello there", (7, 5), "b1")]
+    tail = page()[len(NAV) + len(THREAD) :]
+    before = build([*head, *rows, *tail])
+    moved = [(k, r, n, rid, "main" if k == "b1" else p) for k, r, n, rid, p in rows]
+    after = build([*head, *BUBBLE, *moved, *page(hint=HINT_BACK)[len(NAV) + len(THREAD) :]])
+    result = judge_on(before, after)
+    assert not result.proven
+    assert "container_held_nothing" in result.tokens

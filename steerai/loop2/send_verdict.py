@@ -594,9 +594,15 @@ def _parent(element: Element, by_id: dict[int, Element]) -> Element | None:
 
 
 def _held(before: Snapshot, after: Snapshot, container: RuntimeId) -> bool:
-    """(b): the container held, in the before, an element that is still listed now."""
+    """(b): the container held, in the before, an element that is still listed now and still
+    INSIDE it ([V2.188] SV-34)."""
     by_id = {e.id: e for e in before.elements}
-    now = {e.runtime_id for e in after.elements if e.runtime_id}
+    after_by_id = {e.id: e for e in after.elements}
+    now = {
+        e.runtime_id
+        for e in after.elements
+        if e.runtime_id and e.runtime_id != container and _inside(e, after_by_id, container)
+    }
     return any(
         e.runtime_id in now
         for e in before.elements
