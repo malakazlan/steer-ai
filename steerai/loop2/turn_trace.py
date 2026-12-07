@@ -274,6 +274,7 @@ KEY_TOKENS: Final[Mapping[str, frozenset[str]]] = {
     "param": frozenset({"param_unknown"}),
     "ask_route": _words(AskRoute),
     "gate_end": _words(RefusalToken, EndReason) | {"dispatched"},
+    "send_verdict": frozenset({"proven", "not_proven"}),
 }
 """#444: each key that may hold a string, with the one closed set its strings come from (a
 refusal is a refusal token, never a verb or a carrier); a string under any other key fails.
@@ -290,6 +291,8 @@ KEYS: Final = frozenset(
         "submit", "commit_text", "send_text",
         # packet c2b O23, [V2.135] Q11: a gated action's pass, closed facts only
         "consented", "ask_route", "gate_end",
+        # packet 4c.4d O11: the strict send verdict, closed (never its tokens)
+        "send_verdict",
         # the decision's shape (`decision_shape`)
         "attempt", "rejections", "subgoals", "closes", "params", "actions", "verb",
         "in_step", "param", "text", "key", "claims", "kind", "evidence", "ask", "stop",

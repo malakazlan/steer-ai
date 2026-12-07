@@ -650,17 +650,26 @@ def test_the_request_builder_never_reads_a_value_and_never_takes_text_from_a_nam
             assert "name" not in {n.attr for n in ast.walk(text) if isinstance(n, ast.Attribute)}
 
 
-def test_nothing_lifts_the_send_latch() -> None:
+def test_only_the_proven_verdict_lifts_the_send_latch() -> None:
+    """Packet 4c.4d O11, [V2.171]: one assignment site of False outside `__init__` (where it
+    starts False), in the verdict's proven branch, and no other value but True anywhere."""
     tree = ast.parse(Path(runner.__file__).read_text(encoding="utf-8"))
     methods = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)]
     assert "__init__" in {f.name for f in methods}  # the one place it starts False
-    lifted = (n for f in methods if f.name != "__init__" for n in ast.walk(f))
-    for node in lifted:
-        if not isinstance(node, ast.Assign):
-            continue
-        for target in node.targets:
-            if isinstance(target, ast.Attribute) and target.attr == "send_latched":
-                assert not (isinstance(node.value, ast.Constant) and node.value.value is False)
+    lifted: list[str] = []
+    for method in methods:
+        for node in ast.walk(method):
+            targets = node.targets if isinstance(node, ast.Assign) else []
+            if isinstance(node, ast.AugAssign | ast.AnnAssign):
+                targets = [node.target]
+            if not any(isinstance(t, ast.Attribute) and t.attr == "send_latched" for t in targets):
+                continue
+            assert isinstance(node, ast.Assign)
+            assert isinstance(node.value, ast.Constant)
+            if node.value.value is False and method.name != "__init__":
+                lifted.append(method.name)
+            assert node.value.value in (True, False)
+    assert lifted == ["_send_proven"]
 
 
 # ---- G3: the ask as the rated person reads it --------------------------------------------------

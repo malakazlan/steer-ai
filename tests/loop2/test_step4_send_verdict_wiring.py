@@ -24,6 +24,7 @@ from steerai.loop2.runner import _Run
 from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, send_verdict
 from steerai.loop2.step4_endings import step4_ending
 from steerai.loop2.task import Commit, GoalSpan, Subgoal
+from steerai.loop2.turn_trace import closed
 from steerai.loop2.wal import V2Ledger
 from steerai.world.effects import Observed
 from steerai.world.watch import HoldRead, Watched
@@ -42,12 +43,12 @@ from tests.loop2.step4_send_pages import (
     thread_page,
     with_elements,
 )
-from tests.loop2.test_step3_commit_r1 import REPLY, REPLY_GOAL
+from tests.loop2.test_step3_commit_r1 import MESSAGE, REPLY, REPLY_GOAL
 from tests.loop2.test_step4_caution_asks import _caution_enter
 from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, _typed_then
 from tests.loop2.test_step4_send_ask import _restart, _task
 from tests.loop2.test_world_ports import _class_dispatch, _held_ports
-from tests.loop2.world_fakes import World, held, report, task
+from tests.loop2.world_fakes import World, act, held, report, task
 
 pytestmark = pytest.mark.usefixtures("r2_spy")
 _ = r2_spy  # the fixture, imported for `usefixtures`
@@ -516,3 +517,48 @@ def test_the_live_step_4_port_builder_is_a_module_level_stub_nothing_imports() -
                 importers.append(path.name)
     assert importers == []
     assert ready(4) is False
+
+
+# ---- W6 (O11): the latch lifts only on a proven verdict --------------------------------------
+
+
+def _traced(gate: Gate) -> tuple[_Run, list[dict[str, Any]]]:  # Any: JSON values
+    records: list[dict[str, Any]] = []
+    ports = dataclasses.replace(gate.full(), turn_trace=lambda r: records.append(dict(r)))
+    run = _Run(_task(), ports)
+    run.outcome = run.go()  # type: ignore[attr-defined]  # kept on the run for the test
+    return run, records
+
+
+def _verdict_facts(records: list[dict[str, Any]]) -> list[object]:  # Any: JSON values
+    actions = [a for r in records for a in r["decision"]["actions"]]
+    return [a["send_verdict"] for a in actions if "send_verdict" in a]
+
+
+def test_a_proven_send_lifts_the_latch_and_the_trace_says_proven(tmp_path: Path) -> None:
+    run, records = _traced(send_gate(tmp_path))
+    assert run.send_latched is False
+    assert _out(run).latch_lifted is True
+    assert _verdict_facts(records) == ["proven"]
+    assert all(closed(r) for r in records)
+
+
+def test_a_send_not_proven_keeps_the_latch_and_the_trace_says_not_proven(tmp_path: Path) -> None:
+    run, records = _traced(_not_proven(tmp_path))
+    assert run.send_latched is True
+    assert _out(run).latch_lifted is False
+    assert _verdict_facts(records) == ["not_proven"]
+
+
+@pytest.mark.parametrize("answer", ["no", "unanswered"])
+def test_a_send_never_dispatched_keeps_the_latch(tmp_path: Path, answer: str) -> None:
+    run = _run(send_gate(tmp_path, answers=[answer]))
+    assert run.send_latched is True
+    assert _out(run).latch_lifted is False
+
+
+def test_free_text_typed_after_a_proven_send_latches_again(tmp_path: Path) -> None:
+    gate = send_gate(tmp_path, "enter", act("type", target=MESSAGE.id, text="thanks", subgoal="s2"))
+    run = _run(gate)
+    assert _out(run).latch_lifted is True
+    assert run.send_latched is True

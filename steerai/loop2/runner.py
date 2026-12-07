@@ -618,6 +618,8 @@ class _Step4Counts:
     port_details: dict[str, int] = field(default_factory=dict)
     send_claims: int = 0
     """Packet 4c.4d O6, [V2.171] Q-F: model claims on a step 4 send subgoal (never checked)."""
+    latch_lifted: bool = False
+    """Packet 4c.4d O11: a proven send lifted the send-text latch."""
 
 
 @dataclass(frozen=True)
@@ -1131,6 +1133,7 @@ class _Run:
             caution_closes=tuple(self.step4.caution_closes.items()),
             port_details=tuple(self.step4.port_details.items()),
             send_claims=self.step4.send_claims,
+            latch_lifted=self.step4.latch_lifted,
         )
 
     def _cost(self) -> float | None:
@@ -3316,6 +3319,9 @@ class _Run:
             self.step4.ledger_errors += 1
             raise _End("blocked", Reason("wal_unavailable")) from exc
         self.step4.send_outcome = "appeared"
+        self.turn.facts.setdefault(self.turn.at, {})["send_verdict"] = "proven"  # O11
+        self.send_latched = False  # O11, [V2.118] (1): the latch's one lift, here alone
+        self.step4.latch_lifted = True
         self._tick(self._subgoal(sent.action.subgoal), how="send_verdict", at=watched.after)
 
     def _close_sent(self, pass_: _GatePass, watched: Watched) -> NoReturn:
@@ -3324,6 +3330,7 @@ class _Run:
         stays unsettled, so the next start is refused), and the task ends at once
         `blocked/send_not_confirmed`: no model call after the dispatch, no retry, the latch
         stays. `send_unverified` keeps meaning an uncertain or unknown delivery."""
+        self.turn.facts.setdefault(self.turn.at, {})["send_verdict"] = "not_proven"  # O11
         if not self._close_held(pass_, watched):
             raise _End("blocked", Reason("wal_unavailable"))
         self.step4.send_outcome = "dispatched_not_confirmed"
@@ -3551,8 +3558,9 @@ class _Run:
         """[V2.116] ROOT FIX: set the task's send-text latch when Steer dispatches a type whose
         span is a send param (`query.send_spans`: step 3 any param of a send subgoal, step 4 the
         content param), or any free-text type while a send is declared, whatever the delivery or
-        read-back result. Nothing lifts it in this step (a proven send's verdict will, 4c.4d,
-        [V2.135] Q16; a declined, voided or unconfirmed send keeps it): not a dropped record,
+        read-back result. Only a proven send's verdict lifts it (`_send_proven`, packet 4c.4d
+        O11, [V2.135] Q16), and a later latching type sets it again; a declined, voided,
+        unanswered, uncertain or not proven send, or a kill, keeps it, as do a dropped record,
         an emptied or re-mounted field, a replaced top Document, a navigation or a retype.
         True: this type is send text (marked in the trace)."""
         scope = self._commits()
