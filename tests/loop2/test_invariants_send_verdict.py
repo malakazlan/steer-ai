@@ -1165,3 +1165,18 @@ def test_evidence_detached_and_attached_again_under_its_id_is_not_proven(tier: T
 def test_evidence_that_arrives_late_in_the_hold_proves() -> None:
     early = build(page(hint=HINT_BACK), taken_at=1.0)
     assert judge(hold_on(AFTER, ("poll", poll_tier(early), 1000))).proven
+
+
+# ---- [V2.188] SV-11: one outermost evidence element ------------------------------------------
+
+
+def test_two_outermost_evidence_elements_of_different_roles_are_a_duplicate() -> None:
+    """Two copies of one message, a Group named the span and a separate bubble whose Text is
+    named the span: a duplicate whatever their roles."""
+    copies = (("g", "Group", "ok thanks", (7, 30), "thread"), ("c", "Group", "", (7, 32), "thread"))
+    copies += (("ct", "Text", "ok thanks", (7, 33), "c"),)
+    after = build(page(copies, hint=HINT_BACK), taken_at=5.0)
+    result = judge(hold_on(after), patterns=clear((7, 30), (7, 33)))
+    assert result == SendVerdict(
+        proven=False, tokens=("duplicate_effect",), evidence=((7, 30), (7, 33))
+    )

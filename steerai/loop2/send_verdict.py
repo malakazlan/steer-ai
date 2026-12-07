@@ -506,7 +506,9 @@ def _container(
     bubble's own wrapper. A second new ancestor, or a new one that is named or of another role
     (a named day separator, a ListItem or Custom wrapper), is `container_not_in_before`.
     RECORDED LIMIT: a new unnamed Group holding only the span inside an existing thread cannot
-    be told from a bubble, and proves. One container for all evidence (`evidence_split`); it
+    be told from a bubble, and proves. [V2.188] SV-11: more than one outermost evidence element
+    is `duplicate_effect` whatever their roles, with `evidence_split` when their containers
+    differ; it
     was listed in the before (`container_not_in_before`); something it held in the before is
     still listed (`container_held_nothing`); it does not hold the sent field on the before or
     the final read (`container_holds_field`); it is the recorded landmark or inside it
@@ -517,19 +519,22 @@ def _container(
     after = final.snapshot
     by_id = {e.id: e for e in after.elements}
     was = {e.runtime_id for e in before.elements if e.runtime_id}
-    found: dict[RuntimeId, Element] = {}
-    for element in evidence:
-        if any(
+    outermost = [
+        element
+        for element in evidence
+        if not any(
             _inside(element, by_id, other.runtime_id) for other in evidence if other is not element
-        ):
-            continue
-        parent = _thread(element, by_id, was)
-        if parent is None:
-            return None, ["container_not_in_before"]
-        found[parent.runtime_id] = parent
-    if len(found) != 1:
-        return None, ["evidence_split"]
-    (container,) = found.values()
+        )
+    ]
+    parents = [_thread(element, by_id, was) for element in outermost]
+    if len(outermost) > 1:
+        twice: list[Reason] = ["duplicate_effect"]
+        if len({None if p is None else p.runtime_id for p in parents}) > 1:
+            twice.append("evidence_split")
+        return None, twice
+    (container,) = parents
+    if container is None:
+        return None, ["container_not_in_before"]
     tokens: list[Reason] = []
     if container.runtime_id not in was:
         tokens.append("container_not_in_before")
