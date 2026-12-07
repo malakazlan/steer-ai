@@ -51,7 +51,10 @@ from steerai.session.hook_classifier import (
     WM_MOUSEMOVE,
     WM_MOUSEWHEEL,
     Classifier,
+    InputKind,
     ProbeTags,
+    WindowReads,
+    bracket_window,
 )
 from steerai.session.probe_ledger import PROBE_DEADLINE_S, PROBE_PERIOD_S, ProbeLedger
 
@@ -198,6 +201,7 @@ class MonitorCore:
         per_hook: bool = False,
         probe_vk: int = PROBE_VK,
         deadline_s: float = PROBE_DEADLINE_S,
+        answer_bracket: bool = False,
     ) -> None:
         self._started_at = started_at
         self._per_hook = per_hook
@@ -207,6 +211,7 @@ class MonitorCore:
             probe_vk=probe_vk,
             dead_band_px=dead_band_px,
             probe_tags=per_hook,
+            answer_bracket=answer_bracket,
         )
         self._tags = ProbeTags(extra_info)
         self._ledger = ProbeLedger(per_hook=per_hook, deadline_s=deadline_s)
@@ -216,13 +221,24 @@ class MonitorCore:
 
     # ---- what the hook thread feeds -------------------------------------------------------------
 
-    def on_keyboard(self, *, flags: int, extra: int, now: float, vk: int = 0) -> None:
-        self._classifier.on_keyboard(flags=flags, extra=extra, now=now, vk=vk)
-
-    def on_mouse(
-        self, *, message: int, flags: int, extra: int, pt: tuple[int, int], now: float
+    def on_keyboard(
+        self, *, flags: int, extra: int, now: float, vk: int = 0, window: int | None = None
     ) -> None:
-        self._classifier.on_mouse(message=message, flags=flags, extra=extra, pt=pt, now=now)
+        self._classifier.on_keyboard(flags=flags, extra=extra, now=now, vk=vk, window=window)
+
+    def on_mouse(  # noqa: PLR0913 - the event's fields, keyword-only
+        self,
+        *,
+        message: int,
+        flags: int,
+        extra: int,
+        pt: tuple[int, int],
+        now: float,
+        window: int | None = None,
+    ) -> None:
+        self._classifier.on_mouse(
+            message=message, flags=flags, extra=extra, pt=pt, now=now, window=window
+        )
 
     def on_hotkey(self) -> None:
         self._classifier.on_hotkey()
@@ -237,11 +253,29 @@ class MonitorCore:
         """The self-probe could not be sent (UIPI, a secure desktop): the hook is unproven."""
         self._probe_failed = True
 
-    def mark_ask_open(self) -> None:
-        self._classifier.mark_ask_open()
+    def mark_ask_open(self, target: int | None = None) -> None:
+        """v1 (no target): the depth-counted bracket, unchanged. With the target window's handle:
+        the v2 answer bracket ([V2.181] (2)); refused (ValueError) in v1 mode or when one is
+        already open."""
+        if target is None:
+            self._classifier.mark_ask_open()
+        else:
+            self._classifier.open_bracket(target)
 
     def mark_ask_closed(self) -> None:
-        self._classifier.mark_ask_closed()
+        """Closes the open bracket of either kind; with none open it does nothing."""
+        if self._classifier.bracket_open():
+            self._classifier.close_bracket()
+        else:
+            self._classifier.mark_ask_closed()
+
+    def bracket_open(self) -> bool:
+        return self._classifier.bracket_open()
+
+    def input_since_answer(self) -> InputKind | None:
+        """[V2.181] (2), [V2.90] (3): the class of takeover input since the answer bracket
+        opened (the step 4 port `input_since_answer`); None when there was none."""
+        return self._classifier.input_since_open()
 
     # ---- what the loop reads ----------------------------------------------------------------
 
@@ -376,7 +410,12 @@ class HookMonitor:
         probe_vk: int | None = None,
         tick: Callable[[], int] | None = None,
         probe_deadline_s: float = PROBE_DEADLINE_S,
+        answer_bracket: bool = False,
+        window_reads: WindowReads | None = None,
     ) -> None:
+        """`answer_bracket` (v2): `mark_ask_open` takes the target window's handle; while that
+        bracket is open the procedure reads each key's or click's window through `window_reads`
+        (None: unread, so every key and click in the bracket is a takeover, fail closed)."""
         if per_hook and probe_vk not in UNASSIGNED_VKS:
             raise ValueError("the keyboard probe must be an unassigned virtual key")
         self._per_hook = per_hook
@@ -392,6 +431,8 @@ class HookMonitor:
         self._monotonic = monotonic
         self._dead_band = dead_band_px
         self._extra_info = extra_info
+        self._answer_bracket = answer_bracket
+        self._window_reads = window_reads
         self._core = MonitorCore(
             started_at=monotonic(),
             dead_band_px=dead_band_px,
@@ -399,6 +440,7 @@ class HookMonitor:
             per_hook=per_hook,
             probe_vk=PROBE_VK if probe_vk is None else probe_vk,
             deadline_s=probe_deadline_s,
+            answer_bracket=answer_bracket,
         )
         self._thread: threading.Thread | None = None
         self._thread_id = 0
@@ -425,6 +467,7 @@ class HookMonitor:
             per_hook=self._per_hook,
             probe_vk=PROBE_VK if self._probe_vk is None else self._probe_vk,
             deadline_s=self._deadline_s,
+            answer_bracket=self._answer_bracket,
         )
         self._latency = HookLatency()
         self._ready.clear()
@@ -511,11 +554,15 @@ class HookMonitor:
         """The callback latency at quantile `q`, in ms (the probe's hook-side measurement)."""
         return self._latency.at(q)
 
-    def mark_ask_open(self) -> None:
-        self._core.mark_ask_open()
+    def mark_ask_open(self, target: int | None = None) -> None:
+        """v1 (no target): the depth bracket; v2: the answer bracket bound to `target`."""
+        self._core.mark_ask_open(target)
 
     def mark_ask_closed(self) -> None:
         self._core.mark_ask_closed()
+
+    def input_since_answer(self) -> InputKind | None:
+        return self._core.input_since_answer()
 
     # ---- test seams (real desktop, Windows tests only) ------------------------------------------
 
@@ -659,6 +706,8 @@ class HookMonitor:
 
         stall = self._stall
         hook = "mouse" if mouse else "keyboard"
+        reads = self._window_reads
+        bracket = self._answer_bracket
 
         def proc(code: int, wparam: int, lparam: int) -> int:
             try:
@@ -670,20 +719,28 @@ class HookMonitor:
                     if tick is not None:  # LW-01: event tick to entry tick, wrap-safe
                         late = (entered - int(info.time)) & 0xFFFF_FFFF
                         latency.record(late if late < 0x8000_0000 else 0)
+                    now = monotonic()
                     if mouse:
+                        pt = (int(info.pt.x), int(info.pt.y))
                         core.on_mouse(
                             message=int(wparam),
                             flags=int(info.flags),
                             extra=int(info.dwExtraInfo),
-                            pt=(int(info.pt.x), int(info.pt.y)),
-                            now=monotonic(),
+                            pt=pt,
+                            now=now,
+                            window=bracket_window(reads, message=int(wparam), pt=pt)
+                            if bracket and core.bracket_open()
+                            else None,  # read only while the answer bracket is open
                         )
                     else:
                         core.on_keyboard(  # the key code is compared there, never kept
                             flags=int(info.flags),
                             extra=int(info.dwExtraInfo),
-                            now=monotonic(),
+                            now=now,
                             vk=int(info.vkCode),
+                            window=bracket_window(reads, message=None)
+                            if bracket and core.bracket_open()
+                            else None,
                         )
             except Exception:  # noqa: BLE001 - the hook chain must go on; the core records it
                 core.on_callback_error()
