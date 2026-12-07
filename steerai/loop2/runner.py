@@ -31,6 +31,7 @@ from steerai.loop2.actuate import may_retry, press_allowed, type_focus_ok
 from steerai.loop2.batch import batch_continues
 from steerai.loop2.claims import (
     Checked,
+    CommitRecord,
     NoLandmark,
     RuntimeId,
     Sent,
@@ -148,6 +149,7 @@ from steerai.loop2.loop import (
     Ports,
     ProofLine,
     Provenance,
+    RawValueRead,
     ReadKind,
     Reason,
     RiskVerdict,
@@ -169,6 +171,7 @@ from steerai.loop2.loop import (
     calls_made,
     deny_facts,
     goal_check_within,
+    observer_scope,
     parent_kind,
     render_reason,
     type_refusal,
@@ -203,6 +206,8 @@ from steerai.loop2.send_class import (
     strip_send_id,
     strip_send_words,
 )
+from steerai.loop2.send_judge import judge_send
+from steerai.loop2.send_verdict import SendVerdict
 from steerai.loop2.task import UNNAMED, GoalSpan, Step, Subgoal, Task, known_params
 from steerai.loop2.turn_trace import (
     ActFact,
@@ -255,7 +260,7 @@ from steerai.world.elements import Element
 from steerai.world.model import normalise_name
 from steerai.world.observe2 import FIRST_READY_S, YOUNG_S, document_nodes
 from steerai.world.reads import ReadCost
-from steerai.world.watch import Watched
+from steerai.world.watch import HeldWatch, Watched
 
 VERIFYING_VERBS: Final = READ_BACK_VERBS - {"focus"}
 """[V2.85] (i): the verbs whose read-back is the value or state itself."""
@@ -452,6 +457,9 @@ GATE_ENDS: Final[Mapping[str, Reason]] = {
 """Packet c2b O14: a gate pass that ends the task, by its end token, as the task's reason (each a
 literal, so the step 4 ending table is checked against it). `killed` is not here: the runner
 reads the switch again and ends with its token ([V2.135] Q18)."""
+DONE_SENT: Final = "delivered_verified"
+"""Packet 4c.4d O5: the one close of a send record the verdict proved (done, `record.DONE`);
+written only by `_Run._send_proven`."""
 GATE_PASS_LIMIT: Final = 3
 """[V2.141] (5), [V2.159] (5): gate passes per task that end with no dispatch call, asked or
 not; the pass that would be the fourth such ends `blocked/gate_pass_limit` (a title with a live
@@ -609,6 +617,14 @@ class _Step4Counts:
     """[V2.159] (5): gate passes that ended with no dispatch call (what `GATE_PASS_LIMIT`
     caps)."""
     port_details: dict[str, int] = field(default_factory=dict)
+    send_claims: int = 0
+    """Packet 4c.4d O6, [V2.171] Q-F: model claims on a step 4 send subgoal (never checked)."""
+    verdict_tokens: dict[str, int] = field(default_factory=dict)
+    """Packet 4c.4d O16: every token of a not-proven send verdict, in the order first seen."""
+    latch_lifted: bool = False
+    """Packet 4c.4d O11: a proven send lifted the send-text latch."""
+    sends_after_send: int = 0
+    """Packet 4c.4d O12: later declared sends refused `done_already` (one send per task)."""
 
 
 @dataclass(frozen=True)
@@ -993,6 +1009,14 @@ class _Run:
         """#525 CR-08: the claim kind that closed a page subgoal, when not navigated (step 4)."""
         self.claims_ended: set[str] = set()
         """[V2.103] Q14: the subgoals whose claims the loop guard ended (step 4)."""
+        self.raw_left: RawValueRead | None = None
+        """Packet 4c.4d O10: the sent field's raw value read after the hold (None: none made)."""
+        self.sent_unreleased = False
+        """Packet 4c.4d O12: a declared send's dispatch call was made and its record was not
+        released; any later declared send in the task is refused (`_sent_already`)."""
+        self.verdicts: dict[str, tuple[str, SendVerdict]] = {}
+        """Packet 4c.4d O1: each held declared send's verdict with its subgoal, by the record's
+        action key, computed once at the end of its hold; in memory only."""
         self.consents = Consents()
         """[V2.15] Q6: the task's yes answers, one per ask, each spent once (step 4)."""
         self._muted: list[str] | None = None
@@ -1118,7 +1142,36 @@ class _Run:
             unnamed_drafts=self.step4.unnamed_drafts,
             caution_closes=tuple(self.step4.caution_closes.items()),
             port_details=tuple(self.step4.port_details.items()),
+            send_claims=self.step4.send_claims,
+            latch_lifted=self.step4.latch_lifted,
+            verdict_tokens=tuple(self.step4.verdict_tokens.items()),
+            sends_after_send=self.step4.sends_after_send,
+            text_left_in_field=self._text_left(),
         )
+
+    def _text_left(self) -> int | Literal["unknown"] | None:
+        """Packet 4c.4d O10, [V2.116] GR-27, [V2.118] (12): at a step 4 ending, how many fields
+        still hold the send text Steer typed; a count, never the text. None when the task typed
+        no send text (not counted). Proven: 0. Judged and not proven: from the raw value read
+        after the hold (raw-empty 0, else 1; unread `unknown`). Dispatched with no verdict (a
+        kill, a port error): `unknown`. Never dispatched (declined, unanswered, refused): from
+        the field's last value read (the typed text still there 1, else 0; unread `unknown`).
+        No read is made for it."""
+        send = next((s for s in self.subgoals if s.commit == "send"), None)
+        record = None if send is None else self.send_record(send)
+        if send is None or record is None:
+            return None
+        if send.id in self.proven:
+            return 0
+        if self.raw_left is not None:
+            raw = self.raw_left.raw_empty
+            return "unknown" if raw is None else int(not raw)
+        if self.sent_unreleased:
+            return "unknown"
+        held = [p for p in self.pending if p.typed.field == record.field]
+        if not held or held[-1].value is None:
+            return "unknown"
+        return int(held[-1].value == held[-1].typed.typed)
 
     def _cost(self) -> float | None:
         """[V2.37] P6, [V2.40] Q3: each category times its own rate; None when no price is
@@ -1475,9 +1528,27 @@ class _Run:
         return self._batch(decision.actions, observed, fresh)
 
     def _first_passes(self, decision: Decision) -> bool:
-        """A first Decision: one send per task (`_one_send`) before the paid intake call
-        ([V2.129] (11), GS-26), then the intake check (`_intake_passes`)."""
-        return (self.frozen or self._one_send(decision)) and self._intake_passes(decision)
+        """A first Decision: one send per task (`_one_send`) and, at step 4, a send subgoal that
+        closes the page (`_send_declared`), before the paid intake call ([V2.129] (11), GS-26,
+        [V2.173]), then the intake check (`_intake_passes`)."""
+        if self.frozen:
+            return self._intake_passes(decision)
+        if not self._one_send(decision):
+            return False
+        if self.task.step == 4 and not self._send_declared(decision):
+            return False
+        return self._intake_passes(decision)
+
+    def _send_declared(self, decision: Decision) -> bool:
+        """[V2.173], [V2.174] (4), step 4: a send subgoal declares that it closes the page (its
+        strict proof is of the page kind). A first Decision with a commit subgoal that closes a
+        value or a state is refused `commit_undeclared` (a step limit) before the intake and
+        before any act; nothing freezes. Step 3 is not keyed by it. False: refused."""
+        subs = decision.subgoals or []
+        if all(s.commit == "none" or s.closes == "page" for s in subs):
+            return True
+        self._refuse("commit_undeclared", kind="step")
+        return False
 
     def _one_send(self, decision: Decision) -> bool:
         """[V2.116] GR-08, [V2.118] (6), step 4: one send per task ([V2.92] W16). A first
@@ -1540,7 +1611,11 @@ class _Run:
         rebases which. An unknown subgoal sorts last; `validate` has refused it before."""
         order = {s.id: i for i, s in enumerate(self.subgoals)}
         for claim in sorted(claims, key=lambda c: order.get(c.subgoal, len(order))):
-            self._claim(claim, observed)
+            subgoal = self._subgoal(claim.subgoal)
+            if self.task.step == 4 and subgoal.commit != "none":  # O6: only the verdict closes it
+                self._send_claim(subgoal)
+            else:
+                self._claim(claim, observed)
 
     def _claim(self, claim: Claim, observed: Observed) -> None:
         """One claim: code's refusals first (`_refused`), then the claim check. A page claim
@@ -1594,6 +1669,18 @@ class _Run:
             return
         self._note(ClaimResult(subgoal.id, "accepted"))  # [V2.47]: one param held, not closed
         self._same_result(claim, subgoal, ("accepted",), observed)
+
+    def _send_claim(self, subgoal: Subgoal) -> None:
+        """Packet 4c.4d O6, [V2.171] Q-F: at step 4 a commit subgoal closes only through the
+        strict send verdict, so a model claim on it is never checked: before any verdict it
+        gets `no_record`; after a proven one, the stored result, re-emitted as the same proven
+        line (no new check, no new tick). Counted. A verdict not proven ended the task."""
+        self.step4.send_claims += 1
+        stored = [v for sid, v in self.verdicts.values() if sid == subgoal.id]
+        if stored and stored[-1].proven:
+            self._note(Proven(subgoal.id, "send_verdict"))
+            return
+        self._reject(subgoal, ("no_record",))
 
     def _content(self, claim: Claim, subgoal: Subgoal, observed: Observed) -> None:
         """Packet 4c.4 B1, B2: a step 4 content_present claim (`validate` refuses it at step 3),
@@ -1839,11 +1926,15 @@ class _Run:
         return address is not None and address.lower().startswith("file:")
 
     def _tick(self, subgoal: Subgoal, *, how: ProvenHow, at: Observed) -> None:
-        """A proven subgoal, closed on the observation `at`. RT-06, §8.8: never a commit subgoal
-        (`_refused` stops a claim on one, `_auto_proofs` skips it; the strict tier is step 4).
-        [V2.74]: code's own proof is never a refusal, so nothing here can refuse."""
-        if subgoal.commit != "none":
-            raise AssertionError("auto proof reached a commit subgoal")
+        """A proven subgoal, closed on the observation `at`. RT-06, §8.8: a commit subgoal only
+        by the strict send verdict at step 4 (`how` `send_verdict`, from `_send_proven` alone;
+        `_refused` stops a claim on one, `_auto_proofs` skips it), and that kind closes nothing
+        else. [V2.74]: code's own proof is never a refusal, so nothing here can refuse."""
+        verdict = how == "send_verdict"
+        if verdict != (subgoal.commit != "none"):
+            raise AssertionError("auto proof reached a commit subgoal")  # or a claim
+        if verdict and (subgoal.commit != "send" or self.task.step != 4):
+            raise AssertionError("the send verdict closes a step 4 send subgoal only")
         self.proven.add(subgoal.id)
         self.proven_how[subgoal.id] = how
         if how == "claim" and subgoal.id in self.verified_at:  # [V2.85] (i)
@@ -2381,6 +2472,8 @@ class _Run:
             self.turn.ratings[self.turn.at] = (risk, None if risk == "R0" else "commit_declared")
             self._note_subgoal(action)
             return _Classified(action, None, risk, submit=False, trigger=False, own_text=own_text)
+        if self.task.step == 4 and self._sent_already(action, element):
+            return None
         pending = self._pending(observed)
         verdict = action_risk(
             action,
@@ -2457,6 +2550,19 @@ class _Run:
             shown=shown,
         )
 
+    def _sent_already(self, action: ActionDoc, element: Element) -> bool:
+        """Packet 4c.4d O12, [V2.171] Q-D as amended by [V2.172] (4), GR-08: one send per task.
+        After a declared send whose record was not released (a dispatch call that may have sent
+        it), any later declared send act, whatever its key, is refused `done_already` before any
+        ask: no goal call, no ledger write; counted. Before `_send_guard`'s exemption of the
+        declared send. A single call that sent nothing released its record and keeps its retry."""
+        if action.commit != "send" or not self.sent_unreleased:
+            return False
+        if self._muted is None:  # a recompute counts nothing (`_quiet`)
+            self.step4.sends_after_send += 1
+        self._refuse("done_already", subgoal=action.subgoal, handle=self._handle_of(element))
+        return True
+
     def _step4_refused(  # noqa: PLR0913 - the action, its facts and the commit refusal's token
         self,
         action: ActionDoc,
@@ -2477,8 +2583,8 @@ class _Run:
             token = "commit_undeclared"  # noqa: S105 - a refusal token
         if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
             self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
-            if guard == "latched" and RISKS.index(rated.risk) >= _R2:
-                why = str(rated.why)  # GR-13 by its rule ([V2.118] (1))
+            why = rated.why  # GR-13 by its rule ([V2.118] (1)); #562: a rating with no rule adds
+            if guard == "latched" and RISKS.index(rated.risk) >= _R2 and why is not None:  # none
                 self.step4.latched_high[why] = self.step4.latched_high.get(why, 0) + 1
         if token is None and action.commit == "send" and not self._ready(action, observed):
             return True
@@ -3223,18 +3329,98 @@ class _Run:
             self.step4.gate_internal += 1
             raise _End("stopped", Reason("gate_internal"))
 
-    def _close_sent(self, pass_: _GatePass, watched: Watched) -> NoReturn:
-        """[V2.135] Q5, packet c2b O22, the interim until 4c.4d: a delivered send's record
-        closes by `close_token` once the watch's hold ended, and the task ends at once
-        `blocked/send_unverified` (no model call after the dispatch; the latch stays)."""
-        outcome = close_token(watched.report, kind="commit", full_hold=watched.timed_out)
+    def _judge_sent(
+        self, pass_: _GatePass, watched: Watched, sent: Dispatch, before: Observed
+    ) -> SendVerdict:
+        """[V2.186], packet 4c.4d O1: the verdict on a held declared send, once, from its full
+        hold (`send_judge.judge_send`: the raw value read, the pattern reads, the verdict),
+        stored by the record's action key. `acted` and the scope Document are the values the
+        watch's observer was given (`observer_scope`); the record's before is the after-yes
+        read ([V2.141] (2)); the sent field's record (its empty digest) is the one made at type
+        time."""
+        record = pass_.ledger.acting
+        if record is None:
+            raise AssertionError("a held send closes an acting record")
+        if not isinstance(watched, HeldWatch):  # the watch port's wiring fault: counted
+            raise TypeError("a full hold returns a HeldWatch")
+        subgoal = self._subgoal(sent.action.subgoal)
+        acted, scope = observer_scope(before, sent, full_hold=True)
+        step4 = self._step4_ports()
+        judged = judge_send(
+            CommitRecord(record.action_key, record.subgoal, record.phase, record.before),
+            watched,
+            sent=self.send_record(subgoal),
+            span=next(iter(subgoal.params.values())),
+            acted=acted,
+            scope_document=scope,
+            read_raw_value=step4.read_raw_value,
+            read_pattern_facts=step4.read_pattern_facts,
+            interrupted=self.ports.interrupted,
+        )
+        self.verdicts[record.action_key] = (subgoal.id, judged.verdict)
+        self.raw_left = judged.raw
+        return judged.verdict
+
+    def _sent_verdict(
+        self, pass_: _GatePass, watched: Watched, sent: Dispatch, before: Observed
+    ) -> None:
+        """Packet 4c.4d O4, O5: a held send the verdict did not prove ends here
+        (`_close_sent`); a proven one closes done and ticks its subgoal (`_send_proven`), and
+        the task goes on."""
         try:
-            pass_.close.close_effect(outcome)
+            verdict = self._judge_sent(pass_, watched, sent, before)
+        except (PortInterrupted, SteerError, ControllerError):
+            self._close_held(pass_, watched)  # [V2.172]: no verdict; the kill's own ending
+            raise
+        except Exception:  # noqa: BLE001 - [V2.186]: any other fault is not proven, counted
+            self.step4.gate_internal += 1
+            self._close_sent(pass_, watched)
+        if not verdict.proven:  # [V2.171] Q-C: terminal, by code, no model call
+            for token in verdict.tokens:  # O16: record-only, never history ([V2.94] (1))
+                self.step4.verdict_tokens[token] = self.step4.verdict_tokens.get(token, 0) + 1
+            self._close_sent(pass_, watched)
+        self._send_proven(pass_, watched, sent)
+
+    def _send_proven(self, pass_: _GatePass, watched: Watched, sent: Dispatch) -> None:
+        """Packet 4c.4d O5, [V2.171] Q-E as amended by [V2.172] (5): the ONE place a send record
+        closes `delivered_verified` (done) and a commit subgoal is ticked, with the proof kind
+        `send_verdict`; `send_outcome` is `appeared` (the text appeared, never that it was
+        received: [V2.188] SV-02). Reached only from a proven verdict (`_sent_verdict`)."""
+        try:
+            pass_.close.close_effect(DONE_SENT)
         except WalError as exc:
             self.step4.ledger_errors += 1
             raise _End("blocked", Reason("wal_unavailable")) from exc
+        self.step4.send_outcome = "appeared"
+        self.turn.facts.setdefault(self.turn.at, {})["send_verdict"] = "proven"  # O11
+        self.send_latched = False  # O11, [V2.118] (1): the latch's one lift, here alone
+        self.step4.latch_lifted = True
+        self._tick(self._subgoal(sent.action.subgoal), how="send_verdict", at=watched.after)
+
+    def _close_sent(self, pass_: _GatePass, watched: Watched) -> NoReturn:
+        """[V2.135] Q5, packet 4c.4d O4, [V2.171] Q-C: a held send the verdict did not prove:
+        its record closes by `close_token` of the final report (never `delivered_verified`; it
+        stays unsettled, so the next start is refused), and the task ends at once
+        `blocked/send_not_confirmed`: no model call after the dispatch, no retry, the latch
+        stays. `send_unverified` keeps meaning an uncertain or unknown delivery."""
+        self.turn.facts.setdefault(self.turn.at, {})["send_verdict"] = "not_proven"  # O11
+        if not self._close_held(pass_, watched):
+            raise _End("blocked", Reason("wal_unavailable"))
         self.step4.send_outcome = "dispatched_not_confirmed"
-        raise _End("blocked", Reason("send_unverified"))
+        raise _End("blocked", Reason("send_not_confirmed"))
+
+    def _close_held(self, pass_: _GatePass, watched: Watched) -> bool:
+        """A held send's record closes by `close_token` of the hold's final report (it stays
+        unsettled), whenever no proven verdict closed it: not proven, an internal fault, or a
+        kill or port error after the hold ([V2.172]). False: the ledger refused the write
+        (counted; the record stays open and the next start is refused)."""
+        outcome = close_token(watched.report, kind="commit", full_hold=watched.timed_out)
+        try:
+            pass_.close.close_effect(outcome)
+        except WalError:
+            self.step4.ledger_errors += 1
+            return False
+        return True
 
     def _close_caution(self, pass_: _GatePass, report: EffectReport, *, verified: bool) -> None:
         """[V2.136] Q6, packet c2c O24, O25: a delivered caution record closes once, after its
@@ -3445,8 +3631,9 @@ class _Run:
         """[V2.116] ROOT FIX: set the task's send-text latch when Steer dispatches a type whose
         span is a send param (`query.send_spans`: step 3 any param of a send subgoal, step 4 the
         content param), or any free-text type while a send is declared, whatever the delivery or
-        read-back result. Nothing lifts it in this step (a proven send's verdict will, 4c.4d,
-        [V2.135] Q16; a declined, voided or unconfirmed send keeps it): not a dropped record,
+        read-back result. Only a proven send's verdict lifts it (`_send_proven`, packet 4c.4d
+        O11, [V2.135] Q16), and a later latching type sets it again; a declined, voided,
+        unanswered, uncertain or not proven send, or a kill, keeps it, as do a dropped record,
         an emptied or re-mounted field, a replaced top Document, a navigation or a retype.
         True: this type is send text (marked in the trace)."""
         scope = self._commits()
@@ -3741,12 +3928,19 @@ class _Run:
         if sent.action.verb == "focus" and act.read_back is True and element is not None:
             self.turn.focused = element.runtime_id
         pending_before = list(self.pending)  # each pending field as found just before dispatch
+        send = gated is not None and gated.classified.route == "declared_send"
         watch_started = self.ports.clock()
-        watched = self.ports.watch(before, sent)
-        self.turn.watches.append(WatchFacts(watch_kind(sent), self.ports.clock() - watch_started))
+        if send:  # [V2.171] Q-A, [V2.176]: a gated declared send's full hold, never ended early
+            self.step4.send_outcome = "unknown"  # [V2.172]: a kill or port error leaves it so
+            self.sent_unreleased = True  # O12: delivered, so no second send in this task
+            watched = self.ports.watch(before, sent, full_hold=True)
+        else:
+            watched = self.ports.watch(before, sent)
+        kind: WatchKind = "submit" if send else watch_kind(sent)  # [V2.176]: a held submit
+        self.turn.watches.append(WatchFacts(kind, self.ports.clock() - watch_started))
         # [V2.48]: counted only once the watch returned; one that raised (a kill, a port error)
         # never reached a deadline verdict and is in neither count
-        counted = self.watch_counts[watch_kind(sent)]
+        counted = self.watch_counts[kind]
         counted[0] += 1
         counted[1] += watched.timed_out
         self.read_costs.append(watched.read_cost)
@@ -3758,8 +3952,8 @@ class _Run:
         if element is not None:
             self.last_acted = _acted(element, observed)
         self._note(self._log_entry(sent, act, report))
-        if gated is not None and gated.classified.route == "declared_send":
-            self._close_sent(gated, watched)
+        if gated is not None and send:
+            self._sent_verdict(gated, watched, sent, before)
         owner = sent.action.subgoal
         if owner is not None and sent.action.verb in VERIFYING_VERBS and act.read_back is True:
             self.verified_at[owner] = self.turn.number  # [V2.85] (i): the last one
@@ -3791,6 +3985,9 @@ class _Run:
         Enter table's results-arrived outcome for a caution Enter, else the state verb's
         read-back)."""
         route = None if gated is None else gated.classified.route
+        if route == "declared_send":  # [V2.171]: a proven send is never judged by the Enter table
+            self._submitted(element, pending)
+            return
         delivered = (Delivery.DELIVERED_VERIFIED, Delivery.DELIVERED_UNVERIFIED)
         # [V2.159] (3): a foreign_draft act is a plain activation: delivered settles it
         proven = route == "foreign_draft" and act.delivery in delivered
@@ -4667,6 +4864,8 @@ def _read_token(subgoal: Subgoal, how: str, kind: str) -> tuple[ReadKind, str]:
     (audit-s4-1's line); `kind` is the proof kind `_proof_lines` gives."""
     if subgoal.closes == "page" and kind == "content_present":
         return ("content_present", "claim")
+    if kind == "send_verdict":  # [V2.172] (5): its own read kind, never a navigation
+        return ("sent_text", "appeared")
     if subgoal.closes == "value":
         return ("value_read", "equals_param")
     if subgoal.closes == "state":

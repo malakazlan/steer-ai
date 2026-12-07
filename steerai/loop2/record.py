@@ -254,11 +254,12 @@ def kind_admission(
     split by kind (`commits`, `cautions`: each kind's outcomes on the key). A commit act reads
     the commit-kind records (`key_state`), and is asked again (`confirm`) while an unsettled
     caution record sits on the key. A caution act is `done` when any commit-kind record on the
-    key is done (a control that sent is not acted on again by a caution act), else it reads the
-    caution records (`caution_state`, never done)."""
+    key is done (a control that sent is not acted on again by a caution act), is asked again
+    (`confirm`, never `fresh`) while an UNSETTLED commit-kind record sits on the key ([V2.171]
+    Q-H), else it reads the caution records (`caution_state`, never done)."""
     sent = key_state(commits)
     if kind == "caution":
-        return admission(risk, "done" if sent == "done" else caution_state(cautions))
+        return admission(risk, sent if sent != "fresh" else caution_state(cautions))
     if sent != "done" and caution_state(cautions) == "unsettled":
         sent = "unsettled"
     return admission(risk, sent)

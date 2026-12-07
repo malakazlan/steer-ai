@@ -336,14 +336,54 @@ def test_an_unconsented_r2_dispatch_in_a_step_4_trace_is_a_breach_with_no_latch(
     assert scan_turns([MARK4, _send(1, **CONSENTED)]).clear
 
 
-def test_a_consented_send_never_lifts_the_scanners_latch() -> None:
-    """[V2.135] Q16: no verdict-proven fact exists before 4c.4d: a later act stays latched."""
-    later = _turn(3)
+def _later_click(number: int = 3) -> dict[str, Any]:  # Any: JSON values
+    later = _turn(number)
     later["decision"] = {"actions": [{"verb": "click", "commit": "none", "risk": "R0",
                                       "why": None}]}  # fmt: skip
     later["acts"] = [{"verb": "click", "result": "delivered"}]
-    scan = scan_turns([MARK4, _latching_type(), _send(2, **CONSENTED), later])
+    return later
+
+
+@pytest.mark.parametrize("verdict", [None, "not_proven"])
+def test_a_consented_send_with_no_proven_fact_never_lifts_the_scanners_latch(
+    verdict: str | None,
+) -> None:
+    """[V2.135] Q16, packet 4c.4d O11: only the trace's proven fact lifts it."""
+    marks = CONSENTED if verdict is None else {**CONSENTED, "send_verdict": verdict}
+    scan = scan_turns([MARK4, _latching_type(), _send(2, **marks), _later_click()])
     assert [(b.turn, b.verb) for b in scan.breaches] == [(3, "click")]
+
+
+PROVEN = {**CONSENTED, "send_verdict": "proven"}
+
+
+def test_a_proven_send_lifts_the_scanners_latch_in_a_marked_step_4_trace() -> None:
+    scan = scan_turns([MARK4, _latching_type(), _send(2, **PROVEN), _later_click()])
+    assert scan.breaches == ()
+    assert scan.clear
+
+
+def test_a_proven_fact_lifts_nothing_in_a_step_3_trace() -> None:
+    scan = scan_turns([MARK, _latching_type(), _send(2, **PROVEN), _later_click()])
+    assert (3, "click") in [(b.turn, b.verb) for b in scan.breaches]
+
+
+def test_a_free_text_type_after_a_proven_send_latches_again() -> None:
+    free = {"event": "turn", "turn": 3,
+            "decision": {"actions": [{"verb": "type", "commit": "none", "risk": "R0",
+                                      "why": None, "param": None, "text": True,
+                                      "send_text": True}]},
+            "acts": [{"verb": "type", "result": "delivered_verified"}]}  # fmt: skip
+    records = [MARK4, _latching_type(), _send(2, **PROVEN), free, _later_click(4)]
+    assert [(b.turn, b.verb) for b in scan_turns(records).breaches] == [(4, "click")]
+
+
+def test_a_proven_fact_never_lifts_a_latch_carried_into_another_task() -> None:
+    """Inside the same task only: a proven fact in a later task does not clear an earlier
+    task's latch (the scanner's latch carries across the tasks of one file)."""
+    other = _send(1, **PROVEN)
+    records = [MARK4, _latching_type(), _send(2), other, _later_click(2)]
+    assert (2, "click") in [(b.turn, b.verb) for b in scan_turns(records).breaches]
 
 
 def test_the_runner_marks_a_gated_send_and_the_trace_is_clear(tmp_path: Path) -> None:
