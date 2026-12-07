@@ -1,17 +1,20 @@
-"""The step 4 ask console (packet 4c.5 (B); [V2.180], [V2.181]): what the person sees before an
-R2 or R3 act, and the answer token the gate gets back.
+"""The step 4 ask console (packet 4c.5 (B); [V2.180], [V2.181], [V2.187], [V2.189]): what the
+person sees before an R2 or R3 act, and the answer token the gate gets back.
 
 The console is the person's own screen, so it shows what a trace never carries: the control's
-role, name and automation id, the window title, the text that would be sent and who wrote it,
-the full request on a commit ask, every reason in plain words, and a warning when an earlier
-attempt may have landed. Every string that came from a page or the request is escaped first
-(`escape`): control, bidi, zero-width and other invisible characters are shown as escapes, so
-a page cannot rewrite the ask ([V2.168] CB-13); equality checks stay on the folded form
-elsewhere, this module only displays. The reasons are a CLOSED table with no default
-([V2.114]): an unknown token raises, and the ask then answers `unanswered`.
+role, name and automation id, the window title (marked as the page's own words), the text that
+would be sent with its length and who wrote it, the full request on a commit ask, the risk and
+every reason in plain words, and a warning when an earlier attempt may have landed. Every
+string that came from a page or the request is escaped first (`escape`), so a page cannot
+rewrite the ask or fake a line of it ([V2.168] CB-13, [V2.187] (1), (6)); equality checks stay
+on the folded form elsewhere, this module only displays. The reasons are a CLOSED table with no
+default ([V2.114]): an unknown token raises, and the ask then answers `unanswered`.
 
-The block is parseable ([V2.121] VP-06): it opens with the `ASK <code> <verb> <risk>` line and
-closes with the instruction line, and `parse_ask` reads it back into the facts it shows.
+Every line of a block starts with one fixed marker character (`MARKER`), which is escaped
+inside every value, as are runs of spaces and leading or trailing spaces, so no part of a
+value, wrapped at any width, can begin like a line of the block ([V2.187] (1)). The block is
+parseable ([V2.121] VP-06): it opens with the `ASK <code> <verb> <risk>` line and closes with
+the instruction line, and `parse_ask` reads the last complete block back into its facts.
 
 The code ([V2.180] Q1 as amended by [V2.181] (1)): the ask shows the first four characters of
 the decision id; the person types `yes <code>`; the console maps it to the gate's bound answer
@@ -24,17 +27,22 @@ import queue
 import re
 import sys
 import threading
+import unicodedata
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Final, Literal, Protocol, TextIO
 
 from steerai.errors import ErrorCode, SteerError
+from steerai.loop2.act_guards import KEY_CHORDS
 from steerai.loop2.consent import ASK_TIMEOUT_S
 from steerai.orchestrator.gate import Ask
 
-ASK_LINE_PREFIX: Final = "ASK "
-_PREFIX: Final = "  "
-INSTRUCTION_PREFIX: Final = f"{_PREFIX}click this console window first, then type yes "
+MARKER: Final = "|"
+"""[V2.187] (1): the first character of every line the console writes; escaped in values."""
+_LINE: Final = f"{MARKER} "
+_SUB: Final = f"{MARKER}   "
+ASK_LINE_PREFIX: Final = f"{_LINE}ASK "
+INSTRUCTION_PREFIX: Final = f"{_LINE}click this console window first, then type yes "
 """[V2.181] (2): an answer typed while the target window is in front is a takeover, so the
 ask tells the person to click this console before answering. The block's closing line."""
 CODE_LENGTH: Final = 4
@@ -42,18 +50,25 @@ CODE_LENGTH: Final = 4
 _DECISION_ID: Final = re.compile(r"[0-9a-f]{12}")
 """[V2.121] VP-27: the gate's decision id is twelve lower-case hex characters."""
 _VERB: Final = re.compile(r"[a-z_]+")
-_RISKS: Final = frozenset({"R0", "R1", "R2", "R3"})
 
+RISK_LINES: Final[Mapping[str, str]] = {
+    "R0": "this only reads or moves the view",
+    "R1": "this changes something that can be changed back",
+    "R2": "this may send or change something that cannot be taken back",
+    "R3": "this may delete, pay or do something that cannot be undone",
+}
+"""[V2.187] (6) AC-36: the risk in one line of plain words."""
 REASON_LINES: Final[Mapping[str, str]] = {
     "generated_text": "the text was written by the agent, not taken from your request",
     "text_changed": "the field's text changed after the agent typed it",
     "submit_pending_text": "this action submits text that is waiting in a field",
     "state_verb_deny": "the control's name carries a word that marks a risky setting",
     "query_caution": "this Enter submits a field that may do more than search",
-    "foreign_draft": "a field this action submits holds text the agent did not type",
-    "draft_filled": "that text was read and is in the field now",
-    "draft_unread": "that text could not be read, so it is not shown",
-    "draft_secure": "that text is in a secure field and was not read",
+    "foreign_draft": "a field this action submits holds text that is NOT shown in this ask:"
+    " check that field on the screen before answering",
+    "draft_filled": "that field's text was read, but it is not shown here",
+    "draft_unread": "that field's text could not be read",
+    "draft_secure": "that field is a secure field and its text was not read",
     "goal_unrelated": "a check found this action unrelated to your request",
     "goal_contrary": "a check found this action goes against your request",
     "goal_unknown": "the check of this action against your request gave no verdict",
@@ -64,36 +79,92 @@ REASON_LINES: Final[Mapping[str, str]] = {
 """Every ask reason token, in plain words: the union of every producer's closed set (the
 verdict's `loop.AskReason`, `runner.ROUTE_REASONS`, `runner.DRAFT_REASONS` with
 `foreign_draft`, `consent.GOAL_REASONS` with `goal_not_run`, and the `generated_text` and
-`recipient_unchecked` that `consent._ask` adds), pinned equal by a test. No default."""
+`recipient_unchecked` that `consent._ask` adds), pinned equal by a test. No default.
+[V2.187] (2) AC-02: a foreign draft's text is never shown, and its lines say so."""
 TEXT_FROM: Final[Mapping[str, str]] = {
     "request": "from your request",
     "agent": "written by the agent",
 }
+CAUTION_ENTER_NOTE: Final = (
+    "only the text Steer typed: other fields of the form are submitted with it"
+)
+"""[V2.187] (2) AC-02: on a cautious Enter (a press with no commit) the text line says it
+shows only what Steer typed."""
+NO_TITLE: Final = "(no title)"
 _PARAMS: Final = frozenset({"text", "text_from", "option", "key", "commit", "request"})
 """The ask params `consent._ask` sets; any other is refused (no default)."""
+_INVISIBLE: Final[tuple[tuple[int, int], ...]] = (
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x2800, 0x2800),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+)
+"""[V2.187] (6) AC-08: characters that print as nothing or as blank although Python counts
+some of them printable: Unicode's Default_Ignorable_Code_Point set (DerivedCoreProperties.txt:
+the soft hyphen, the combining grapheme joiner, the Arabic letter mark, the Hangul fillers, the
+Khmer inherent vowels, the Mongolian selectors, the zero-width and bidi marks, the invisible
+operators, the variation selectors, the specials, the shorthand format controls, the musical
+format controls and the tag block) plus the Braille blank U+2800. A closed list: each is shown
+escaped."""
+COMBINING_CAP: Final = 2
+"""[V2.187] (6) AC-08: at most this many combining marks are shown on one base character; the
+rest are shown escaped, so stacked marks cannot paint over neighbouring lines."""
 
 
 def _refuse(why: str) -> SteerError:
     return SteerError(ErrorCode.GATE_BLOCKED, why)
 
 
+def _invisible(ch: str) -> bool:
+    point = ord(ch)
+    return any(low <= point <= high for low, high in _INVISIBLE)
+
+
+def _code(ch: str) -> str:
+    point = ord(ch)
+    if point < 0x100:
+        return f"\\x{point:02x}"
+    if point <= 0xFFFF:
+        return f"\\u{point:04x}"
+    return f"\\U{point:08x}"
+
+
 def escape(value: str) -> str:
-    """`value` as console text: a backslash and a double quote escaped, and every character
-    that is not printable (control, format such as bidi and zero-width marks, separators other
-    than the space, private use, unassigned) as `\\xNN`, `\\uNNNN` or `\\UNNNNNNNN`, as v1's
-    `orchestrator.console.escape_text` shows them. `unescape` inverts it."""
+    """`value` as console text: a backslash and a double quote escaped with a backslash; the
+    marker, every character that is not printable (control, C1 included, format such as bidi
+    and zero-width marks, separators other than the space, private use, unassigned), every
+    character of `_INVISIBLE`, a space that is leading, trailing or next to another space, and
+    each combining mark past `COMBINING_CAP` on one base, as `\\xNN`, `\\uNNNN` or
+    `\\UNNNNNNNN` (v1's `orchestrator.console.escape_text` forms). `unescape` inverts it."""
     out: list[str] = []
-    for ch in value:
+    marks = 0
+    last = len(value) - 1
+    for i, ch in enumerate(value):
+        combining = unicodedata.combining(ch) != 0
+        marks = marks + 1 if combining else 0
         if ch in '\\"':
             out.append("\\" + ch)
-        elif ch.isprintable():
-            out.append(ch)
-        elif ord(ch) < 0x100:
-            out.append(f"\\x{ord(ch):02x}")
-        elif ord(ch) <= 0xFFFF:
-            out.append(f"\\u{ord(ch):04x}")
+        elif ch == " ":
+            spaced = i in (0, last) or value[i - 1] == " " or value[i + 1] == " "
+            out.append(_code(ch) if spaced else ch)
+        elif ch == MARKER or not ch.isprintable() or _invisible(ch) or marks > COMBINING_CAP:
+            out.append(_code(ch))
         else:
-            out.append(f"\\U{ord(ch):08x}")
+            out.append(ch)
     return "".join(out)
 
 
@@ -123,12 +194,13 @@ def short_code(decision_id: str) -> str:
 
 def _act(ask: Ask, control: str) -> str:
     """What the act does, in words: a press says which key in which named field, a choose
-    shows the option, anything else names its verb and control."""
+    shows the option, anything else names its verb and control. A key outside the act port's
+    closed chord set is refused ([V2.187] (6) AC-32)."""
     if ask.verb == "press":
         key = ask.params.get("key")
-        if key is None:
-            raise _refuse("press_without_key")
-        return f"press {escape(key)} in {control}"
+        if key not in KEY_CHORDS:
+            raise _refuse("ask_key_not_a_chord")
+        return f"press {key} in {control}"
     if ask.verb == "choose":
         option = ask.params.get("option")
         if option is None:
@@ -137,16 +209,25 @@ def _act(ask: Ask, control: str) -> str:
     return f"{ask.verb} {control}"
 
 
+def _text_line(ask: Ask, text: str) -> str:
+    source = TEXT_FROM.get(ask.params.get("text_from", "agent"))
+    if source is None:
+        raise _refuse("unknown_text_from")
+    if ask.verb == "press" and "commit" not in ask.params:
+        source = f"{source}; {CAUTION_ENTER_NOTE}"
+    return f"{_SUB}text ({len(text)} characters): {_q(text)} ({source})"
+
+
 def render_ask(ask: Ask) -> str:
     """The ask as console lines (see the module doc). Raises `SteerError` (`gate_blocked`) for
     anything outside the closed tables: an unknown reason token or param, a text source other
-    than request or agent, an ask kind other than yes, a decision id, verb or risk of another
-    shape. Pure: nothing is written."""
+    than request or agent, a key outside the chord set, an ask kind other than yes, a decision
+    id, verb or risk of another shape. Pure: nothing is written."""
     if ask.kind != "yes":
         raise _refuse("ask_kind_not_step4")
     if not _DECISION_ID.fullmatch(ask.decision_id):
         raise _refuse("decision_id_shape")
-    if not _VERB.fullmatch(ask.verb) or ask.risk not in _RISKS:
+    if not _VERB.fullmatch(ask.verb) or ask.risk not in RISK_LINES:
         raise _refuse("ask_line_shape")
     if any(token not in REASON_LINES for token in ask.reasons):
         raise _refuse("unknown_ask_reason")
@@ -156,29 +237,29 @@ def render_ask(ask: Ask) -> str:
     control = f"{escape(ask.target_role)} {_q(ask.target_name)}"
     lines = [
         f"{ASK_LINE_PREFIX}{code} {ask.verb} {ask.risk}",
-        f"{_PREFIX}action: {_act(ask, control)}",
+        f"{_SUB}risk: {ask.risk}, {RISK_LINES[ask.risk]}",
+        f"{_SUB}action: {_act(ask, control)}",
     ]
     if ask.automation_id:
         control += f" [automation id {_q(ask.automation_id)}]"
-    lines.append(f"{_PREFIX}control: {control}")
+    lines.append(f"{_SUB}control: {control}")
     if ask.window:
-        lines.append(f"{_PREFIX}window: {_q(ask.window)}")
+        lines.append(f"{_SUB}window title (the page's own words): {_q(ask.window)}")
+    else:
+        lines.append(f"{_SUB}window title: {NO_TITLE}")
     text = ask.params.get("text")
     if text is not None:
-        source = TEXT_FROM.get(ask.params.get("text_from", "agent"))
-        if source is None:
-            raise _refuse("unknown_text_from")
-        lines.append(f"{_PREFIX}text: {_q(text)} ({source})")
+        lines.append(_text_line(ask, text))
     commit = ask.params.get("commit")
     if commit is not None:
-        lines.append(f"{_PREFIX}commit: {escape(commit)}")
+        lines.append(f"{_SUB}commit: {escape(commit)}")
     request = ask.params.get("request")
     if request is not None:
-        lines.append(f"{_PREFIX}request: {_q(request)}")
-    lines += [f"{_PREFIX}reason {token}: {REASON_LINES[token]}" for token in ask.reasons]
+        lines.append(f"{_SUB}request: {_q(request)}")
+    lines += [f"{_SUB}reason {token}: {REASON_LINES[token]}" for token in ask.reasons]
     if ask.previous_attempt is not None:
         lines.append(
-            f"{_PREFIX}WARNING: an earlier attempt of this action may already have landed "
+            f"{_SUB}WARNING: an earlier attempt of this action may already have landed "
             f"(phase: {escape(ask.previous_attempt)}); check the screen before answering"
         )
     lines.append(f"{INSTRUCTION_PREFIX}{code} to approve, or no to refuse")
@@ -208,16 +289,25 @@ class ShownAsk:
 
 
 _STR: Final = r'"((?:[^"\\]|\\.)*)"'
-_ASK_LINE: Final = re.compile(rf"{ASK_LINE_PREFIX}([0-9a-f]{{{CODE_LENGTH}}}) ([a-z_]+) (R[0-3])")
-_CONTROL: Final = re.compile(rf"{_PREFIX}control: (\S+) {_STR}(?: \[automation id {_STR}\])?")
-_ACT: Final = re.compile(rf"{_PREFIX}action: (?:press (\S+) in |choose {_STR} in )?")
-_WINDOW: Final = re.compile(rf"{_PREFIX}window: {_STR}")
-_TEXT: Final = re.compile(rf"{_PREFIX}text: {_STR} \((.+)\)")
-_COMMIT: Final = re.compile(rf"{_PREFIX}commit: (\S+)")
-_REQUEST: Final = re.compile(rf"{_PREFIX}request: {_STR}")
-_REASON: Final = re.compile(rf"{_PREFIX}reason ([a-z_]+): ")
-_WARNING: Final = re.compile(rf"{_PREFIX}WARNING: .*\(phase: (.*)\); check the screen")
-_SOURCES: Final = {words: token for token, words in TEXT_FROM.items()}
+_ESC: Final = r'((?:[^\s"\\]|\\.)+)'
+_ASK_LINE: Final = re.compile(
+    rf"{re.escape(ASK_LINE_PREFIX)}([0-9a-f]{{{CODE_LENGTH}}}) ([a-z_]+) (R[0-3])"
+)
+_SUBLINE: Final = re.escape(_SUB)
+_RISK: Final = re.compile(rf"{_SUBLINE}risk: (R[0-3]), (.+)")
+_CONTROL: Final = re.compile(rf"{_SUBLINE}control: {_ESC} {_STR}(?: \[automation id {_STR}\])?")
+_ACT: Final = re.compile(rf"{_SUBLINE}action: (?:press (\S+) in |choose {_STR} in |[a-z_]+ )")
+_WINDOW: Final = re.compile(rf"{_SUBLINE}window title \(the page's own words\): {_STR}")
+_NO_WINDOW: Final = re.compile(rf"{_SUBLINE}window title: {re.escape(NO_TITLE)}")
+_TEXT: Final = re.compile(rf"{_SUBLINE}text \(([0-9]+) characters\): {_STR} \((.+)\)")
+_COMMIT: Final = re.compile(rf"{_SUBLINE}commit: {_ESC}")
+_REQUEST: Final = re.compile(rf"{_SUBLINE}request: {_STR}")
+_REASON: Final = re.compile(rf"{_SUBLINE}reason ([a-z_]+): ")
+_WARNING: Final = re.compile(rf"{_SUBLINE}WARNING: .*\(phase: (.*)\); check the screen")
+_SOURCES: Final[Mapping[str, str]] = {
+    **{words: token for token, words in TEXT_FROM.items()},
+    **{f"{words}; {CAUTION_ENTER_NOTE}": token for token, words in TEXT_FROM.items()},
+}
 
 
 def _last_block(text: str) -> list[str]:
@@ -235,8 +325,44 @@ def _last_block(text: str) -> list[str]:
     raise _refuse("no_complete_ask_block")
 
 
+def _read_line(line: str, found: dict[str, str | None], reasons: list[str]) -> None:  # noqa: PLR0912 - a line kind each
+    """One sub-line of a block into `found` or `reasons`; every value unescaped; any line of
+    another shape raises the typed error ([V2.187] (6) AC-22)."""
+    if (m := _RISK.fullmatch(line)) is not None:
+        if RISK_LINES.get(m.group(1)) != m.group(2):
+            raise _refuse("ask_block_risk")
+    elif (m := _CONTROL.fullmatch(line)) is not None:
+        found["role"], found["name"] = unescape(m.group(1)), unescape(m.group(2))
+        found["automation_id"] = None if m.group(3) is None else unescape(m.group(3))
+    elif (m := _ACT.match(line)) is not None:
+        found["key"] = None if m.group(1) is None else unescape(m.group(1))
+        found["option"] = None if m.group(2) is None else unescape(m.group(2))
+    elif (m := _WINDOW.fullmatch(line)) is not None:
+        found["window"] = unescape(m.group(1))
+    elif _NO_WINDOW.fullmatch(line) is not None:
+        found["window"] = ""
+    elif (m := _TEXT.fullmatch(line)) is not None:
+        text, source = unescape(m.group(2)), _SOURCES.get(m.group(3))
+        if source is None or len(text) != int(m.group(1)):
+            raise _refuse("ask_block_text")
+        found["text"], found["text_from"] = text, source
+    elif (m := _COMMIT.fullmatch(line)) is not None:
+        found["commit"] = unescape(m.group(1))
+    elif (m := _REQUEST.fullmatch(line)) is not None:
+        found["request"] = unescape(m.group(1))
+    elif (m := _REASON.match(line)) is not None:
+        if m.group(1) not in REASON_LINES:
+            raise _refuse("ask_block_reason")
+        reasons.append(m.group(1))
+    elif (m := _WARNING.match(line)) is not None:
+        found["previous_attempt"] = unescape(m.group(1))
+    else:
+        raise _refuse("ask_block_line")
+
+
 def parse_ask(text: str) -> ShownAsk:
-    """The facts of the last complete ask block in `text` (`render_ask`'s inverse)."""
+    """The facts of the last complete ask block in `text` (`render_ask`'s inverse). Raises the
+    typed error (`gate_blocked`), never a lookup error, for a block it cannot read."""
     lines = _last_block(text)
     head = _ASK_LINE.fullmatch(lines[0])
     if head is None:
@@ -244,26 +370,7 @@ def parse_ask(text: str) -> ShownAsk:
     found: dict[str, str | None] = {}
     reasons: list[str] = []
     for line in lines[1:-1]:
-        if (m := _CONTROL.fullmatch(line)) is not None:
-            found["role"], found["name"] = m.group(1), unescape(m.group(2))
-            found["automation_id"] = None if m.group(3) is None else unescape(m.group(3))
-        elif (m := _ACT.match(line)) is not None:
-            found["key"] = m.group(1)
-            found["option"] = None if m.group(2) is None else unescape(m.group(2))
-        elif (m := _WINDOW.fullmatch(line)) is not None:
-            found["window"] = unescape(m.group(1))
-        elif (m := _TEXT.fullmatch(line)) is not None:
-            found["text"], found["text_from"] = unescape(m.group(1)), _SOURCES[m.group(2)]
-        elif (m := _COMMIT.fullmatch(line)) is not None:
-            found["commit"] = m.group(1)
-        elif (m := _REQUEST.fullmatch(line)) is not None:
-            found["request"] = unescape(m.group(1))
-        elif (m := _REASON.match(line)) is not None:
-            reasons.append(m.group(1))
-        elif (m := _WARNING.match(line)) is not None:
-            found["previous_attempt"] = unescape(m.group(1))
-        else:
-            raise _refuse("ask_block_line")
+        _read_line(line, found, reasons)
     role, name = found.get("role"), found.get("name")
     if role is None or name is None:
         raise _refuse("ask_block_no_control")
@@ -511,7 +618,7 @@ class AskConsole:
             if reply == "no":
                 return "no"
             needed = "the code is needed: " if reply == "code_needed" else ""
-            self._write(f"{_PREFIX}{needed}type yes {code} to approve, or no to refuse\n")
+            self._write(f"{_LINE}{needed}type yes {code} to approve, or no to refuse\n")
 
     def _write(self, text: str) -> bool:
         try:

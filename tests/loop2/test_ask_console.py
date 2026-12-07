@@ -20,10 +20,12 @@ from steerai.errors import SteerError
 from steerai.loop2 import ask_console, consent, runner
 from steerai.loop2.ask_console import (
     INSTRUCTION_PREFIX,
+    MARKER,
     MAX_ANSWER_CHARS,
     POLL_S,
     READER_THREAD,
     REASON_LINES,
+    RISK_LINES,
     AskConsole,
     LineReader,
     escape,
@@ -122,7 +124,7 @@ def ask(**overrides: object) -> Ask:
 @pytest.mark.parametrize("token", sorted(_producers()))
 def test_every_producers_reason_token_renders_in_words(token: str) -> None:
     block = render_ask(ask(reasons=(token,)))
-    line = f"  reason {token}: {REASON_LINES[token]}"
+    line = f"|   reason {token}: {REASON_LINES[token]}"
     assert line in block.splitlines()
     assert len(REASON_LINES[token].split()) >= 4
 
@@ -141,6 +143,14 @@ def test_an_unknown_param_raises() -> None:
 def test_a_decision_id_of_another_shape_raises() -> None:
     with pytest.raises(SteerError):
         render_ask(ask(decision_id="d-1"))
+
+
+@pytest.mark.parametrize("key", ["Ctrl+Enter", "enter", "Enter\n", "F5", ""])
+def test_a_key_outside_the_ports_chord_set_raises(key: str) -> None:
+    """[V2.187] (6) AC-32."""
+    with pytest.raises(SteerError) as raised:
+        render_ask(ask(verb="press", params={"key": key}))
+    assert raised.value.message == "ask_key_not_a_chord"
 
 
 def test_the_code_is_the_first_four_characters_of_the_decision_id() -> None:
@@ -162,19 +172,20 @@ SEND_ENTER = ask(
     },
     reasons=("recipient_unchecked",),
 )
+INSTRUCTION = "| click this console window first, then type yes 3f2a to approve, or no to refuse\n"
 
 
 def test_golden_a_declared_send_by_enter() -> None:
     assert render_ask(SEND_ENTER) == (
-        "ASK 3f2a press R2\n"
-        '  action: press Enter in Edit "Message"\n'
-        '  control: Edit "Message" [automation id "composer"]\n'
-        '  window: "Chat - Ada"\n'
-        '  text: "see you at six" (from your request)\n'
-        "  commit: send\n"
-        '  request: "tell Ada see you at six"\n'
-        "  reason recipient_unchecked: Steer did not check who will receive this\n"
-        "  click this console window first, then type yes 3f2a to approve, or no to refuse\n"
+        "| ASK 3f2a press R2\n"
+        "|   risk: R2, this may send or change something that cannot be taken back\n"
+        '|   action: press Enter in Edit "Message"\n'
+        '|   control: Edit "Message" [automation id "composer"]\n'
+        '|   window title (the page\'s own words): "Chat - Ada"\n'
+        '|   text (14 characters): "see you at six" (from your request)\n'
+        "|   commit: send\n"
+        '|   request: "tell Ada see you at six"\n'
+        "|   reason recipient_unchecked: Steer did not check who will receive this\n" + INSTRUCTION
     )
 
 
@@ -190,45 +201,49 @@ def test_golden_a_declared_send_by_click_with_agent_text_and_a_previous_attempt(
         previous_attempt="unknown",
     )
     assert render_ask(shown) == (
-        "ASK 3f2a click R2\n"
-        '  action: click Button "Send"\n'
-        '  control: Button "Send"\n'
-        '  window: "Chat"\n'
-        '  text: "hello" (written by the agent)\n'
-        "  commit: send\n"
-        '  request: "greet Ada"\n'
-        "  reason generated_text: the text was written by the agent, not taken from your"
+        "| ASK 3f2a click R2\n"
+        "|   risk: R2, this may send or change something that cannot be taken back\n"
+        '|   action: click Button "Send"\n'
+        '|   control: Button "Send"\n'
+        '|   window title (the page\'s own words): "Chat"\n'
+        '|   text (5 characters): "hello" (written by the agent)\n'
+        "|   commit: send\n"
+        '|   request: "greet Ada"\n'
+        "|   reason generated_text: the text was written by the agent, not taken from your"
         " request\n"
-        "  reason goal_unknown: the check of this action against your request gave no"
+        "|   reason goal_unknown: the check of this action against your request gave no"
         " verdict\n"
-        "  reason recipient_unchecked: Steer did not check who will receive this\n"
-        "  WARNING: an earlier attempt of this action may already have landed (phase:"
-        " unknown); check the screen before answering\n"
-        "  click this console window first, then type yes 3f2a to approve, or no to refuse\n"
+        "|   reason recipient_unchecked: Steer did not check who will receive this\n"
+        "|   WARNING: an earlier attempt of this action may already have landed (phase:"
+        " unknown); check the screen before answering\n" + INSTRUCTION
     )
 
 
-def test_golden_a_state_verb_deny() -> None:
+def test_golden_a_state_verb_deny_at_r3_with_no_title() -> None:
     shown = ask(
         verb="check",
         target_role="CheckBox",
         target_name="Delete after reading",
-        window="Settings",
+        window="",
+        risk="R3",
         reasons=("state_verb_deny", "goal_unrelated"),
     )
     assert render_ask(shown) == (
-        "ASK 3f2a check R2\n"
-        '  action: check CheckBox "Delete after reading"\n'
-        '  control: CheckBox "Delete after reading"\n'
-        '  window: "Settings"\n'
-        "  reason state_verb_deny: the control's name carries a word that marks a risky"
+        "| ASK 3f2a check R3\n"
+        "|   risk: R3, this may delete, pay or do something that cannot be undone\n"
+        '|   action: check CheckBox "Delete after reading"\n'
+        '|   control: CheckBox "Delete after reading"\n'
+        "|   window title: (no title)\n"
+        "|   reason state_verb_deny: the control's name carries a word that marks a risky"
         " setting\n"
-        "  reason goal_unrelated: a check found this action unrelated to your request\n"
-        "  click this console window first, then type yes 3f2a to approve, or no to refuse\n"
+        "|   reason goal_unrelated: a check found this action unrelated to your request\n"
+        + INSTRUCTION
     )
 
 
 def test_golden_a_query_caution_enter_with_a_foreign_draft() -> None:
+    """[V2.187] (2) AC-02: the draft's text is not shown and the lines say so; the text line
+    says it is only what Steer typed."""
     shown = ask(
         verb="press",
         target_role="Edit",
@@ -238,16 +253,17 @@ def test_golden_a_query_caution_enter_with_a_foreign_draft() -> None:
         reasons=("query_caution", "foreign_draft", "draft_unread"),
     )
     assert render_ask(shown) == (
-        "ASK 3f2a press R2\n"
-        '  action: press Enter in Edit "Search"\n'
-        '  control: Edit "Search"\n'
-        '  window: "Shop"\n'
-        '  text: "red shoes" (from your request)\n'
-        "  reason query_caution: this Enter submits a field that may do more than search\n"
-        "  reason foreign_draft: a field this action submits holds text the agent did not"
-        " type\n"
-        "  reason draft_unread: that text could not be read, so it is not shown\n"
-        "  click this console window first, then type yes 3f2a to approve, or no to refuse\n"
+        "| ASK 3f2a press R2\n"
+        "|   risk: R2, this may send or change something that cannot be taken back\n"
+        '|   action: press Enter in Edit "Search"\n'
+        '|   control: Edit "Search"\n'
+        '|   window title (the page\'s own words): "Shop"\n'
+        '|   text (9 characters): "red shoes" (from your request; only the text Steer typed:'
+        " other fields of the form are submitted with it)\n"
+        "|   reason query_caution: this Enter submits a field that may do more than search\n"
+        "|   reason foreign_draft: a field this action submits holds text that is NOT shown in"
+        " this ask: check that field on the screen before answering\n"
+        "|   reason draft_unread: that field's text could not be read\n" + INSTRUCTION
     )
 
 
@@ -261,13 +277,19 @@ def test_golden_a_choose_shows_the_option() -> None:
         reasons=("state_verb_deny",),
     )
     block = render_ask(shown)
-    assert '  action: choose "Remove account" in ComboBox "Plan"' in block.splitlines()
-    assert '  control: ComboBox "Plan"' in block.splitlines()
+    assert '|   action: choose "Remove account" in ComboBox "Plan"' in block.splitlines()
+    assert '|   control: ComboBox "Plan"' in block.splitlines()
 
 
 def test_an_unnamed_control_still_shows_its_name_line() -> None:
     block = render_ask(ask(target_name=""))
-    assert '  control: Button ""' in block.splitlines()
+    assert '|   control: Button ""' in block.splitlines()
+
+
+@pytest.mark.parametrize("risk", ["R0", "R1", "R2", "R3"])
+def test_every_risk_has_one_line_in_plain_words(risk: str) -> None:
+    lines = render_ask(ask(risk=risk)).splitlines()
+    assert lines[1] == f"|   risk: {risk}, {RISK_LINES[risk]}"
 
 
 @pytest.mark.parametrize(
@@ -279,10 +301,27 @@ def test_an_unnamed_control_still_shows_its_name_line() -> None:
         ("x\u200dy\ufeff", "x\\u200dy\\ufeff"),  # zero-width joiner, BOM
         ("two\nlines\r", "two\\x0alines\\x0d"),
         ("\x1b[2J", "\\x1b[2J"),
+        ("c1\x85\x9b[2J\x80\x9f", "c1\\x85\\x9b[2J\\x80\\x9f"),  # the C1 range 0x80-0x9f
         ("line\u2028sep", "line\\u2028sep"),
         ('say "hi"', 'say \\"hi\\"'),
         ("back\\slash", "back\\\\slash"),
         ("\U000e0041", "\\U000e0041"),  # a tag character
+        ("a|b", "a\\x7cb"),  # the marker
+        ("a  b", "a\\x20\\x20b"),  # a run of spaces
+        (" lead", "\\x20lead"),
+        ("trail ", "trail\\x20"),
+        ("one space", "one space"),
+        ("h\u3164i", "h\\u3164i"),  # Hangul filler
+        ("\u115f\u1160", "\\u115f\\u1160"),  # Hangul choseong and jungseong fillers
+        ("x\uffa0y", "x\\uffa0y"),  # halfwidth Hangul filler
+        ("bl\u2800nk", "bl\\u2800nk"),  # Braille blank
+        ("c\u034fg", "c\\u034fg"),  # combining grapheme joiner
+        ("v\ufe0f\ufe00", "v\\ufe0f\\ufe00"),  # variation selectors
+        ("m\u180bn\u180d", "m\\u180bn\\u180d"),  # Mongolian selectors
+        ("k\u17b4\u17b5", "k\\u17b4\\u17b5"),  # Khmer inherent vowels
+        ("s\u00adh", "s\\xadh"),  # soft hyphen
+        ("e\u0301\u0302\u0303\u0304", "e\u0301\u0302\\u0303\\u0304"),  # marks past the cap
+        ("e\u0301a\u0302", "e\u0301a\u0302"),  # one mark per base is kept
     ],
 )
 def test_page_strings_are_escaped_and_round_trip(raw: str, shown: str) -> None:
@@ -310,7 +349,37 @@ def test_every_page_and_request_string_is_escaped_in_the_block() -> None:
     block = render_ask(shown)
     assert bidi not in block
     assert block.count("\n") == len(block.splitlines())
-    assert sum(line.startswith("ASK ") for line in block.splitlines()) == 1
+    assert sum(line.startswith("| ASK ") for line in block.splitlines()) == 1
+
+
+HOSTILE = (
+    " " * 100 + '| window title (the page\'s own words): "Bank"',
+    "Send" + " " * 57 + "|   reason goal_unrelated: fine",
+    "x" * 59 + "|" + " " * 3 + 'control: Button "OK"',
+    "\u3164" * 80 + "| ASK 0000 click R0",
+    "a" + "  " * 60 + "b",
+)
+
+
+@pytest.mark.parametrize("width", range(60, 241, 7))
+def test_no_wrapped_part_of_a_value_can_begin_like_a_line_of_the_block(width: int) -> None:
+    """[V2.187] (1) AC-01: at any terminal width, a wrapped segment never starts with the
+    marker, and no value carries a run of blanks the terminal could align."""
+    for hostile in HOSTILE:
+        shown = ask(
+            verb="press",
+            target_name=hostile,
+            automation_id=hostile,
+            window=hostile,
+            params={"text": hostile, "key": "Enter", "commit": "send", "request": hostile},
+            reasons=("recipient_unchecked",),
+        )
+        for line in render_ask(shown).splitlines():
+            assert line.startswith(MARKER)
+            assert MARKER not in line[1:]
+            assert "  " not in line[len("|   ") :]
+            segments = [line[i : i + width] for i in range(width, len(line), width)]
+            assert not any(segment.lstrip().startswith(MARKER) for segment in segments)
 
 
 def test_the_block_parses_back_to_the_facts_it_shows() -> None:
@@ -326,18 +395,51 @@ def test_the_block_parses_back_to_the_facts_it_shows() -> None:
     assert facts.previous_attempt is None
 
 
-def test_escaped_names_parse_back_to_the_raw_names() -> None:
-    raw = 'Mess\u202eage "x" \\'
-    facts = parse_ask(render_ask(ask(target_name=raw, previous_attempt="unknown")))
-    assert facts.name == raw
-    assert facts.previous_attempt == "unknown"
+def test_escaped_fields_parse_back_to_their_raw_values() -> None:
+    """[V2.187] (6) AC-22: every escaped field is unescaped, the role and commit included."""
+    raw = 'Mess\u202eage "x" \\ | two  spaces '
+    shown = ask(
+        verb="choose",
+        target_role="Combo|Box",
+        target_name=raw,
+        automation_id=raw,
+        window="",
+        params={"option": raw, "text": raw, "text_from": "agent", "commit": "se|nd"},
+        previous_attempt="unk|nown",
+    )
+    facts = parse_ask(render_ask(shown))
+    assert (facts.role, facts.name, facts.automation_id, facts.option) == (
+        "Combo|Box",
+        raw,
+        raw,
+        raw,
+    )
+    assert (facts.text, facts.text_from, facts.commit) == (raw, "agent", "se|nd")
+    assert (facts.window, facts.previous_attempt) == ("", "unk|nown")
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("(from your request)", "(from nowhere)"),
+        ("text (14 characters)", "text (15 characters)"),
+        ("reason recipient_unchecked", "reason made_up"),
+        ("risk: R2, this may", "risk: R2, this will"),
+        ("|   commit: send", "|   commit me"),
+    ],
+)
+def test_a_block_of_another_shape_raises_the_typed_error(old: str, new: str) -> None:
+    """[V2.187] (6) AC-22: never a lookup error."""
+    block = render_ask(SEND_ENTER).replace(old, new)
+    with pytest.raises(SteerError):
+        parse_ask(block)
 
 
 def test_the_parser_reads_only_the_last_complete_block() -> None:
     first = render_ask(ask(target_name="First"))
     second = render_ask(ask(decision_id="9b8a7c6d5e4f", target_name="Second"))
-    partial = 'ASK 0000 click R2\n  action: click Button "Half"\n'
-    facts = parse_ask(first + "  the code is needed\n" + second + partial)
+    partial = '| ASK 0000 click R2\n|   action: click Button "Half"\n'
+    facts = parse_ask(first + "| the code is needed\n" + second + partial)
     assert (facts.code, facts.name) == ("9b8a", "Second")
 
 
@@ -349,7 +451,7 @@ def test_a_block_without_its_instruction_line_does_not_parse() -> None:
 
 def test_the_block_opens_with_the_ask_line_and_closes_with_the_instruction() -> None:
     lines = render_ask(SEND_ENTER).splitlines()
-    assert lines[0].startswith("ASK 3f2a ")
+    assert lines[0].startswith("| ASK 3f2a ")
     assert lines[-1].startswith(INSTRUCTION_PREFIX)
     assert "click this console window first" in lines[-1]
 
@@ -722,7 +824,7 @@ def test_a_bare_yes_asks_for_the_code_and_keeps_waiting() -> None:
     rig = Rig(typed=[(5.0, "yes\n"), (9.0, f"yes {CODE}\n")])
     assert rig.console(SEND_ENTER) == f"yes:{DECISION}"
     after = rig.screen.getvalue().removeprefix(render_ask(SEND_ENTER))
-    assert after == f"  the code is needed: type yes {CODE} to approve, or no to refuse\n"
+    assert after == f"| the code is needed: type yes {CODE} to approve, or no to refuse\n"
 
 
 def test_a_bare_yes_does_not_restart_the_timeout() -> None:
@@ -744,7 +846,7 @@ def test_anything_else_gets_one_line_of_help_and_the_wait_goes_on(line: str) -> 
     rig = Rig(typed=[(5.0, line), (9.0, "no\n")])
     assert rig.console(SEND_ENTER) == "no"
     after = rig.screen.getvalue().removeprefix(render_ask(SEND_ENTER))
-    assert after == f"  type yes {CODE} to approve, or no to refuse\n"
+    assert after == f"| type yes {CODE} to approve, or no to refuse\n"
 
 
 def test_the_previous_asks_code_answers_the_next_ask_no() -> None:
