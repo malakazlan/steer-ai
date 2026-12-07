@@ -2423,7 +2423,7 @@ class _Run:
             self.turn.ratings[self.turn.at] = (risk, None if risk == "R0" else "commit_declared")
             self._note_subgoal(action)
             return _Classified(action, None, risk, submit=False, trigger=False, own_text=own_text)
-        if self._sent_already(action, element):
+        if self.task.step == 4 and self._sent_already(action, element):
             return None
         pending = self._pending(observed)
         verdict = action_risk(
@@ -2507,7 +2507,7 @@ class _Run:
         it), any later declared send act, whatever its key, is refused `done_already` before any
         ask: no goal call, no ledger write; counted. Before `_send_guard`'s exemption of the
         declared send. A single call that sent nothing released its record and keeps its retry."""
-        if self.task.step != 4 or action.commit != "send" or not self.sent_unreleased:
+        if action.commit != "send" or not self.sent_unreleased:
             return False
         if self._muted is None:  # a recompute counts nothing (`_quiet`)
             self.step4.sends_after_send += 1
