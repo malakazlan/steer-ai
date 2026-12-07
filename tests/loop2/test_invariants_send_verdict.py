@@ -1270,3 +1270,20 @@ def test_a_survivor_moved_out_of_the_container_does_not_count() -> None:
     result = judge_on(before, after)
     assert not result.proven
     assert "container_held_nothing" in result.tokens
+
+
+def test_a_wrapper_whose_name_folds_to_nothing_is_unnamed() -> None:
+    """[V2.186] reads "unnamed" by the fold: a wrapper named only spaces or a zero-width space
+    is the bubble's own unnamed wrapper (kills the tester's M02, which reads the raw name)."""
+    wrapped = (("b3", "Group", " \u200b ", (7, 30), "thread"), BUBBLE[1])
+    result = judge_on(BEFORE, build(page(wrapped, hint=HINT_BACK), taken_at=5.0))
+    assert result == SendVerdict(proven=True, tokens=(), evidence=((7, 31),))
+
+
+def test_a_twin_of_the_evidence_on_an_earlier_read_is_an_extra_effect() -> None:
+    """SV-08: two elements carrying the evidence's id with its very look on one read."""
+    twin = (("twin", "Text", "ok thanks", (7, 31), "b3"),)
+    mid = build(page(BUBBLE, twin, hint=HINT_BACK), taken_at=1.0)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)))
+    assert not result.proven
+    assert "extra_effect" in result.tokens
