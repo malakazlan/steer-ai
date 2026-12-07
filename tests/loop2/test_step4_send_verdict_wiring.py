@@ -11,14 +11,19 @@ from typing import Any
 
 import pytest
 
+from steerai.loop2.gate_ledger import DispatchClose
 from steerai.loop2.loop import Step4Outcome, TaskOutcome, observer_scope
+from steerai.loop2.record import StartRefusal
 from steerai.loop2.runner import _Run
 from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, send_verdict
+from steerai.loop2.step4_endings import step4_ending
+from steerai.world.watch import HoldRead
 from steerai.world.watch import watch as world_watch
 from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, r2_spy
 from tests.loop2.step4_send_pages import (
     BUBBLE_TEXT,
     OLD,
+    SENT_REPORT,
     TOAST,
     hold_of,
     send_gate,
@@ -27,9 +32,9 @@ from tests.loop2.step4_send_pages import (
     with_elements,
 )
 from tests.loop2.test_step4_caution_asks import _caution_enter
-from tests.loop2.test_step4_send_ask import _task
+from tests.loop2.test_step4_send_ask import _restart, _task
 from tests.loop2.test_world_ports import _class_dispatch, _held_ports
-from tests.loop2.world_fakes import World, report, task
+from tests.loop2.world_fakes import World, held, report, task
 
 pytestmark = pytest.mark.usefixtures("r2_spy")
 _ = r2_spy  # the fixture, imported for `usefixtures`
@@ -190,3 +195,66 @@ def test_an_element_that_arrived_while_the_ask_was_open_is_neither_evidence_nor_
     record = spy.calls[0]
     assert record["patterns"].keys() == {BUBBLE_TEXT.runtime_id}
     assert EARLY in gate.ledger.befores[-1].elements
+
+
+# ---- W3 (O4, [V2.171] Q-C): not proven is terminal ---------------------------------------------
+
+
+def _closes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every effect close the runner writes, by outcome."""
+    seen: list[str] = []
+    real = DispatchClose.close_effect
+
+    def close_effect(self: DispatchClose, outcome: str) -> None:
+        seen.append(outcome)
+        real(self, outcome)
+
+    monkeypatch.setattr(DispatchClose, "close_effect", close_effect)
+    return seen
+
+
+def _not_proven(root: Path, how: str = "enter") -> Gate:
+    gate = send_gate(root, how)
+    page = gate.world.screen
+    gate.world.holds = [hold_of(page, page)]  # the bubble never appears
+    return gate
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_a_send_not_proven_ends_send_not_confirmed_with_no_model_call_and_no_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    closes = _closes(monkeypatch)
+    gate = _not_proven(tmp_path, how)
+    run = _run(gate)
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == ("blocked", "send_not_confirmed")
+    assert outcome.send_outcome == "dispatched_not_confirmed"
+    assert len(gate.world.views) == 2  # no model call after the dispatch
+    assert [d.action.verb for d in gate.world.dispatched if d.risk == "R2"] == [
+        "press" if how == "enter" else "click"
+    ]  # no retry
+    assert run.send_latched is True
+    assert closes == ["delivered"]  # close_token of the final report, never the proven close
+    gate.ledger.inner.close()
+    assert isinstance(_restart(tmp_path), StartRefusal)  # unsettled: the next start is refused
+    assert step4_ending(outcome.status, outcome.reason) == "not_safe"
+
+
+def test_a_toast_shown_at_one_second_and_hidden_at_three_ends_not_proven(
+    tmp_path: Path,
+) -> None:
+    """[V2.171] Q-A, packet §3 invariant 4: the extra-effect test runs over every read."""
+    gate = send_gate(tmp_path)
+    page = gate.world.screen
+    sent = sent_with(page)
+    reads = [
+        HoldRead("full", SENT_REPORT, sent_with(page, TOAST), 1000),
+        HoldRead("full", SENT_REPORT, sent, 3000),
+        HoldRead("full", SENT_REPORT, sent, MIN_GUARD_MS),
+    ]
+    gate.world.holds = [held(reads)]
+    run = _run(gate)
+    assert (_out(run).status, _out(run).reason) == ("blocked", "send_not_confirmed")
+    ((_, verdict),) = run.verdicts.values()
+    assert "extra_effect" in verdict.tokens

@@ -3260,9 +3260,11 @@ class _Run:
         return verdict
 
     def _close_sent(self, pass_: _GatePass, watched: Watched) -> NoReturn:
-        """[V2.135] Q5, packet c2b O22, the interim until 4c.4d: a delivered send's record
-        closes by `close_token` once the watch's hold ended, and the task ends at once
-        `blocked/send_unverified` (no model call after the dispatch; the latch stays)."""
+        """[V2.135] Q5, packet 4c.4d O4, [V2.171] Q-C: a held send the verdict did not prove:
+        its record closes by `close_token` of the final report (never `delivered_verified`; it
+        stays unsettled, so the next start is refused), and the task ends at once
+        `blocked/send_not_confirmed`: no model call after the dispatch, no retry, the latch
+        stays. `send_unverified` keeps meaning an uncertain or unknown delivery."""
         outcome = close_token(watched.report, kind="commit", full_hold=watched.timed_out)
         try:
             pass_.close.close_effect(outcome)
@@ -3270,7 +3272,7 @@ class _Run:
             self.step4.ledger_errors += 1
             raise _End("blocked", Reason("wal_unavailable")) from exc
         self.step4.send_outcome = "dispatched_not_confirmed"
-        raise _End("blocked", Reason("send_unverified"))
+        raise _End("blocked", Reason("send_not_confirmed"))
 
     def _close_caution(self, pass_: _GatePass, report: EffectReport, *, verified: bool) -> None:
         """[V2.136] Q6, packet c2c O24, O25: a delivered caution record closes once, after its
@@ -3800,8 +3802,10 @@ class _Run:
             self.last_acted = _acted(element, observed)
         self._note(self._log_entry(sent, act, report))
         if gated is not None and send:
-            self._judge_sent(gated, watched, sent, before)
-            self._close_sent(gated, watched)
+            verdict = self._judge_sent(gated, watched, sent, before)
+            if not verdict.proven:  # [V2.171] Q-C, O4: terminal, by code, no model call
+                self._close_sent(gated, watched)
+            raise _End("blocked", Reason("send_unverified"))
         owner = sent.action.subgoal
         if owner is not None and sent.action.verb in VERIFYING_VERBS and act.read_back is True:
             self.verified_at[owner] = self.turn.number  # [V2.85] (i): the last one

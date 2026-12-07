@@ -2,7 +2,9 @@
 declared send's ask and dispatch. A declared send that passes every refusal goes through
 `consent.gate_pass` from `_Run._dispatch`: the goal check, the ask, the after-yes recompute, the
 write-ahead on a real v2 ledger, the dispatch, the watch's full submit hold, and the record's one
-close; then the task ends `blocked/send_unverified` (the interim until 4c.4d's verdict). Every
+close; then the strict verdict (4c.4d3): these fakes script no hold, so the send is not proven
+and the task ends `blocked/send_not_confirmed` (the proven path is
+`test_step4_send_verdict_wiring.py`). Every
 R2 dispatch here is checked by the spy (E3) against the ledger and the scripted ask."""
 
 from __future__ import annotations
@@ -135,11 +137,11 @@ def _restart(root: Path) -> V2Ledger | StartRefusal:
 # ---- O5, O6, O22, E4: the yes, the dispatch, the close and the interim end -------------------
 
 
-def test_an_enter_send_is_asked_dispatched_once_and_ends_send_unverified(tmp_path: Path) -> None:
+def test_an_enter_send_is_asked_dispatched_once_and_ends_send_not_confirmed(tmp_path: Path) -> None:
     gate = _enter(tmp_path)
     outcome = _go(gate)
     world = gate.world
-    assert _end(outcome) == ("blocked", "send_unverified")
+    assert _end(outcome) == ("blocked", "send_not_confirmed")
     assert _sends(world) == ["press"]
     assert len(gate.asks) == 1
     assert _s4(outcome).asks == 1
@@ -149,7 +151,7 @@ def test_an_enter_send_is_asked_dispatched_once_and_ends_send_unverified(tmp_pat
     assert len(world.views) == 2  # no model call after the dispatch
     gate.ledger.inner.close()
     assert _closed(tmp_path) == ["delivered"]
-    assert isinstance(_restart(tmp_path), StartRefusal)  # unsettled until 4c.4d
+    assert isinstance(_restart(tmp_path), StartRefusal)  # not proven: unsettled
 
 
 def test_the_ask_shows_the_span_text_the_full_goal_and_the_targets_identity(
@@ -182,7 +184,7 @@ def test_a_click_send_carries_the_buttons_automation_id(tmp_path: Path) -> None:
     )
     gate = gate_for(_inner_then(_send_click(button), screen=screen), tmp_path)
     outcome = _go(gate)
-    assert _end(outcome) == ("blocked", "send_unverified")
+    assert _end(outcome) == ("blocked", "send_not_confirmed")
     (ask,) = gate.asks
     assert (ask.verb, ask.target_name, ask.automation_id) == ("click", "Send", "send-btn")
     assert ask.params["commit"] == "send"
@@ -207,7 +209,7 @@ def test_a_contrary_goal_verdict_and_a_yes_still_dispatch(tmp_path: Path) -> Non
     outcome = _go(gate)
     assert "goal_contrary" in gate.asks[0].reasons
     assert _sends(gate.world) == ["press"]
-    assert _end(outcome) == ("blocked", "send_unverified")
+    assert _end(outcome) == ("blocked", "send_not_confirmed")
 
 
 # ---- O8, O9: budgets at the gate, the ask wait and its timeout -------------------------------
@@ -226,7 +228,7 @@ def test_no_model_calls_left_asks_with_goal_not_run(tmp_path: Path) -> None:
     assert gate.rows == []
     assert "goal_not_run" in gate.asks[0].reasons
     assert _sends(gate.world) == ["press"]
-    assert _end(outcome) == ("blocked", "send_unverified")
+    assert _end(outcome) == ("blocked", "send_not_confirmed")
     assert outcome.model_calls == 2
 
 
@@ -588,7 +590,7 @@ def test_an_enter_send_never_goes_through_the_enter_table(tmp_path: Path) -> Non
         report("content_changed", tokens=["windows_changed"]),
     ]
     outcome = _go(gate)
-    assert _end(outcome) == ("blocked", "send_unverified")
+    assert _end(outcome) == ("blocked", "send_not_confirmed")
     assert ("submit", 1, 1) in outcome.watch_deadlines  # the full hold, to its deadline
 
 
@@ -710,7 +712,7 @@ def test_the_rated_person_says_yes_to_the_runners_ask(tmp_path: Path, how: str) 
     expected = _expected(*EXPECTED[how], reasons=RATED_REASONS[how])
     gate = (_enter if how == "enter" else _click)(tmp_path, answers=[_person(expected)])
     outcome = _go(gate)
-    assert _end(outcome) == ("blocked", "send_unverified"), gate.asks
+    assert _end(outcome) == ("blocked", "send_not_confirmed"), gate.asks
     assert gate.asks[0].params["commit"] == "send"  # the action's commit, shown
 
 
@@ -816,7 +818,7 @@ def test_what_arrived_during_the_ask_is_in_the_before_read(tmp_path: Path) -> No
         return watch(before, sent, full_hold=full_hold)
 
     outcome = runner.run_task(_task(), dataclasses.replace(ports, watch=seen))
-    assert _end(outcome) == ("blocked", "send_unverified")
+    assert _end(outcome) == ("blocked", "send_not_confirmed")
     assert toast in befores[-1].snapshot.elements  # not an effect of the send
     assert toast in gate.ledger.befores[-1].elements
 
