@@ -21,13 +21,28 @@ not atomic, so nothing relies on it being atomic. A crash mid-line leaves a torn
 tail, like any line that does not decode, fails closed: the start and the listing refuse
 (`ledger_unreadable`), never skip it. A failed write breaks the ledger: it never writes again.
 
-**One writer per task id.** The lock file is locked exclusively, non-blocking (`LockFileEx`
-through `msvcrt.locking` on Windows, `flock` elsewhere). A second handle is refused even in the
-same process, and the OS releases the lock when the holder's handle closes or its process ends
-(learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-lockfileex, Remarks; measured here:
-a second handle in one process is refused with EACCES). The remarks add that the release after
-a process ends is timed by the OS, so a start right after a crash may be refused
-`ledger_locked`: that fails closed.
+**One writer per task id.** The lock file is locked exclusively, non-blocking: on Windows
+through `msvcrt.locking(fd, LK_NBLCK, 1)`, the CRT's `_locking`, which fails with EACCES on a
+locking violation (learn.microsoft.com/cpp/c-runtime-library/reference/locking; CPython raises
+that errno, PC/msvcrtmodule.c `PyErr_SetFromErrno`); elsewhere `flock(LOCK_EX | LOCK_NB)`,
+EWOULDBLOCK when held (man7.org flock(2)). Only those errnos (`CONTENDED`) are read as a held
+lock; any other error of the lock call is `wal_unavailable`. A second handle is refused even in
+the same process (measured). That `_locking` is built on `LockFile`/`LockFileEx`, whose remarks
+say the OS releases a dead process's locks in a time that "depends upon available system
+resources", is unverified: that a killed holder's lock is released was measured instead
+(tests/loop2/test_wal_root_lock.py). A start in that window is refused: that fails closed.
+
+**One step 4 task per root ([V2.191] (4), X15).** The session mutex is per Windows session, so
+`start` also locks `root.v2rootlock` the same way before the scan of every ledger and the create
+of its own, and the ledger it returns holds that lock until `close`. A held root is tried again
+every `ROOT_POLL_S` up to `root_wait_s` (`ROOT_WAIT_S`, provisional, unmeasured), then refused
+`ledger_root_busy`; a root lock file that cannot be opened is `ledger_root_lock_unusable`. The
+operator's clear and retire take the root lock too. Locking past the end of the file is allowed
+(`msvcrt.locking`: the region "may continue beyond the end of the file", docs.python.org). A
+root on a network share is refused (`ledger_root_remote`): whether such a file system enforces
+the byte-range lock is unverified ([V2.192] LS-15). Every OS error on the start path is the
+closed `wal_unavailable` with its context suppressed, and a start that returns no ledger gives
+both locks back on any exit ([V2.191] (2), LS-11).
 
 **No resume (Q9), over the user's ledger ([V2.93] Q4).** `start` reads its own file under the
 lock and every other `.v2wal` file under the same root without it: a record whose key is
@@ -62,6 +77,7 @@ import argparse
 import base64
 import binascii
 import contextlib
+import errno
 import getpass
 import hashlib
 import hmac
@@ -70,6 +86,7 @@ import os
 import re
 import sys
 import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -136,8 +153,24 @@ FORMAT: Final = 1
 _ENTROPY: Final = b"steer-ledger-v2"
 _SHA256: Final = re.compile("[0-9a-f]{64}")
 _STEM: Final = re.compile("[0-9a-f]{16}")
+_PLAIN: Final = re.compile(r"[^\\/:*?\"<>|]+\.v2wal")
+"""LS-07: a plain file name with the ledger extension: no directory, drive or wildcard."""
 _VERBS: Final = frozenset(get_args(Verb))
 _CONTENT: Final = b"steer-v2-content\x00"
+ROOT_LOCK: Final = "root.v2rootlock"
+"""X15: the lock file over the whole root; not a `.v2wal`, so no listing reads it."""
+ROOT_WAIT_S: Final = 2.0
+"""X15: how long a start waits for another start's scan; provisional, unmeasured."""
+ROOT_POLL_S: Final = 0.01
+CONTENDED: Final = (
+    frozenset({errno.EACCES})
+    if sys.platform == "win32"
+    else frozenset({errno.EWOULDBLOCK, errno.EAGAIN})
+)
+"""LS-09: the errnos of a lock held by another handle; any other is not waited on."""
+DRIVE_REMOTE: Final = 4
+"""`GetDriveTypeW`: "The drive is a remote (network) drive" (learn.microsoft.com, fileapi
+GetDriveTypeW)."""
 EXIT_UNREADABLE: Final = 3
 """`--list-unsettled`: a file could not be read (torn, malformed, another task's)."""
 EXIT_REFUSED: Final = 4
@@ -155,6 +188,9 @@ WalToken = Literal[
     "ledger_readable",
     "ledger_absent",
     "wrong_thread",
+    "ledger_root_busy",
+    "ledger_root_lock_unusable",
+    "ledger_root_remote",
 ]
 
 _FIELDS: Final[dict[str, frozenset[str]]] = {
@@ -445,10 +481,13 @@ class V2Ledger:
         state: _State,
         codec: Codec,
         max_record_bytes: int,
+        root_fd: int | None = None,
     ) -> None:
         self.path = path
         self._fd: int | None = fd
         self._lock_fd: int | None = lock_fd
+        self._root_fd: int | None = root_fd
+        """[V2.191] (4): the root lock, held from the start until `close`."""
         self._state = state
         self._codec = codec
         self._max_record_bytes = max_record_bytes
@@ -632,15 +671,19 @@ class V2Ledger:
             raise WalError("wal_unavailable", f"not durable: {type(exc).__name__}") from exc
 
     def close(self) -> None:
-        """Release the file and the task lock. Open records stay open on disk, so the next
-        start refuses. Never raises: closing a handle releases its lock anyway."""
+        """Release the file, the task lock and then the root lock. Open records stay open on
+        disk, so the next start refuses. Never raises: closing a handle releases its lock
+        anyway."""
         fd, self._fd = self._fd, None
         lock_fd, self._lock_fd = self._lock_fd, None
+        root_fd, self._root_fd = self._root_fd, None
         if fd is not None:
             with contextlib.suppress(OSError):  # an already-closed handle: nothing to release
                 os.close(fd)
         if lock_fd is not None:
             _release(lock_fd)
+        if root_fd is not None:
+            _release(root_fd)
 
     def __enter__(self) -> V2Ledger:
         return self
@@ -660,13 +703,70 @@ def _take_lock(root: Path, stem: str) -> int:
     try:
         lock_fd = os.open(_lock_path(root, stem), os.O_RDWR | os.O_CREAT | _BINARY)
     except OSError as exc:
-        raise WalError("wal_unavailable", f"no lock file: {type(exc).__name__}") from exc
+        raise WalError("wal_unavailable", f"no lock file: {type(exc).__name__}") from None
     try:
         _lock(lock_fd)
     except OSError as exc:
         os.close(lock_fd)
-        raise WalError("ledger_locked", "another runner holds this task") from exc
+        if exc.errno in CONTENDED:
+            raise WalError("ledger_locked", "another runner holds this task") from None
+        raise WalError("wal_unavailable", f"the task lock failed: {type(exc).__name__}") from None
     return lock_fd
+
+
+def _take_root_lock(root: Path, wait_s: float) -> int:
+    """X15: the root's own lock file, locked exclusively, tried without blocking every
+    `ROOT_POLL_S` until `wait_s` has passed, then `ledger_root_busy`: never an unbounded wait.
+    Only a contention errno is waited on (LS-09); a file that cannot be opened is
+    `ledger_root_lock_unusable` (LS-08)."""
+    try:
+        fd = os.open(root / ROOT_LOCK, os.O_RDWR | os.O_CREAT | _BINARY)
+    except OSError as exc:
+        detail = f"no root lock file: {type(exc).__name__}"
+        raise WalError("ledger_root_lock_unusable", detail) from None
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            _lock(fd)
+        except OSError as exc:
+            contended = exc.errno in CONTENDED
+            if not contended or time.monotonic() >= deadline:
+                os.close(fd)
+                if not contended:
+                    detail = f"the root lock failed: {type(exc).__name__}"
+                    raise WalError("wal_unavailable", detail) from None
+                raise WalError("ledger_root_busy", "another task holds the ledger root") from None
+            time.sleep(ROOT_POLL_S)
+        else:
+            return fd
+
+
+def _drive_remote(drive: str) -> bool:
+    """A drive letter's volume is a network drive (`GetDriveTypeW`); never off Windows."""
+    if sys.platform != "win32":
+        return False
+    import ctypes  # noqa: PLC0415 - Windows only
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetDriveTypeW.argtypes = (ctypes.c_wchar_p,)
+    kernel32.GetDriveTypeW.restype = ctypes.c_uint
+    return int(kernel32.GetDriveTypeW(drive + "\\")) == DRIVE_REMOTE
+
+
+def _check_root(root: Path) -> None:
+    """LS-15: an absolute local root only. A drive- or root-relative path is
+    `wal_unavailable`; a UNC path or a mapped network drive is `ledger_root_remote`."""
+    if not root.is_absolute():
+        raise WalError("wal_unavailable", "the ledger root is not an absolute path")
+    drive = root.drive
+    if drive.startswith(("\\\\?\\", "\\\\.\\")):  # an extended-length or device path
+        drive = drive[4:]
+        if drive.upper().startswith("UNC"):
+            raise WalError("ledger_root_remote", "the ledger root is on a network share")
+    if drive.startswith(("\\\\", "//")):
+        raise WalError("ledger_root_remote", "the ledger root is on a network share")
+    if drive and _drive_remote(drive):
+        raise WalError("ledger_root_remote", "the ledger root is on a network drive")
 
 
 def _write_all(fd: int, data: bytes) -> None:
@@ -708,41 +808,90 @@ def start(
     *,
     codec: Codec = DPAPI,
     max_record_bytes: int = DEFAULT_MAX_RECORD_BYTES,
+    root_wait_s: float = ROOT_WAIT_S,
 ) -> V2Ledger | StartRefusal:
-    """Take the task's lock and read every v2 file under `root` (its own under the lock): the
-    ledger, or the refusal naming the first unsettled action in any of them (Q9, [V2.93] Q4: no
-    resume; the lock is released and nothing is written). Raises `WalError`: `ledger_retired`,
-    `ledger_locked`, `ledger_unreadable` (torn or malformed, any file: fails closed) or
-    `wal_unavailable` (no directory, no codec, no durable write)."""
+    """Take the root lock, then the task's lock, and read every v2 file under `root` (its own
+    under the task lock): the ledger, or the refusal naming the first unsettled action in any
+    of them (Q9, [V2.93] Q4: no resume; the locks are released and nothing is written). The
+    ledger holds the root lock until it is closed ([V2.191] (4)): one step 4 task per root.
+    Raises `WalError`: `ledger_root_remote`, `ledger_root_lock_unusable`, `ledger_root_busy`
+    (the root held past `root_wait_s`), `ledger_locked`, `ledger_retired`,
+    `ledger_unreadable` (torn or malformed, any file: fails closed) or `wal_unavailable` (no
+    absolute local directory, no codec, no durable write, any other OS error)."""
+    _check_root(root)
     try:
         root.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise WalError("wal_unavailable", f"no ledger directory: {type(exc).__name__}") from exc
-    stem = _stem(task_id)
-    if _retired_path(root, stem).exists():
-        raise WalError("ledger_retired", "the operator retired this task's ledger")
-    lock_fd = _take_lock(root, stem)
-    path = ledger_path(root, task_id)
+        raise WalError("wal_unavailable", f"no ledger directory: {type(exc).__name__}") from None
+    root_fd = _take_root_lock(root, root_wait_s)
     try:
-        state = _replay(path, codec, task_id=task_id) if path.exists() else None
-        refusals = [state.refusal()] if state is not None else []
-        refusals += [_replay(p, codec, task_id=None).refusal() for p in _others(root, path)]
-        refusal = next((r for r in refusals if r is not None), None)
-        if refusal is not None:
-            _release(lock_fd)
-            return refusal
-        if state is not None:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | _BINARY)
-        else:
-            fd, state = _create(path, task_id, codec)
-    except OSError as exc:
+        opened = _start_under_root(
+            root, task_id, root_fd=root_fd, codec=codec, max_record_bytes=max_record_bytes
+        )
+    except BaseException:  # LS-11: any exit with no ledger gives the root back
+        _release(root_fd)
+        raise
+    if isinstance(opened, StartRefusal):
+        _release(root_fd)
+    return opened
+
+
+def _start_under_root(
+    root: Path, task_id: str, *, root_fd: int, codec: Codec, max_record_bytes: int
+) -> V2Ledger | StartRefusal:
+    stem = _stem(task_id)
+    lock_fd = _take_lock(root, stem)
+    try:
+        opened = _scan_and_open(
+            root,
+            task_id,
+            lock_fd=lock_fd,
+            root_fd=root_fd,
+            codec=codec,
+            max_record_bytes=max_record_bytes,
+        )
+    except OSError as exc:  # [V2.191] (2): closed, its text (which can name a path) dropped
         _release(lock_fd)
-        raise WalError("wal_unavailable", f"no ledger file: {type(exc).__name__}") from exc
-    except WalError:
+        raise WalError("wal_unavailable", f"no ledger file: {type(exc).__name__}") from None
+    except BaseException:  # LS-11: any exit with no ledger gives the task lock back
         _release(lock_fd)
         raise
+    if isinstance(opened, StartRefusal):
+        _release(lock_fd)
+    return opened
+
+
+def _scan_and_open(  # noqa: PLR0913 - the start's parts, keyword-only
+    root: Path,
+    task_id: str,
+    *,
+    lock_fd: int,
+    root_fd: int,
+    codec: Codec,
+    max_record_bytes: int,
+) -> V2Ledger | StartRefusal:
+    stem = _stem(task_id)
+    if _retired_path(root, stem).exists():  # LS-05: under the task lock
+        raise WalError("ledger_retired", "the operator retired this task's ledger")
+    path = ledger_path(root, task_id)
+    state = _replay(path, codec, task_id=task_id) if path.exists() else None
+    refusals = [state.refusal()] if state is not None else []
+    refusals += [_replay(p, codec, task_id=None).refusal() for p in _others(root, path)]
+    refusal = next((r for r in refusals if r is not None), None)
+    if refusal is not None:
+        return refusal
+    if state is not None:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | _BINARY)
+    else:
+        fd, state = _create(path, task_id, codec)
     return V2Ledger(
-        path, fd=fd, lock_fd=lock_fd, state=state, codec=codec, max_record_bytes=max_record_bytes
+        path,
+        fd=fd,
+        lock_fd=lock_fd,
+        state=state,
+        codec=codec,
+        max_record_bytes=max_record_bytes,
+        root_fd=root_fd,
     )
 
 
@@ -785,37 +934,53 @@ def _readable(path: Path, codec: Codec) -> bool:
     return True
 
 
-def retire(root: Path, ledger: str, *, codec: Codec = DPAPI) -> Path:
-    """[V2.93] Q5, the operator command: move a damaged ledger (`ledger`, its digest name)
-    aside and record that in a marker beside it, written first, so its task id is refused from
-    then on and the scan no longer reads it. A readable ledger is refused: an unknown is
-    cleared only by a command that records what the operator found (Q1). Returns the new
-    path."""
-    if not _STEM.fullmatch(ledger):
-        raise WalError("ledger_absent", "a ledger is named by its 16-hex digest name")
-    path = root / f"{ledger}.v2wal"
-    if not path.exists():
+def _ledger_file(root: Path, ledger: str) -> Path:
+    """LS-07: the file an operator command names: a ledger's 16-hex digest name, or any plain
+    `*.v2wal` file name directly in the root (a stray file refuses every start until it is
+    retired); anything else is `ledger_absent`."""
+    if _STEM.fullmatch(ledger):
+        return root / f"{ledger}.v2wal"
+    if _PLAIN.fullmatch(ledger) and not ledger.startswith("."):
+        return root / ledger
+    raise WalError("ledger_absent", "a ledger is named by its digest or its plain file name")
+
+
+def retire(
+    root: Path, ledger: str, *, codec: Codec = DPAPI, root_wait_s: float = ROOT_WAIT_S
+) -> Path:
+    """[V2.93] Q5, the operator command: move a damaged ledger (`ledger`, its digest name or
+    plain file name) aside and record that in a marker beside it, written first, so its task
+    id is refused from then on and the scan no longer reads it. A readable ledger is refused:
+    an unknown is cleared only by a command that records what the operator found (Q1). Under
+    the root lock (LS-10) and the file's own lock. Returns the new path."""
+    path = _ledger_file(root, ledger)
+    if not path.is_file():
         raise WalError("ledger_absent", "no v2 ledger of that name under the root")
-    lock_fd = _take_lock(root, ledger)
+    stem = path.stem
+    root_fd = _take_root_lock(root, root_wait_s)
     try:
-        if _readable(path, codec):
-            raise WalError("ledger_readable", "only a damaged ledger is retired")
-        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-        moved = root / f"{ledger}.retired-{stamp}.v2old"
-        marker = {"v": FORMAT, "ledger": ledger, "moved_to": moved.name, "retired_at": stamp}
+        lock_fd = _take_lock(root, stem)
         try:
-            fd = os.open(
-                _retired_path(root, ledger), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _BINARY
-            )
+            if _readable(path, codec):
+                raise WalError("ledger_readable", "only a damaged ledger is retired")
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+            moved = root / f"{stem}.retired-{stamp}.v2old"
+            marker = {"v": FORMAT, "ledger": stem, "moved_to": moved.name, "retired_at": stamp}
             try:
-                _write_all(fd, (json.dumps(marker) + "\n").encode())
-            finally:
-                os.close(fd)
-            path.replace(moved)
-        except OSError as exc:
-            raise WalError("wal_unavailable", f"not retired: {type(exc).__name__}") from exc
+                fd = os.open(
+                    _retired_path(root, stem), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _BINARY
+                )
+                try:
+                    _write_all(fd, (json.dumps(marker) + "\n").encode())
+                finally:
+                    os.close(fd)
+                path.replace(moved)
+            except OSError as exc:
+                raise WalError("wal_unavailable", f"not retired: {type(exc).__name__}") from exc
+        finally:
+            _release(lock_fd)
     finally:
-        _release(lock_fd)
+        _release(root_fd)
     return moved
 
 
@@ -838,16 +1003,35 @@ def clear(  # noqa: PLR0913 - the finding's facts, keyword-only past the record
     *,
     codec: Codec = DPAPI,
     who: str | None = None,
+    root_wait_s: float = ROOT_WAIT_S,
 ) -> None:
     """[V2.93] Q1, [V2.98] D, the operator command: append `finding` about record `seq` of the
-    ledger named `ledger` (its digest name), durably, under its lock: refused `ledger_locked`
-    while the run's process holds it, `record_refused` by the same rules replay runs.
-    Records the OS user name (`who` overrides it) and the time, nothing else."""
+    ledger named `ledger` (its digest name), durably, under the root lock (LS-10: refused
+    `ledger_root_busy` while a step 4 task holds the root) and its own lock, `record_refused`
+    by the same rules replay runs. Records the OS user name (`who` overrides it) and the
+    time, nothing else."""
     if not _STEM.fullmatch(ledger):
         raise WalError("ledger_absent", "a ledger is named by its 16-hex digest name")
     path = root / f"{ledger}.v2wal"
     if not path.exists():
         raise WalError("ledger_absent", "no v2 ledger of that name under the root")
+    root_fd = _take_root_lock(root, root_wait_s)
+    try:
+        _clear_under_root(root, ledger, path, seq, finding, codec=codec, who=who)
+    finally:
+        _release(root_fd)
+
+
+def _clear_under_root(  # noqa: PLR0913 - the finding's facts, keyword-only past the record
+    root: Path,
+    ledger: str,
+    path: Path,
+    seq: int,
+    finding: Finding,
+    *,
+    codec: Codec,
+    who: str | None,
+) -> None:
     lock_fd = _take_lock(root, ledger)
     try:
         state = _replay(path, codec, task_id=None)
