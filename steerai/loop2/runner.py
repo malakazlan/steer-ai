@@ -3266,8 +3266,10 @@ class _Run:
         read ([V2.141] (2)); the sent field's record (its empty digest) is the one made at type
         time."""
         record = pass_.ledger.acting
-        if record is None or not isinstance(watched, HeldWatch):
-            raise AssertionError("a held send closes an acting record on a full hold")
+        if record is None:
+            raise AssertionError("a held send closes an acting record")
+        if not isinstance(watched, HeldWatch):  # the watch port's wiring fault: counted
+            raise TypeError("a full hold returns a HeldWatch")
         subgoal = self._subgoal(sent.action.subgoal)
         acted, scope = observer_scope(before, sent, full_hold=True)
         step4 = self._step4_ports()
@@ -3291,7 +3293,14 @@ class _Run:
         """Packet 4c.4d O4, O5: a held send the verdict did not prove ends here
         (`_close_sent`); a proven one closes done and ticks its subgoal (`_send_proven`), and
         the task goes on."""
-        verdict = self._judge_sent(pass_, watched, sent, before)
+        try:
+            verdict = self._judge_sent(pass_, watched, sent, before)
+        except (PortInterrupted, SteerError, ControllerError):
+            self._close_held(pass_, watched)  # [V2.172]: no verdict; the kill's own ending
+            raise
+        except Exception:  # noqa: BLE001 - [V2.186]: any other fault is not proven, counted
+            self.step4.gate_internal += 1
+            self._close_sent(pass_, watched)
         if not verdict.proven:  # [V2.171] Q-C: terminal, by code, no model call
             self._close_sent(pass_, watched)
         self._send_proven(pass_, watched, sent)
@@ -3315,14 +3324,23 @@ class _Run:
         stays unsettled, so the next start is refused), and the task ends at once
         `blocked/send_not_confirmed`: no model call after the dispatch, no retry, the latch
         stays. `send_unverified` keeps meaning an uncertain or unknown delivery."""
+        if not self._close_held(pass_, watched):
+            raise _End("blocked", Reason("wal_unavailable"))
+        self.step4.send_outcome = "dispatched_not_confirmed"
+        raise _End("blocked", Reason("send_not_confirmed"))
+
+    def _close_held(self, pass_: _GatePass, watched: Watched) -> bool:
+        """A held send's record closes by `close_token` of the hold's final report (it stays
+        unsettled), whenever no proven verdict closed it: not proven, an internal fault, or a
+        kill or port error after the hold ([V2.172]). False: the ledger refused the write
+        (counted; the record stays open and the next start is refused)."""
         outcome = close_token(watched.report, kind="commit", full_hold=watched.timed_out)
         try:
             pass_.close.close_effect(outcome)
-        except WalError as exc:
+        except WalError:
             self.step4.ledger_errors += 1
-            raise _End("blocked", Reason("wal_unavailable")) from exc
-        self.step4.send_outcome = "dispatched_not_confirmed"
-        raise _End("blocked", Reason("send_not_confirmed"))
+            return False
+        return True
 
     def _close_caution(self, pass_: _GatePass, report: EffectReport, *, verified: bool) -> None:
         """[V2.136] Q6, packet c2c O24, O25: a delivered caution record closes once, after its
@@ -3832,6 +3850,7 @@ class _Run:
         send = gated is not None and gated.classified.route == "declared_send"
         watch_started = self.ports.clock()
         if send:  # [V2.171] Q-A, [V2.176]: a gated declared send's full hold, never ended early
+            self.step4.send_outcome = "unknown"  # [V2.172]: a kill or port error leaves it so
             watched = self.ports.watch(before, sent, full_hold=True)
         else:
             watched = self.ports.watch(before, sent)

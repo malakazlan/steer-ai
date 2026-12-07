@@ -169,6 +169,8 @@ class Gate:
     `act`, `watch` and the verdict's two reads the port raises `PortInterrupted` (an act that
     may have landed)."""
     killed: bool = False
+    raises: dict[str, BaseException] = field(default_factory=dict)
+    """4c.4d3: the verdict's read (`raw`, `pattern`) that raises this instead of reading."""
     holds: list[bool] = field(default_factory=list)
     """[V2.176]: each watch's `full_hold`, in order."""
     reads: list[str] = field(default_factory=list)
@@ -255,6 +257,8 @@ class Gate:
     def _pattern(self, element: Element) -> PatternRead | None:
         self.world.events.append("pattern")
         self.reads.append("pattern")
+        if "pattern" in self.raises:
+            raise self.raises["pattern"]
         if self.kill_on == "pattern":
             self.killed = True
             raise PortInterrupted("killed")
@@ -263,6 +267,9 @@ class Gate:
     def _raw(self, element: Element) -> RawValueRead:
         self.world.events.append("raw")
         self.reads.append("raw")
+        if "raw" in self.raises:
+            raise self.raises["raw"]
+        self.killed = self.killed or self.kill_on == "after_raw"  # latched, nothing raised
         if self.kill_on == "raw":
             self.killed = True
             raise PortInterrupted("killed")

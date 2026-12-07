@@ -298,6 +298,7 @@ STEP_4_METHODS = (
     (runner._Run, "_sent_verdict"),
     (runner._Run, "_send_proven"),
     (runner._Run, "_send_claim"),
+    (runner._Run, "_close_held"),
 )
 """[V2.116] GR-28: the step 4 path's own methods; a step 3 run reaches none of them."""
 

@@ -12,20 +12,22 @@ from typing import Any, NoReturn
 
 import pytest
 
+from steerai.errors import ErrorCode, SteerError
 from steerai.loop2 import runner
 from steerai.loop2.decision import Claim, Decision
 from steerai.loop2.gate_ledger import DispatchClose
 from steerai.loop2.history import ClaimResult, Entered, Proven, ProvenHow
-from steerai.loop2.loop import Step4Outcome, TaskOutcome, observer_scope
+from steerai.loop2.loop import Dispatch, Step4Outcome, TaskOutcome, observer_scope
 from steerai.loop2.record import StartRefusal
 from steerai.loop2.runner import _Run
 from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, send_verdict
 from steerai.loop2.step4_endings import step4_ending
 from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.loop2.wal import V2Ledger
-from steerai.world.watch import HoldRead
+from steerai.world.effects import Observed
+from steerai.world.watch import HoldRead, Watched
 from steerai.world.watch import watch as world_watch
-from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, r2_spy
+from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, on_disk, r2_spy
 from tests.loop2.step4_send_pages import (
     BUBBLE_TEXT,
     OLD,
@@ -411,3 +413,80 @@ def test_tick_closes_a_commit_subgoal_by_the_send_verdict_and_nothing_else(
     subgoal = Subgoal(id="s1", desc="r", params={}, closes="page", commit=commit)
     with pytest.raises(AssertionError):
         run._tick(subgoal, how=how, at=thread_page())
+
+
+# ---- W11 ([V2.172], [V2.176], [V2.186], #561): a kill, a port error, an internal fault -------
+
+
+KILLS = [("watch", "unknown"), ("raw", "delivered"), ("pattern", "delivered"),
+         ("after_raw", "delivered")]  # fmt: skip
+
+
+@pytest.mark.parametrize(("at", "disk"), KILLS)
+def test_a_kill_after_the_dispatch_gives_no_verdict_and_closes_by_the_close_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: str, disk: str
+) -> None:
+    """In the hold (the settle closes it `unknown`, which is the close token of an unread
+    report), at the raw read, at a pattern read, or latched after the reads: no verdict, the
+    kill's own ending, `send_outcome` unknown, the latch set, the record unsettled."""
+    gate = send_gate(tmp_path, kill_on=at)
+    spy = _spied(monkeypatch, gate)
+    run = _run(gate)
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == ("stopped", "killed")
+    assert (spy.calls, run.verdicts) == ([], {})
+    assert outcome.send_outcome == "unknown"
+    assert run.send_latched is True
+    gate.ledger.inner.close()
+    assert [o for _p, o in on_disk(tmp_path)] == [disk]
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+@pytest.mark.parametrize("at", ["raw", "pattern"])
+def test_a_port_error_at_a_verdict_read_gives_no_verdict_and_its_own_ending(
+    tmp_path: Path, at: str
+) -> None:
+    gate = send_gate(tmp_path, raises={at: SteerError(ErrorCode.PERCEPTION_TIMEOUT, "read")})
+    run = _run(gate)
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == (
+        "stopped",
+        f"port_{ErrorCode.PERCEPTION_TIMEOUT.value}",
+    )
+    assert run.verdicts == {}
+    assert outcome.send_outcome == "unknown"
+    assert run.send_latched is True
+    gate.ledger.inner.close()
+    assert [o for _p, o in on_disk(tmp_path)] == ["delivered"]
+
+
+def _fails(*_args: object, **_kw: object) -> NoReturn:
+    raise ValueError("the guard is below the watch's own guard: a wiring fault")
+
+
+@pytest.mark.parametrize("fault", ["read", "verdict", "hold"])
+def test_any_other_fault_is_not_proven_counted_gate_internal_never_a_raise(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    closes = _closes(monkeypatch)
+    gate = send_gate(tmp_path, raises={"raw": RuntimeError("odd")} if fault == "read" else {})
+    if fault == "verdict":
+        monkeypatch.setattr("steerai.loop2.send_judge.send_verdict", _fails)
+    ports = gate.full()
+    if fault == "hold":  # a full hold that is not a `HeldWatch`: a wiring fault of the port
+        plain = ports.watch
+
+        def watch(before: Observed, sent: Dispatch, *, full_hold: bool = False) -> Watched:
+            got = plain(before, sent, full_hold=full_hold)
+            return Watched(got.report, got.after, None, None, got.timed_out)
+
+        ports = dataclasses.replace(ports, watch=watch)
+    run = _Run(_task(), ports)
+    run.outcome = run.go()  # type: ignore[attr-defined]  # kept on the run for the test
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == ("blocked", "send_not_confirmed")
+    assert outcome.gate_internal == 1
+    assert outcome.send_outcome == "dispatched_not_confirmed"
+    assert run.verdicts == {}
+    assert closes == ["delivered"]
+    assert run.send_latched is True
