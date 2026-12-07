@@ -19,9 +19,10 @@ clock, and that the scope Document is still listed. The window list and an outsi
 judged on the full reads only (a poll report always has `windows` unread); the landmark test,
 the evidence and the composer rule on the final full read only.
 
-[V2.183] (1): v1's appeared-template is anchored at the THREAD CONTAINER (the parent of the
-outermost evidence, above any new unnamed wrapper), which must have been in the before, still
-hold something it held then, not hold the sent field, and sit in the recorded landmark; inside
+[V2.183] (1): v1's appeared-template is anchored at the THREAD CONTAINER (the nearest
+ancestor of the outermost evidence listed in the before, through at most one new unnamed Group:
+[V2.186]), which must still hold something it held then, not hold the sent field, and sit in
+the recorded landmark; inside
 it T1's rules hold unchanged, so a flat thread (a label after the bubble in the same container)
 is still `scope_shifted`. Outside it only the extra-effect rule applies, on every read.
 RECORDED LIMITS of that: outside the container an element that VANISHED, a REORDERED list, an
@@ -291,7 +292,7 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     evidence = tuple(e.runtime_id for e in picked.elements)
     tokens.extend(picked.tokens)
     tokens.extend(_report(final, picked.elements, acted))
-    container, refused = _container(record.before, final.seen, picked.elements, sent, document)
+    container, refused = _container(record.before, final.seen, picked.elements, sent)
     tokens.extend(refused)
     if container is not None and not refused:
         tokens.extend(
@@ -468,14 +469,15 @@ def _container(
     final: Observed,
     evidence: Sequence[Element],
     sent: Sent,
-    document: RuntimeId,
 ) -> tuple[RuntimeId | None, list[Reason]]:
-    """[V2.183] (1): the thread container, the parent of the outermost evidence elements (those
-    not under another evidence element), and the conditions it must meet on the final read.
-    The parent is taken above any NEW UNNAMED ancestors: a bubble that is an unnamed Group with
-    a Text child ([V2.183] (6)) has the Text as its evidence, and that Group is part of the
-    appearance, not the thread; a new NAMED ancestor (a named day separator, a named live
-    region) is the container and is new. One container for all evidence (`evidence_split`); it
+    """[V2.183] (1) as read by [V2.186]: the thread container, the nearest ancestor of the
+    outermost evidence elements (those not under another evidence element) that was listed in
+    the before, passing through AT MOST ONE new, unnamed Group: a bubble that is an unnamed
+    Group with a Text child ([V2.183] (6)) has the Text as its evidence, and that Group is the
+    bubble's own wrapper. A second new ancestor, or a new one that is named or of another role
+    (a named day separator, a ListItem or Custom wrapper), is `container_not_in_before`.
+    RECORDED LIMIT: a new unnamed Group holding only the span inside an existing thread cannot
+    be told from a bubble, and proves. One container for all evidence (`evidence_split`); it
     was listed in the before (`container_not_in_before`); something it held in the before is
     still listed (`container_held_nothing`); it does not hold the sent field on the before or
     the final read (`container_holds_field`); it is the recorded landmark or inside it
@@ -492,7 +494,7 @@ def _container(
             _inside(element, by_id, other.runtime_id) for other in evidence if other is not element
         ):
             continue
-        parent = _thread(element, by_id, was, document)
+        parent = _thread(element, by_id, was)
         if parent is None:
             return None, ["container_not_in_before"]
         found[parent.runtime_id] = parent
@@ -516,20 +518,22 @@ def _container(
     return container.runtime_id, tokens
 
 
-def _thread(
-    element: Element, by_id: dict[int, Element], was: set[RuntimeId], document: RuntimeId
-) -> Element | None:
-    """The parent of `element` above any new unnamed ancestors (see `_container`); None when
-    there is none."""
-    node = by_id.get(element.parent_id) if element.parent_id is not None else None
-    while (
-        node is not None
-        and node.runtime_id != document
-        and node.runtime_id not in was
-        and not comparable(node.name)
-    ):
-        node = by_id.get(node.parent_id) if node.parent_id is not None else None
+def _thread(element: Element, by_id: dict[int, Element], was: set[RuntimeId]) -> Element | None:
+    """[V2.186]: the nearest ancestor of `element` listed in the before, passing through AT MOST
+    ONE new, unnamed Group (the bubble's own wrapper); None when the first new ancestor is named
+    or of another role, when a second ancestor is new, or when there is no parent."""
+    node = _parent(element, by_id)
+    if node is not None and node.runtime_id not in was:
+        if node.role != "Group" or comparable(node.name):
+            return None
+        node = _parent(node, by_id)
+    if node is None or node.runtime_id not in was:
+        return None
     return node
+
+
+def _parent(element: Element, by_id: dict[int, Element]) -> Element | None:
+    return None if element.parent_id is None else by_id.get(element.parent_id)
 
 
 def _held(before: Snapshot, after: Snapshot, container: RuntimeId) -> bool:

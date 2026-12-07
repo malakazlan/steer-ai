@@ -729,6 +729,49 @@ def test_a_new_day_separator_around_the_bubble_is_not_proven(
     assert token in result.tokens
 
 
+@pytest.mark.parametrize(
+    "wrappers",
+    [
+        (("Group", ""), ("Group", "")),
+        (("ListItem", ""),),
+        (("Custom", ""),),
+        (("Group", "Bubble"),),
+        (("Group", ""), ("Group", ""), ("Group", "")),
+    ],
+    ids=["two_unnamed_groups", "unnamed_listitem", "unnamed_custom", "named_group", "three_groups"],
+)
+def test_the_walk_up_passes_at_most_one_new_unnamed_group(
+    wrappers: tuple[tuple[str, str], ...],
+) -> None:
+    """[V2.186]: the container is the nearest ancestor listed in the before, passing through AT
+    MOST ONE new, unnamed Group (the bubble's own wrapper); a second new ancestor, or a new one
+    that is named or of another role, is `container_not_in_before`."""
+    rows: list[Row] = []
+    parent = "thread"
+    for depth, (role, name) in enumerate(wrappers):
+        key = f"w{depth}"
+        rows.append((key, role, name, (7, 110 + depth), parent))
+        parent = key
+    rows.append(("wt", "Text", "ok thanks", (7, 120), parent))
+    result = judge_on(
+        BEFORE, build(page(rows, hint=HINT_BACK), taken_at=5.0), patterns=clear((7, 120))
+    )
+    assert not result.proven
+    assert "container_not_in_before" in result.tokens
+
+
+def test_an_unnamed_separator_group_around_the_bubbles_group_is_not_proven() -> None:
+    wrapped = (
+        ("day", "Group", "", (7, 98), "thread"),
+        ("b3", "Group", "", (7, 30), "day"),
+        ("t3", "Text", "ok thanks", (7, 31), "b3"),
+    )
+    result = judge_on(BEFORE, build(page(wrapped, hint=HINT_BACK), taken_at=5.0))
+    assert result == SendVerdict(
+        proven=False, tokens=("container_not_in_before",), evidence=((7, 31),)
+    )
+
+
 def test_a_thread_container_gone_on_a_mid_hold_read_is_not_proven() -> None:
     rows = [(k, r, n, (7, 100) if rid == (7, 3) else rid, p) for k, r, n, rid, p in page(BUBBLE)]
     mid = build(rows, taken_at=1.0)
