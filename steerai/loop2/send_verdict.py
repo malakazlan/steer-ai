@@ -46,7 +46,9 @@ RECORDED LIMITS ([V2.188]), in plain words:
   the evidence's descendants, and the status sits beside the Text under the bubble's Group. A
   NAMED mark is an extra effect; a failed bubble that becomes activatable inside the hold is
   caught by the pattern read; nothing catches a failure shown only after the hold. Hence the
-  outcome says the text appeared, never that it was delivered.
+  outcome says the text appeared, never that it was delivered. Real-site sends stay behind the
+  loopback guard of [V2.181] until the send-shape probe has measured how real applications mark
+  pending and failed messages.
 - SV-03, SV-12: equal text from a source that is not the send proves (the other party sending
   the same short message inside the hold; a counter showing the same digits): the verdict cannot
   tell authorship. Short spans make it likelier.
@@ -171,10 +173,10 @@ passed through: `unstable` is a final read that was unstable, still growing or s
 the guard ([V2.172] (1)), `no_match` no qualifying evidence on the final read, `evaluate_failed`
 a template T1 could not build; T1's reasons come through `claims._template` unchanged."""
 INTERACTIVE: Final = ("invoke", "toggle", "selection", "expand", "value")
+"""[V2.104] (2), [V2.172] (3): the patterns an evidence element must not support."""
 MIN_GUARD_MS: Final = round(SUBMIT_GUARD_S * 1000)
 """[V2.188] SV-06: the lowest guard the verdict accepts, the watch's own; a lower one is a wiring
 fault and raises, as a malformed input does."""
-"""[V2.104] (2), [V2.172] (3): the patterns an evidence element must not support."""
 
 
 @dataclass(frozen=True)
