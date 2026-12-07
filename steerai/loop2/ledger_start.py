@@ -1,20 +1,25 @@
 """The live start of step 4's write-ahead ledger (packet 4c.5 A2, D1; [V2.103] Q3, [V2.135]
 Q13, [V2.180] Q6, [V2.181] (4), [V2.184] (3)).
 
-`open_ledger` runs `wal.start` under the root: `%LOCALAPPDATA%\\steer\\v2ledger` unless a test
-built the run with its own (`LedgerStart.root`; no flag and no config sets it). The default is
-read from the LOCALAPPDATA variable, so that variable moves it: the hole [V2.191] (1) rules
-closed with the known-folder call, which is not built here because the call was measured to
-follow the USERPROFILE variable (see the PR). The codec is the ledger's default, DPAPI:
-nothing here can choose another (G1). The marker for the final line is read from the root the
-ledger actually opened, compared by the folder's identity, never from whether a root was given.
-Any OS error on the way, a path's resolution included, is `wal_unavailable` with its context
-dropped ([V2.191] (2)).
+`open_ledger` runs `wal.start` under the root: `<profile local app data>/steer/v2ledger` unless
+a test built the run with its own (`LedgerStart.root`; no flag, no variable and no config sets
+it). [V2.195]: the profile's folder is the known-folder read WITH the default-path flag
+(`steerai.platform.known_folder`), and the default root exists only when three reads name the
+same physical folder: that read, the same call with no flag, and the LOCALAPPDATA variable when
+it is set (unset is no disagreement; set but empty or relative is). Any disagreement, or a failed
+read, refuses `ledger_root_unset`: the process's environment, or a redirection of the folder,
+differs from the profile's default, and step 4 does not start there. That the flagged read
+ignores the environment is measured (the call with no flag follows USERPROFILE), not
+documented: see `known_folder`. The reads sit behind `READS` so the tests fake them. The codec
+is the ledger's default, DPAPI: nothing here can choose another (G1). The marker for the final
+line compares the root the ledger actually opened, by the folder's identity, with the
+default-path read, never with whether a root was given. Any OS error on the way, a path's
+resolution included, is `wal_unavailable` with its context dropped ([V2.191] (2)).
 
 A start that cannot go is a `LedgerStartError`, a blocked start whose message is its closed
 token: `unsettled_action` with the refusal's verb (a closed set: replay checks it); the
 ledger's own `WalError` token (its detail can quote an OS error naming the file, so only the
-token is kept); `ledger_root_unset` when LOCALAPPDATA is unset or not an absolute path. The
+token is kept); `ledger_root_unset` when the reads of the default root disagree or fail. The
 refusal's role is not written: the ledger accepts any short text there (wal.py `_written`), so
 it is not closed at its source.
 """
@@ -22,6 +27,7 @@ it is not closed at its source.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal, cast, get_args
@@ -31,6 +37,7 @@ from steerai.loop2 import wal
 from steerai.loop2.decision import Verb
 from steerai.loop2.record import StartRefusal
 from steerai.loop2.wal import V2Ledger, WalError, WalToken
+from steerai.platform import known_folder
 
 LEDGER_DIRS: Final = ("steer", "v2ledger")
 """[V2.103] Q3: the default root, under LOCALAPPDATA."""
@@ -73,13 +80,50 @@ class OpenedLedger:
     marker: LedgerRoot
 
 
-def default_root() -> Path | None:
-    """`%LOCALAPPDATA%\\steer\\v2ledger`; None when LOCALAPPDATA is unset or not absolute (never
-    the working directory)."""
-    base = os.environ.get("LOCALAPPDATA")
-    if not base or not Path(base).is_absolute():
+@dataclass(frozen=True)
+class FolderReads:
+    """[V2.195]: the three reads of the profile's local application data folder."""
+
+    default_path: Callable[[], Path | None]
+    plain: Callable[[], Path | None]
+    variable: Callable[[], str | None]
+
+
+def product_reads() -> FolderReads:
+    """The known-folder call with the default-path flag, the same call with no flag, and the
+    LOCALAPPDATA variable."""
+    return FolderReads(
+        default_path=lambda: known_folder.local_app_data(known_folder.KF_FLAG_DEFAULT_PATH),
+        plain=lambda: known_folder.local_app_data(known_folder.KF_FLAG_DEFAULT),
+        variable=lambda: os.environ.get("LOCALAPPDATA"),
+    )
+
+
+READS: FolderReads = product_reads()
+"""Replaced only by tests (monkeypatch), so they never read the real profile."""
+
+
+def _profile_folder() -> Path | None:
+    """The default-path read, when the plain read and a set LOCALAPPDATA name the same folder;
+    else None (a failed read, a disagreement, or a comparison that cannot be made)."""
+    default, plain = READS.default_path(), READS.plain()
+    if default is None or plain is None or not default.is_absolute():
         return None
-    return Path(base).joinpath(*LEDGER_DIRS)
+    variable = READS.variable()
+    if variable is not None and (not variable or not Path(variable).is_absolute()):
+        return None
+    try:
+        agree = _same(plain, default) and (variable is None or _same(Path(variable), default))
+    except OSError:  # cannot tell: no default root
+        return None
+    return default if agree else None
+
+
+def default_root() -> Path | None:
+    """`<profile local app data>/steer/v2ledger` when the three reads agree ([V2.195]); None
+    otherwise, and off Windows (never the working directory)."""
+    base = _profile_folder()
+    return None if base is None else base.joinpath(*LEDGER_DIRS)
 
 
 def _same(left: Path, right: Path) -> bool:
@@ -92,8 +136,10 @@ def _same(left: Path, right: Path) -> bool:
 
 
 def marker_of(root: Path) -> LedgerRoot:
-    """`default` when `root` is the default root, else `override` ([V2.184] (3))."""
-    default = default_root()
+    """`default` when `root` is the default-path read's ledger folder, else `override`
+    ([V2.184] (3), [V2.195])."""
+    base = READS.default_path()
+    default = None if base is None else base.joinpath(*LEDGER_DIRS)
     return "default" if default is not None and _same(root, default) else "override"
 
 

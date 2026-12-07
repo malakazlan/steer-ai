@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, get_args
@@ -39,7 +40,7 @@ from steerai.loop2.ledger_start import (
 from steerai.loop2.live_world import LIVE_STEPS, LiveConfig, LiveWorld
 from steerai.loop2.record import StartRefusal
 from steerai.loop2.wal import WalError, clear, ledger_path
-from steerai.platform import dpapi
+from steerai.platform import dpapi, known_folder
 from steerai.run import EXIT_BLOCKED
 from tests.loop2.test_cli_v2 import Run
 from tests.loop2.test_live_world import Platform, _config
@@ -53,13 +54,35 @@ CANARY = "qzledgercanaryqz"
 """In every root a test passes: the path must never reach a line, a note or a trace."""
 
 
-@pytest.fixture(autouse=True)
-def appdata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """LOCALAPPDATA under the test's own directory: the real ledger root is never touched."""
+@dataclass
+class Folders:
+    """The two known-folder reads, faked; the variable is read from the (test's) environment."""
+
+    default: Path | None
+    plain: Path | None
+
+
+@pytest.fixture
+def folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Folders:
+    """[V2.195]: the default-path read, the plain read and LOCALAPPDATA all name a folder under
+    the test's own directory: the real ledger root is never read or touched."""
     base = tmp_path / f"{CANARY}-appdata"
     base.mkdir()
     monkeypatch.setenv("LOCALAPPDATA", str(base))
-    return base
+    fake = Folders(default=base, plain=base)
+    reads = ledger_start.FolderReads(
+        default_path=lambda: fake.default,
+        plain=lambda: fake.plain,
+        variable=ledger_start.READS.variable,
+    )
+    monkeypatch.setattr(ledger_start, "READS", reads)
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def appdata(folders: Folders) -> Path:
+    assert folders.default is not None
+    return folders.default
 
 
 @pytest.fixture(autouse=True)
@@ -111,18 +134,13 @@ def _root_free(root: Path) -> bool:
 # ---- the root and the marker ([V2.103] Q3, [V2.180] Q6, [V2.184] (3)) ------------------------
 
 
-def test_the_default_root_is_under_localappdata(appdata: Path) -> None:
+def test_the_default_root_is_the_profiles_folder_when_all_three_reads_agree(
+    appdata: Path,
+) -> None:
     assert default_root() == _default(appdata)
 
 
-@pytest.mark.parametrize("value", [None, "", "relative\\steer"])
-def test_no_usable_localappdata_is_a_closed_refusal(
-    monkeypatch: pytest.MonkeyPatch, value: str | None
-) -> None:
-    if value is None:
-        monkeypatch.delenv("LOCALAPPDATA")
-    else:
-        monkeypatch.setenv("LOCALAPPDATA", value)
+def _refused_unset() -> None:
     assert default_root() is None
     with pytest.raises(LedgerStartError) as refused:
         open_ledger("t-1", LedgerStart())
@@ -130,12 +148,108 @@ def test_no_usable_localappdata_is_a_closed_refusal(
     assert refused.value.code is ErrorCode.GATE_BLOCKED
 
 
+@pytest.mark.parametrize("value", ["", "relative\\steer", "elsewhere"])
+def test_a_localappdata_that_disagrees_refuses(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, value: str
+) -> None:
+    if value == "elsewhere":
+        other = tmp_path / "elsewhere"
+        other.mkdir()
+        value = str(other)
+    monkeypatch.setenv("LOCALAPPDATA", value)
+    _refused_unset()
+
+
+def test_an_unset_localappdata_is_no_disagreement(
+    monkeypatch: pytest.MonkeyPatch, appdata: Path
+) -> None:
+    monkeypatch.delenv("LOCALAPPDATA")
+    assert default_root() == _default(appdata)
+
+
+def test_the_plain_read_that_follows_userprofile_refuses(folders: Folders, tmp_path: Path) -> None:
+    """The measured case: the call with no flag follows USERPROFILE."""
+    moved = tmp_path / "profile" / "AppData" / "Local"
+    moved.mkdir(parents=True)
+    folders.plain = moved
+    _refused_unset()
+
+
+@pytest.mark.parametrize("which", ["default", "plain"])
+def test_a_failed_known_folder_read_refuses(folders: Folders, which: str) -> None:
+    setattr(folders, which, None)
+    _refused_unset()
+
+
+def test_a_relative_known_folder_read_refuses(folders: Folders) -> None:
+    folders.default = folders.plain = Path("relative")
+    _refused_unset()
+
+
+def test_another_spelling_of_the_same_folder_agrees(
+    monkeypatch: pytest.MonkeyPatch, folders: Folders, appdata: Path
+) -> None:
+    folders.plain = appdata / ".." / appdata.name
+    monkeypatch.setenv("LOCALAPPDATA", str(appdata) + os.sep)
+    assert default_root() == _default(appdata)
+
+
+def test_a_comparison_that_cannot_be_made_refuses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object) -> bool:
+        raise PermissionError(13, "denied")
+
+    monkeypatch.setattr(ledger_start, "_same", fail)
+    _refused_unset()
+
+
+def test_the_marker_compares_against_the_default_path_read_only(
+    monkeypatch: pytest.MonkeyPatch, appdata: Path
+) -> None:
+    """With LOCALAPPDATA elsewhere the start refuses, but a ledger the default-path read
+    names is still `default`, and the variable's folder is not."""
+    other = appdata.parent / "elsewhere"
+    monkeypatch.setenv("LOCALAPPDATA", str(other))
+    assert marker_of(_default(appdata)) == "default"
+    assert marker_of(other / "steer" / "v2ledger") == "override"
+
+
+def test_off_windows_or_unread_the_reader_returns_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(known_folder, "sys", SimpleNamespace(platform="linux"))
+    assert known_folder.local_app_data(known_folder.KF_FLAG_DEFAULT_PATH) is None
+    assert known_folder.local_app_data(0) is None
+
+
+def test_the_product_reads_are_the_known_folder_with_and_without_the_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[int] = []
+
+    def read(flags: int) -> Path | None:
+        calls.append(flags)
+        return None
+
+    monkeypatch.setattr(known_folder, "local_app_data", read)
+    reads = ledger_start.product_reads()
+    reads.default_path()
+    reads.plain()
+    assert calls == [known_folder.KF_FLAG_DEFAULT_PATH, 0]
+    monkeypatch.setenv("LOCALAPPDATA", "x")
+    assert reads.variable() == "x"
+    monkeypatch.delenv("LOCALAPPDATA")
+    assert reads.variable() is None
+
+
 def test_a_root_that_cannot_be_created_is_a_closed_refusal(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, folders: Folders
 ) -> None:
     blocker = tmp_path / f"{CANARY}-file"
     blocker.write_bytes(b"")
     monkeypatch.setenv("LOCALAPPDATA", str(blocker))  # a file: no directory can be made in it
+    folders.default = folders.plain = blocker
     with pytest.raises(LedgerStartError) as refused:
         open_ledger("t-1", LedgerStart())
     assert refused.value.message == "wal_unavailable"
@@ -767,11 +881,11 @@ def test_a_ledger_error_is_a_blocked_line_with_its_own_token(
         holder.close()
 
 
-def test_an_unset_localappdata_is_a_blocked_line(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_reads_that_disagree_are_a_blocked_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, folders: Folders
 ) -> None:
     run = _ledger_run(monkeypatch, tmp_path, None)
-    monkeypatch.delenv("LOCALAPPDATA")
+    folders.plain = None
     assert run("--task-id", "t-unset") == EXIT_BLOCKED
     assert run.result()["detail"] == "ledger_root_unset"
     assert "Traceback" not in run.stderr.getvalue()
