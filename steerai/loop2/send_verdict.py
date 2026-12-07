@@ -78,6 +78,7 @@ VerdictToken = Literal[
     "report_unclean",
     "report_disagrees",
     "composer_gone",
+    "evidence_gone",
     "evidence_split",
     "container_not_in_before",
     "container_gone",
@@ -93,7 +94,9 @@ final full read came before the guard (or the watch did not time out, [V2.176]);
 cause, O9); `report_disagrees`, the final report reads nothing or only weak changes while an
 evidence element lies outside the region the observer exempted around the acted element
 ([V2.183] (2)); `composer_gone`, the sent field is not listed on the final read (counted apart from
-an unread value; it comes with `composer_unreadable`). [V2.183] (1), the thread container
+an unread value; it comes with `composer_unreadable`); `evidence_gone`, an evidence element
+listed on one read of the hold is missing from a later one (detached and attached again under
+its id, [V2.188] SV-10). [V2.183] (1), the thread container
 (`_container`): `evidence_split`, the evidence sits under more than one container;
 `container_not_in_before`, the container is not listed in the record's before;
 `container_gone`, it is not listed on some read of the hold; `container_held_nothing`, nothing
@@ -335,6 +338,7 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
                 cleared=cleared,
             )
         )
+    tokens.extend(_steady(held, evidence))
     tokens.extend(_composer(final.seen.snapshot, sent.field, raw))
     if tokens:
         return SendVerdict(False, tuple(dict.fromkeys(tokens)), evidence)
@@ -610,6 +614,17 @@ def _extra(  # noqa: PLR0913 - one read of the hold and the facts it is judged o
         return back and _inside(element, by_id, sent.field)
 
     return new_named(snapshot, before, document, exempt)
+
+
+def _steady(held: HeldWatch, evidence: Sequence[RuntimeId]) -> list[Reason]:
+    """[V2.188] SV-10: once an evidence element is listed on a read of the hold, it is listed on
+    every later read (`evidence_gone` otherwise)."""
+    for rid in evidence:
+        listed = [any(e.runtime_id == rid for e in r.seen.snapshot.elements) for r in held.reads]
+        first = listed.index(True) if True in listed else len(listed)
+        if not all(listed[first:]):
+            return ["evidence_gone"]
+    return []
 
 
 def _composer(after: Snapshot, field: RuntimeId, raw: RawValueRead) -> list[Reason]:

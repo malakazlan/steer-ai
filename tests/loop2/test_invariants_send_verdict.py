@@ -1146,3 +1146,22 @@ def test_a_pattern_read_of_another_identity_is_unread(changes: dict[str, object]
     result = judge(hold_on(AFTER), patterns={(7, 31): read})
     assert result.evidence == ()
     assert not result.proven
+
+
+# ---- [V2.188] SV-10: evidence once seen stays listed ----------------------------------------
+
+
+@pytest.mark.parametrize("tier", ["poll", "full"])
+def test_evidence_detached_and_attached_again_under_its_id_is_not_proven(tier: Tier) -> None:
+    seen = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
+    gone = build(page(hint=HINT_BACK), taken_at=2.0)
+    read = poll_tier(gone) if tier == "poll" else full(gone)
+    hold = hold_on(AFTER, ("poll", poll_tier(seen), 1000), (tier, read, 2000))
+    result = judge(hold)
+    assert not result.proven
+    assert "evidence_gone" in result.tokens
+
+
+def test_evidence_that_arrives_late_in_the_hold_proves() -> None:
+    early = build(page(hint=HINT_BACK), taken_at=1.0)
+    assert judge(hold_on(AFTER, ("poll", poll_tier(early), 1000))).proven
