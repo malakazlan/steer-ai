@@ -491,14 +491,17 @@ def test_the_step_4_counts_are_on_step_4s_final_line_only() -> None:
                          submitted_unread=1, claims_ended=3)  # fmt: skip
     budgets = task().budgets
     assert "step4" not in cli._result(plain, budgets, {})
-    assert cli._result(step4, budgets, {})["step4"] == {
-        "withheld": {"typed_words": 2},
-        "selectable_cited": {"TreeItem": 1},
-        "submitted_unread": 1,
-        "claims_ended": 3,
-        "partial_matches": 0,
-        "not_settled": 0,
-    }
+    assert (
+        cli._result(step4, budgets, {})["step4"].items()
+        >= {
+            "withheld": {"typed_words": 2},
+            "selectable_cited": {"TreeItem": 1},
+            "submitted_unread": 1,
+            "claims_ended": 3,
+            "partial_matches": 0,
+            "not_settled": 0,
+        }.items()
+    )  # 4c.5: every step 4 field (test_step4_final_line.py)
 
 
 # ---- #525 review ------------------------------------------------------------------------------
