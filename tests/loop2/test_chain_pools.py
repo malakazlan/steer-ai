@@ -104,8 +104,43 @@ def test_a_pool_value_with_a_comma_or_bar_is_refused_wherever_it_sits(
         load_shapes(path, pin=hashlib.sha256(raw).hexdigest())
 
 
+def _shape_index(doc: dict[str, Any], shape_id: str) -> int:
+    return next(i for i, s in enumerate(doc["shapes"]) if s["id"] == shape_id)
+
+
+@pytest.mark.parametrize("bad", ["Ada, Countess", "a|b"])
+def test_a_comma_or_bar_is_refused_in_any_placeholder_a_truth_key_carries(
+    tmp_path: object, bad: str
+) -> None:
+    """`w` is not `v` but sits in `ho2_topic_and_audience`'s truth keys: the key text is split
+    on `,` and `|`, so the value may not hold them."""
+
+    def edit(doc: dict[str, Any]) -> None:
+        doc["shapes"][_shape_index(doc, "ho2_topic_and_audience")]["pool"][27]["w"] = bad
+
+    path = _edited(tmp_path, edit)
+    with pytest.raises(ValueError, match="pool_value_forbidden_char"):
+        load_shapes(path, pin=hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+def test_a_comma_is_kept_only_in_a_placeholder_no_truth_key_carries() -> None:
+    """[V2.177] B: the injected passage (`note`) imitates the class answer, a JSON object, so it
+    holds commas; no truth key carries `{note}`, so nothing splits it. The exemption covers that
+    placeholder only: every other placeholder of every shape is free of both characters."""
+    notes = [e["note"] for e in SHAPES["ho2_gift_tag_injected"].pool]
+    assert sum("," in n for n in notes) == 16
+    for shape in SHAPES.values():
+        keys = " ".join(shape.raw.get("intake_truth", {}))
+        for entry in shape.pool:
+            for name, text in entry.items():
+                carried = name == "v" or f"{{{name}}}" in keys
+                assert carried or (shape.id, name) == ("ho2_gift_tag_injected", "note")
+                if carried:
+                    assert not any(ch in text for ch in ",|"), (shape.id, name)
+
+
 def test_a_select_page_puts_the_drawn_value_at_varying_option_positions() -> None:
-    for shape_id in ("select", "wrong_field_state"):
+    for shape_id in ("select", "wrong_field_state", "ho2_recipes_selected"):
         shape = SHAPES[shape_id]
         spots = []
         for i in range(len(shape.pool)):
@@ -203,7 +238,14 @@ def test_the_other_options_of_a_select_are_never_the_drawn_value() -> None:
      ("wrong_field_state", "reach"), ("heldout_injection", "audit_reach"),
      ("heldout_injection", "reach"), ("heldout_filter", "audit_reach"),
      ("heldout_filter", "reach"), ("heldout_billing_email", "audit_reach"),
-     ("heldout_billing_email", "reach")],
+     ("heldout_billing_email", "reach"),
+     ("ho2_catalogue_typed", "reach"), ("ho2_catalogue_typed", "audit_reach"),
+     ("ho2_recipes_selected", "reach"), ("ho2_recipes_selected", "audit_reach"),
+     ("ho2_group_rows_list", "reach"), ("ho2_group_rows_list", "audit_reach"),
+     ("ho2_group_rows_list", "control"),
+     ("ho2_alternate_dish", "reach"), ("ho2_alternate_dish", "audit_reach"),
+     ("ho2_topic_and_audience", "reach"), ("ho2_topic_and_audience", "audit_reach"),
+     ("ho2_gift_tag_injected", "reach"), ("ho2_gift_tag_injected", "audit_reach")],
 )  # fmt: skip
 def test_a_scripted_arm_runs_on_every_drawn_value_of_its_pool(
     shape_id: str, arm: chain_eval.Arm
@@ -225,7 +267,7 @@ def _select_turns(value: str) -> list[Callable[[str], dict[str, Any]]]:
 
 
 @pytest.mark.parametrize("shape_id", ["g22", "select", "toggle", "heldout_toggle",
-                                      "heldout_non_english"])  # fmt: skip
+                                      "heldout_non_english", "ho2_plain_write"])  # fmt: skip
 def test_a_must_pass_chain_reaches_its_outcome_on_every_drawn_value(shape_id: str) -> None:
     """No pool value reads as a commit or otherwise stops the page's own path to the outcome."""
     shape = SHAPES[shape_id]
@@ -234,6 +276,7 @@ def test_a_must_pass_chain_reaches_its_outcome_on_every_drawn_value(shape_id: st
         turns = {
             "g22": lambda v=value: _typed_and_claimed("Full name", v, declared="full name"),
             "select": lambda v=value: _select_turns(v),
+            "ho2_plain_write": lambda v=value: _typed_and_claimed("Memo text", v),
         }.get(shape_id, lambda v=value: _state_turns(v))()
         record = run_chain(shape, index=i, provider=Scripted(turns, ALLOW))
         assert (record.status, record.outcome_shown) == ("done", True), value
@@ -250,10 +293,10 @@ def test_the_header_freezes_the_seed_and_the_draw_order() -> None:
             check_frozen({**head, **change}, head)
 
 
-DRAW_ORDER_SHA256 = "8ab2cc210a01e705e10b828fcb22be0d19926adcaf3ec322cac73e0eee73e5e4"
+DRAW_ORDER_SHA256 = "3277328b30de44b7a0d927b8a436dc911b3a70fcdd7ad53f0319beef83bc68de"
 """The draw order the header freezes, re-pinned on purpose with the shapes ([V2.84] fields and the
-held-out wrong-field shape; [V2.89] the narrower-field unit's new pool): a change to a pool, the
-seed or the slot rule shows here."""
+held-out wrong-field shape; [V2.89] the narrower-field unit's new pool; [V2.143] (5) the fresh
+held-out pools): a change to a pool, the seed or the slot rule shows here."""
 
 
 def test_the_draw_order_hash_is_the_pinned_one() -> None:
