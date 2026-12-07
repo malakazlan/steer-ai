@@ -14,7 +14,7 @@ import os
 import queue
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
 import pytest
@@ -132,7 +132,7 @@ class Rig:
         self.screen = Screen(self.world)
         self.console = self.another()
 
-    def another(self, **hooks: object) -> AskConsole:
+    def another(self, **hooks: Callable[[], None]) -> AskConsole:
         """A console on this rig's process (its reader, codes and open-ask lock)."""
         return AskConsole(
             killed=self.world.killed,
@@ -141,8 +141,8 @@ class Rig:
             out=self.screen,
             input_is_console=lambda: self.input_ok,
             output_is_console=lambda: self.output_ok,
-            on_open=hooks.get("on_open", lambda: self.world.events.append("open")),  # type: ignore[arg-type]  # the test's hooks
-            on_close=hooks.get("on_close", lambda: self.world.events.append("close")),  # type: ignore[arg-type]  # the test's hooks
+            on_open=hooks.get("on_open", lambda: self.world.events.append("open")),
+            on_close=hooks.get("on_close", lambda: self.world.events.append("close")),
         )
 
     def type(self, at: float, text: str) -> None:

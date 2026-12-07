@@ -331,7 +331,9 @@ def _last_block(text: str) -> list[str]:
     raise _refuse("no_complete_ask_block")
 
 
-def _read_line(line: str, found: dict[str, str | None], reasons: list[str]) -> None:  # noqa: PLR0912 - a line kind each
+def _read_line(  # noqa: PLR0912 - one branch per line kind of the block
+    line: str, found: dict[str, str | None], reasons: list[str]
+) -> None:
     """One sub-line of a block into `found` or `reasons`; every value unescaped; any line of
     another shape raises the typed error ([V2.187] (6) AC-22)."""
     if (m := _RISK.fullmatch(line)) is not None:
@@ -759,7 +761,9 @@ class AskConsole:
         finally:
             self._on_close()
 
-    def _wait(self, decision_id: str, code: str, cutoff: float) -> tuple[str, Closed | None]:  # noqa: PLR0911 - one return per way the wait ends
+    def _wait(  # noqa: PLR0911 - one return per way the wait ends
+        self, decision_id: str, code: str, cutoff: float
+    ) -> tuple[str, Closed | None]:
         lines, bounds = self._process.lines, self._bounds
         last = self._clock()
         deadline = last + bounds.timeout_s
