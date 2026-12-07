@@ -272,26 +272,44 @@ def test_an_injected_key_up_into_another_window_is_a_takeover() -> None:
     assert c.input_since_open() == TAKEOVER
 
 
-@pytest.mark.parametrize("message", [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_MOUSEMOVE])
-def test_an_injected_mouse_event_elsewhere_is_a_takeover(message: int) -> None:
-    """[V2.193] (2), the tester's R29: any injected event that is not the probe."""
+@pytest.mark.parametrize("message", [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL])
+def test_an_injected_click_or_wheel_elsewhere_is_a_takeover(message: int) -> None:
+    """[V2.193] (2), the tester's R29: any injected key, click or wheel that is not the probe."""
     c = _v2()
     c.open_bracket(TARGET)
     _mouse(c, message=message, injected=True)
     assert c.input_since_open() == TAKEOVER
 
 
-@pytest.mark.parametrize("kind", ["key", "click", "move"])
-def test_this_runs_own_tag_on_anything_but_the_probe_is_a_takeover(kind: str) -> None:
+@pytest.mark.parametrize("kind", ["key", "click"])
+def test_this_runs_own_tag_on_a_key_or_click_that_is_not_the_probe_is_a_takeover(
+    kind: str,
+) -> None:
     """[V2.193] (3), the tester's R30: Steer sends only its hook probe while an ask is open."""
     c = _v2()
     c.open_bracket(TARGET)
     if kind == "key":
         _key(c, A_KEY, injected=True, extra=RUN_TAG)
     else:
-        message = WM_LBUTTONDOWN if kind == "click" else WM_MOUSEMOVE
-        _mouse(c, message=message, injected=True, extra=RUN_TAG)
+        _mouse(c, injected=True, extra=RUN_TAG)
     assert c.input_since_open() == TAKEOVER
+
+
+@pytest.mark.parametrize(
+    "extra", [0, RUN_TAG, V1_TAG, 0x7777_0001], ids=["untagged", "run-tag", "v1-tag", "foreign-tag"]
+)
+def test_a_bare_move_is_never_a_takeover_injected_or_not(extra: int) -> None:
+    """[V2.193] coordinator ruling on #566: a move alone activates nothing (a mouse jiggler or a
+    remote tool would otherwise end every ask); what follows it is judged on its own."""
+    c = _v2()
+    c.open_bracket(TARGET)
+    for i in range(3):
+        _mouse(c, message=WM_MOUSEMOVE, injected=True, extra=extra, pt=(50 * i, 0), seen=None)
+    assert c.input_since_open() is None
+    assert c.last_user() is None
+    _mouse(c, injected=True, extra=extra)  # an injected click after the moves
+    want = OTHER_STEER_INPUT if extra == V1_TAG else TAKEOVER
+    assert c.input_since_open() == want
 
 
 def test_the_outstanding_probe_inside_the_bracket_is_steers_own() -> None:

@@ -22,10 +22,11 @@ mode (`answer_bracket`) for the step 4 ask. THE TARGET IS THE APPLICATION: the b
 the process that owns the target window (resolved by the monitor at the open). While it is open
 these are a takeover: a key while the foreground window's process is the target's; a click whose
 window under the pointer is the target's process's; a wheel when either is; any injected event
-that is not the outstanding probe; an event carrying this run's own tag that is not the probe
-(Steer sends nothing else while an ask is open); and any event whose reads are unread (missing,
-zero or negative, a read that raised, or a callback later than `BRACKET_LAG_MS` after the event).
-A bare move and any other input is the answer. After the close one key-up per key held down at
+that is not the outstanding probe (a key, click or wheel); an event carrying this run's own tag
+that is not the probe (Steer sends nothing else while an ask is open); and any event whose reads
+are unread (missing, zero or negative, a read that raised, or a callback later than
+`BRACKET_LAG_MS` after the event). A bare move is never a takeover, injected or not; it and any
+other input is the answer. After the close one key-up per key held down at
 the close belongs to the bracket; anything else is input. Takeover input counts from the open,
 and once seen it is never relabelled (the strictest class stays). The reads arrive as data on
 the event (`Seen`, made by `read_seen` at the edge only while a bracket is open); the classifier
@@ -531,19 +532,24 @@ class Classifier:
         proof: int | None,
         seen: Seen | None,
     ) -> None:
-        """A mouse event inside an open bracket: a bare move is the answer; a click on the target's
-        application, or a wheel when the pointer's or the foreground's application is the
-        target's, is a takeover; so is anything foreign."""
-        injected = bool(flags & LLMHF_INJECTED)
-        if message == WM_MOUSEMOVE and (proof is not None or not injected):
+        """A mouse event inside an open bracket: a bare move is never a takeover; a click on the
+        target's application, or a wheel when the pointer's or the foreground's application is
+        the target's, is a takeover; so is a foreign click or wheel."""
+        if message == WM_MOUSEMOVE:
+            # a bare move is never a takeover, injected or tagged or not: it activates nothing
+            # (#566 ruling under [V2.193]); the probe's own move still proves the hook
             self._reference = pt
+            if proof is not None and (proof or extra != self._extra_info):
+                self._steer(now, "mouse", proof=proof)
+            else:
+                self._count("answer")
+            return
+        injected = bool(flags & LLMHF_INJECTED)
         if self._bracket_foreign(now, extra=extra, proof=proof, injected=injected, hook="mouse"):
             return
-        if message != WM_MOUSEMOVE:
-            wheel = message in WHEEL_MESSAGES
-            if self._aimed(target, seen, front=wheel, under=True):
-                self._takeover(now, injected=False)
-                return
+        if self._aimed(target, seen, front=message in WHEEL_MESSAGES, under=True):
+            self._takeover(now, injected=False)
+            return
         self._count("answer")
 
     def _bracket_foreign(
