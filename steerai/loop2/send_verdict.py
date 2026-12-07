@@ -24,7 +24,8 @@ ancestor of the outermost evidence listed in the before, through at most one new
 [V2.186]), which must still hold something it held then, not hold the sent field, and sit in
 the recorded landmark; inside it T1's rules hold unchanged, so a flat thread (a label after the
 bubble in the same container) is still `scope_shifted`. The branch in which the landmark itself
-is the container always ends `container_holds_field`, because the landmark holds the field. Outside it only the extra-effect rule applies, on every read.
+is the container always ends `container_holds_field`, because the landmark holds the field.
+Outside it only the extra-effect rule applies, on every read.
 RECORDED LIMITS of that: outside the container an element that VANISHED, a REORDERED list, an
 UNNAMED mark (an error icon with no name) and a bubble inserted into an older container that is
 a reply thread are not seen. [V2.183] (2): a quiet final report is accepted only where the
