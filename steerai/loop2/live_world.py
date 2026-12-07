@@ -49,6 +49,7 @@ from steerai.action.options import UiaOptions
 from steerai.action.physical import InputPort, PhysicalExecutor
 from steerai.debug_trace import BufferedDebugSink, DebugSink, NullDebugSink
 from steerai.errors import ErrorCode, SteerError
+from steerai.loop2._stub import stub
 from steerai.loop2.act_guards import GuardDesk, InputGuard, ToggleGuard
 from steerai.loop2.act_port import ActPort
 from steerai.loop2.controller import (
@@ -59,7 +60,7 @@ from steerai.loop2.controller import (
 from steerai.loop2.decide_port import Call, Counter, DecideCalls, TaskGenerations
 from steerai.loop2.focus_hit import ACTING_PATTERN_IDS, UIA_TEXT_PATTERN
 from steerai.loop2.listing import LISTING_CAP
-from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports
+from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports, Step4Ports
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
 from steerai.loop2.task import Step, Task
 from steerai.loop2.turn_trace import TURN_FACTS
@@ -444,6 +445,15 @@ class UiaElements:
             if code is None:
                 raise
             raise SteerError(code, "patterns_unread") from exc
+
+
+@stub(4)
+def step4_ports(world: LiveWorld) -> Step4Ports:
+    """Packet 4c.4d O15, [V2.103] Q9: the live step 4 ports of `world` (the ask console, the goal
+    check, the ledger start, the gate key, the input and foreground reads, the pattern and raw
+    value reads), built by 4c.5. Until then it is the step 4 stub that keeps `ready(4)` False,
+    and nothing imports it."""
+    raise NotImplementedError("step 4: the live step 4 ports are built in 4c.5")
 
 
 class LiveWorld:

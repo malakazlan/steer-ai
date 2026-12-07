@@ -1042,21 +1042,41 @@ def test_every_token_the_verdict_returns_is_closed() -> None:
     assert claims | own == verdict_module.VERDICT_TOKENS
 
 
-def test_the_strict_tier_marks_stay_pending_and_step_4_is_not_ready() -> None:
-    assert {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} <= PENDING
+def test_the_strict_marks_moved_to_the_live_builder_and_step_4_is_not_ready() -> None:
+    """4c.4d3 (O15, [V2.103] Q9): the strict tier is built; the one step 4 mark left is the 4c.5
+    live step 4 port builder's, which keeps `ready(4)` False."""
+    assert not {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} & PENDING
+    assert "steerai.loop2.live_world.step4_ports" in PENDING
     assert ready(4) is False
 
 
-def test_nothing_in_the_runner_calls_the_verdict_yet() -> None:
-    """4c.4d3 wires it; d2 is pure functions only."""
-    package = Path(inspect.getfile(verdict_module)).parent
-    callers = [
-        p.name
-        for p in package.rglob("*.py")
-        if p.name not in {"send_verdict.py", "__init__.py"}
-        and "send_verdict" in p.read_text(encoding="utf-8")
+def _calls(path: Path, name: str) -> list[str]:
+    """The functions of `path` holding a call of `name`."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [
+        f.name
+        for f in ast.walk(tree)
+        if isinstance(f, ast.FunctionDef)
+        for n in ast.walk(f)
+        if isinstance(n, ast.Call)
+        and (getattr(n.func, "id", None) == name or getattr(n.func, "attr", None) == name)
     ]
-    assert callers == []
+
+
+def test_the_verdict_is_called_from_one_place_and_the_runner_reaches_it_once() -> None:
+    """4c.4d3 ([V2.186]): `send_judge.judge_send` is the verdict's one caller, and
+    `_Run._judge_sent` is the one caller of that."""
+    package = Path(inspect.getfile(verdict_module)).parent
+    callers = {
+        p.name: _calls(p, "send_verdict")
+        for p in package.rglob("*.py")
+        if p.name != "send_verdict.py" and _calls(p, "send_verdict")
+    }
+    assert callers == {"send_judge.py": ["judge_send"]}
+    judges = {
+        p.name: _calls(p, "judge_send") for p in package.rglob("*.py") if _calls(p, "judge_send")
+    }
+    assert judges == {"runner.py": ["_judge_sent"]}
 
 
 # ---- [V2.188] SV-04, SV-05, SV-06: the hold's shape ------------------------------------------

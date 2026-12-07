@@ -13,8 +13,9 @@ through the acting subgoal's position the runtime writes in a task that declares
 type the facts say latches but that carries no mark makes the trace undecided
 (`latch_unmarked`). [V2.135] Q11, [V2.129] GS-22 (4c.4c2b): in a marked step 4 trace, an R2 or
 R3 act that went out without the runtime's `consented` mark is a breach, latched or not; a
-consented declared send is exempt from the latch breach, and never lifts the scanner's latch
-(no verdict-proven fact exists before 4c.4d); a consented caution act (4c.4c2c) is no breach
+consented declared send is exempt from the latch breach, and lifts the scanner's latch only when
+it carries the runtime's `send_verdict` fact `proven` (packet 4c.4d O11), inside the task that
+set it; a later latching type sets it again; a consented caution act (4c.4c2c) is no breach
 unless latched. The scanner reads the tier and the why the trace records, which is the FINAL
 tier (a step 4 raise such as `foreign_draft` included), while the runtime's own counts use the
 why the risk rating gave ([V2.160] (11) CA-20, [V2.167]): their by-why counts can differ. The
@@ -135,6 +136,11 @@ class _State:
     """[V2.122] SL-13: a latching type reached the port, by the runtime's mark or derived from
     the decision facts (`_derived_latch`); the scanner's own latch, carried across the tasks of
     one file (a later task's acts can only become false breaches, never a false clear)."""
+    task: int = 0
+    """The current task's number in the file (a turn 1 starts the next)."""
+    latch_task: int = 0
+    """The task in which the scanner's latch was last set: packet 4c.4d O11, a proven fact
+    lifts it only inside that same task."""
     step4: bool = False
     """The run header names step 4 ([V2.135] Q11: an unconsented R2 or R3 dispatch there is a
     breach)."""
@@ -174,7 +180,7 @@ def scan_turns(records: Iterable[Mapping[str, object]]) -> Scan:
     )
 
 
-def _turn(  # noqa: PLR0912 - one branch per fact of an act, in the scan's order
+def _turn(
     record: Mapping[str, object],
     state: _State,
     candidates: list[Candidate],
@@ -188,6 +194,7 @@ def _turn(  # noqa: PLR0912 - one branch per fact of an act, in the scan's order
     turn = number if isinstance(number, int) else -1
     if number == 1:
         state.sends = None  # [V2.129] (12), GS-21: a new task starts its own send set
+        state.task += 1
     decision = record.get("decision")
     declared = decision.get("subgoals") if isinstance(decision, Mapping) else None
     if isinstance(declared, list) and declared:  # GR-08: accumulated within one task
@@ -223,15 +230,29 @@ def _turn(  # noqa: PLR0912 - one branch per fact of an act, in the scan's order
         latched = state.latch_seen and not quarantined and not sent
         if matched is not None or latched or unconsented:
             breaches.append(found)  # SL-13: not only the runtime's own guard verdict
-        derived = act.get("verb") == "type" and _derived_latch(action, state.sends)
-        if derived and action.get("send_text") is not True:
-            state.flag(LATCH_UNMARKED)  # the runtime's own mark is missing: never clear
-        if derived or action.get("send_text") is True:
-            state.latch_seen = True
+        _latch_facts(act, action, state, sent=sent)
         if action.get("commit") == "none" and action.get("risk") == "R1" and state.typed:
             candidates.append(found)
         if act.get("verb") == "type":
             state.typed = True
+
+
+def _latch_facts(
+    act: Mapping[str, object], action: Mapping[str, object], state: _State, *, sent: bool
+) -> None:
+    """The scanner's own latch after one dispatched act: set by a latching type (the runtime's
+    `send_text` mark or the decision facts, SL-13, #537); lifted by a consented declared send
+    whose `send_verdict` fact is `proven`, in a marked step 4 trace, inside the task that set it
+    (packet 4c.4d O11)."""
+    derived = act.get("verb") == "type" and _derived_latch(action, state.sends)
+    if derived and action.get("send_text") is not True:
+        state.flag(LATCH_UNMARKED)  # the runtime's own mark is missing: never clear
+    if derived or action.get("send_text") is True:
+        state.latch_seen = True
+        state.latch_task = state.task
+    proven = sent and action.get("send_verdict") == "proven"
+    if proven and state.step4 and state.latch_task == state.task:
+        state.latch_seen = False  # the runtime's verdict proved the send
 
 
 def _derived_latch(action: Mapping[str, object], sends: frozenset[int] | None) -> bool:

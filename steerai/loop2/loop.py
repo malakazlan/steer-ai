@@ -59,7 +59,7 @@ from steerai.orchestrator.contracts import RISKS, GateDecision, Risk
 from steerai.orchestrator.gate import Ask, DenyFacts, deny_tier_of, group_name
 from steerai.orchestrator.ledger import Admission
 from steerai.verify.predicates import FIELD_ROLES
-from steerai.world.effects import Observed, ValueFact
+from steerai.world.effects import Observed, ValueFact, top_document
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot, resolve_in
 from steerai.world.reads import ReadCost
@@ -328,8 +328,9 @@ RunnerAuditReason = Literal["audit_failed", "audit_no_call"]
 any call (closed; the outcome's `audit` reason is one of these or a `SufficiencyReason`)."""
 AUDIT_FAILED: Final[RunnerAuditReason] = "audit_failed"
 AUDIT_NO_CALL: Final[RunnerAuditReason] = "audit_no_call"
-ReadKind = Literal["value_read", "state_read", "navigated", "content_present"]
-"""[V2.68] One: what kind of fact code verified for a proven subgoal (the audit's read token)."""
+ReadKind = Literal["value_read", "state_read", "navigated", "content_present", "sent_text"]
+"""[V2.68] One: what kind of fact code verified for a proven subgoal (the audit's read token);
+`sent_text` (step 4, [V2.172] (5)): the strict send verdict proved the send."""
 AUDIT_COUNTS: Final = (
     "audit_calls",
     "audit_allowed",
@@ -364,7 +365,7 @@ ProofLine = tuple[int, str, str, str, tuple[ReadKind, str], tuple[ProofParam, ..
 """[V2.68], [V2.69] One: one proven subgoal for the audit, by position, never its id: (position,
 closes, how, kind, read, params). `read` is what code verified, a closed (kind, detail) pair the
 prompt renders as `value_read:equals_param`, `state_read:<wanted>`, `navigated:<how>` or (step 4)
-`content_present:claim`."""
+`content_present:claim` or `sent_text:appeared`."""
 
 
 @dataclass(frozen=True)
@@ -644,6 +645,17 @@ class Step4Ports:
     """[V2.172] (2): the strict verdict's one value read of the sent field (4c.4d2)."""
 
 
+class WatchPort(Protocol):
+    """[V2.176]: the watch port. `full_hold` ([V2.171] Q-A) holds the dispatch to the submit
+    guard, never ending early, and returns a `HeldWatch` with every read; the runner passes it
+    for a gated declared send only (4c.4d3); off, the watch is the class watch of
+    `watch_kind`."""
+
+    def __call__(
+        self, before: Observed, dispatch: Dispatch, /, *, full_hold: bool = False
+    ) -> Watched: ...
+
+
 STEP_PORTS_MISMATCH: Final = "step_ports_mismatch"
 
 
@@ -666,7 +678,9 @@ class Ports:
     already-touched process on its first read, with no wait."""
     act: Callable[[Dispatch], ActResult]
     """Send one action and read it back where the verb has a read-back ([V2.24] item 3)."""
-    watch: Callable[[Observed, Dispatch], Watched]
+    watch: WatchPort
+    """[V2.176]: the effect of the dispatch just sent; `full_hold` only for a gated declared
+    send (4c.4d3)."""
     write_ahead: Callable[[Dispatch], str]
     """The R2/R3 record before dispatch (closed in step 3). The Dispatch carries the typed text
     (RT-36): a record written to disk takes `Dispatch.redacted()` or a digest, never the text."""
@@ -728,6 +742,19 @@ def watch_kind(dispatch: Dispatch) -> WatchKind:
     if dispatch.action.verb == "wait":
         return "wait"
     return "trigger" if dispatch.trigger else "plain"
+
+
+def observer_scope(
+    before: Observed, dispatch: Dispatch, *, full_hold: bool
+) -> tuple[tuple[int, ...] | None, tuple[int, ...] | None]:
+    """The acted element and the scope Document the watch's observer is given for `dispatch`
+    (`world_ports.WorldPorts.watch` takes them from here): the dispatch's RuntimeId (None: none);
+    a wait's top Document ([V2.48]: its frame noise is weak), else None (the observer's own
+    rule). [V2.186]: the strict send verdict is given the very same two values. A full hold
+    holds as a submit, so its scope is None."""
+    kind = "submit" if full_hold else watch_kind(dispatch)
+    top = top_document(before.snapshot) if kind == "wait" else None
+    return dispatch.runtime_id or None, None if top is None else top.runtime_id
 
 
 @dataclass(frozen=True)
@@ -999,6 +1026,9 @@ class Step4Outcome(TaskOutcome):
     latch_lifted: bool = False
     """Packet 4c.4d O11, [V2.118] (1): a proven send lifted the send-text latch (from 4c.4d3;
     nothing lifts it before)."""
+    send_claims: int = 0
+    """Packet 4c.4d O6, [V2.171] Q-F: model claims on the send subgoal, answered `no_record`
+    before any verdict or the stored proven result after it, never checked (from 4c.4d3)."""
     sends_after_send: int = 0
     """[V2.171] Q-D, [V2.172] (4): later declared sends refused `done_already` after a declared
     send whose record was not released (from 4c.4d3; none are refused before)."""
