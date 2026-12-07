@@ -72,6 +72,12 @@ FAKED: frozenset[str] = frozenset(
         # LW-01: the v2 platform's monitor and timeout over a replaced HookMonitor and registry read
         "loop2/test_live_world.py::test_the_v2_platform_starts_a_per_hook_monitor",
         "loop2/test_live_world.py::test_the_hook_timeout_is_read_from_the_registry_and_capped",
+        # [V2.181] (2): the bracket-mode monitor over a replaced HookMonitor; and a HookMonitor
+        # constructed but never started (no hook installed, no input)
+        "loop2/test_live_world_bracket.py::"
+        "test_the_v2_platform_builds_its_monitor_in_the_bracket_mode_on_the_worlds_clock",
+        "session/test_answer_bracket_monitor.py::"
+        "test_a_monitor_whose_hook_thread_is_not_running_refuses_a_bracket_typed",
         # LW-03: the v2 platform's identity over a monkeypatched v1 `window_identity`
         "loop2/test_live_world.py::"
         "test_the_windows_identity_is_v1s_facts_or_none_when_any_part_is_unread",
