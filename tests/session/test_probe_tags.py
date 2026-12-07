@@ -31,7 +31,7 @@ INJ_UP = LLKHF_INJECTED | LLKHF_UP
 
 LAYOUT_DIGESTS = {
     5: "642bf125e654818b1e1302940beae3f142f9fd00880e4ed006f1b0f52141a9d5",
-    6: "96e45ce606fe90822e9d0f0f3b07c1fdbd5079545ce482fb2b4b897fe3843e94",
+    6: "a8ff6631910552ea1614c68a88da9357fcc0c9013495389e5a43a03805ef98d1",
 }
 """LAYOUT_VERSION -> sha256 of the status and config word lists. A changed word list fails the
 test until the version moves and a new digest is pinned."""

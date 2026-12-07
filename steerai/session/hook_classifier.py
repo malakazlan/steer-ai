@@ -17,16 +17,21 @@ Rules (edge cases TK-01..49, probe `hook-latency-2026-11-04`):
 - Input while an ask is open is the person's answer, not a takeover.
 - Input carrying v1's constant tag in a run with its own tag is another Steer ([V2.58] (2)).
 
-The answer bracket ([V2.181] (2), [V2.90] (3), [V2.187] AC-04): a v2-only mode (`answer_bracket`)
-for the step 4 ask, bound to the target window's handle. While it is open a key while the target
-is the foreground window, a click or wheel whose root window under the pointer is the target, an
-injected key, or an event whose window the edge could not read is a takeover; a bare move and
-any other input is the answer. After the close one key-up per key held down at the close belongs
-to the bracket; anything else is input. Takeover input counts from the open. The window arrives
-as data on the event (`window`), read at the edge only while a bracket is open
-(`WindowReads`); the classifier reads nothing itself. To keep the pairing it holds the virtual
-keys down in the answer, at most every key, emptied as each is released and at the next open:
-the one place a key code is kept, never published.
+The answer bracket ([V2.181] (2) as amended by [V2.193], [V2.90] (3), [V2.187] AC-04): a v2-only
+mode (`answer_bracket`) for the step 4 ask. THE TARGET IS THE APPLICATION: the bracket is bound to
+the process that owns the target window (resolved by the monitor at the open). While it is open
+these are a takeover: a key while the foreground window's process is the target's; a click whose
+window under the pointer is the target's process's; a wheel when either is; any injected event
+that is not the outstanding probe; an event carrying this run's own tag that is not the probe
+(Steer sends nothing else while an ask is open); and any event whose reads are unread (missing,
+zero or negative, a read that raised, or a callback later than `BRACKET_LAG_MS` after the event).
+A bare move and any other input is the answer. After the close one key-up per key held down at
+the close belongs to the bracket; anything else is input. Takeover input counts from the open,
+and once seen it is never relabelled (the strictest class stays). The reads arrive as data on
+the event (`Seen`, made by `read_seen` at the edge only while a bracket is open); the classifier
+reads nothing itself. To keep the pairing it holds the virtual keys down in the answer, at most
+every key, emptied as each is released and at the next open: the one place a key code is kept,
+never published.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ from __future__ import annotations
 import secrets
 from collections import deque
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from typing import Final, Literal, Protocol
 
 LLKHF_INJECTED: Final = 0x10
@@ -43,6 +49,8 @@ LLMHF_INJECTED: Final = 0x01
 WM_MOUSEMOVE: Final = 0x0200
 WM_LBUTTONDOWN: Final = 0x0201
 WM_MOUSEWHEEL: Final = 0x020A
+WM_MOUSEHWHEEL: Final = 0x020E
+WHEEL_MESSAGES: Final = frozenset({WM_MOUSEWHEEL, WM_MOUSEHWHEEL})
 DEAD_BAND_PX: Final = 4
 """Physical pixels; unmeasured across DPI settings (TK-42)."""
 V1_TAG: Final = 0x5354_4545
@@ -65,35 +73,100 @@ VK_LIMIT: Final = 256
 """Virtual-key codes are one byte (Microsoft Learn, Virtual-Key Codes); the bracket holds no
 other code, so an out-of-range key-up after the close is input (fail closed)."""
 MAX_HANDLE: Final = (1 << 64) - 1
-"""A window handle fits one 8-byte word (the helper's `ask_target`)."""
+"""A window handle fits one 8-byte word."""
+MAX_PROCESS: Final = 0xFFFF_FFFF
+"""A process id is a DWORD (Microsoft Learn, GetWindowThreadProcessId): the helper packs it with
+the bracket's count into one word."""
+BRACKET_LAG_MS: Final = 100
+"""[V2.193] (6): an event whose callback ran more than this after the event's own time is unread
+inside a bracket (the foreground was read too late to be trusted). Provisional and unmeasured:
+the ask-bracket probe measures the callback lag and sets it."""
+_TICK_WRAP: Final = 0xFFFF_FFFF
+_TICK_HALF: Final = 0x8000_0000
 
 
 class WindowReads(Protocol):
-    """The edge's two reads for the answer bracket, made in the hook callback only while a bracket
-    is open. None means unread, which the bracket treats as the target (fail closed). What a
-    low-level hook callback may read and what it costs is to verify at the ask-bracket probe
-    ([V2.181] (2), (5)); nothing here relies on it yet."""
+    """The edge's reads for the answer bracket ([V2.193]). The monitor resolves the target window
+    to its process at the open; the hook callback reads the foreground window and the window under
+    the pointer, each to its process, only while a bracket is open. None (or a raise, caught by
+    `read_seen`) is unread, which the bracket treats as the target (fail closed). What a
+    low-level hook callback may read, and what it costs, is to verify at the ask-bracket probe;
+    the real reads come with 4c.5d."""
 
     def foreground(self) -> int | None:
-        """The foreground window's handle, for a key event."""
+        """The foreground window's handle."""
         ...
 
-    def root_at(self, x: int, y: int) -> int | None:
-        """The root window under a screen point, for a click or wheel event."""
+    def window_at(self, x: int, y: int) -> int | None:
+        """The window under a screen point."""
+        ...
+
+    def process_of(self, window: int) -> int | None:
+        """The id of the process that owns `window`."""
         ...
 
 
-def bracket_window(
-    reads: WindowReads | None, *, message: int | None, pt: tuple[int, int] = (0, 0)
-) -> int | None:
-    """The `window` an event carries into an open bracket: for a key (`message` None) the
-    foreground window, for a click or wheel the root window under `pt`; a bare move and a
-    missing reader read nothing (None)."""
-    if reads is None or message == WM_MOUSEMOVE:
+@dataclass(frozen=True)
+class Seen:
+    """What the edge read for one event inside an open bracket: the processes of the foreground
+    window and of the window under the pointer (None: unread or not read for this event), and
+    the callback's lag after the event's own time in ms (None: unread)."""
+
+    foreground: int | None = None
+    under: int | None = None
+    lag_ms: int | None = None
+
+
+def tick_lag(event_ms: int, entry_ms: int) -> int:
+    """Entry tick minus event tick on the 32-bit millisecond tick, wrap-safe; an event stamped
+    after its callback's entry (a skewed tick) is 0, as the latency histograms count it."""
+    late = (entry_ms - event_ms) & _TICK_WRAP
+    return late if late < _TICK_HALF else 0
+
+
+def valid_id(value: object) -> bool:
+    """[V2.193]: a read is a positive integer; None, zero, negative or another type is unread."""
+    return type(value) is int and value > 0
+
+
+def _process(reads: WindowReads, read: Callable[[], int | None]) -> int | None:
+    """One window read and its process; anything that raises or is not a positive id is None."""
+    try:
+        window = read()
+        if type(window) is not int or window <= 0:
+            return None
+        process = reads.process_of(window)
+    except Exception:  # noqa: BLE001 - [V2.193] AB-08: a raising read is unread, never a lost event
         return None
-    if message is None:
-        return reads.foreground()
-    return reads.root_at(*pt)
+    return process if valid_id(process) else None
+
+
+def resolve_process(reads: WindowReads | None, window: object) -> int | None:
+    """[V2.193]: the process that owns the target window, read once at the open; None when it
+    cannot be read (no reader, not a window handle, a raise), and the open is then refused."""
+    if reads is None or type(window) is not int or not 0 < window <= MAX_HANDLE:
+        return None
+    process = _process(reads, lambda: window)
+    return process if process is not None and process <= MAX_PROCESS else None
+
+
+def read_seen(
+    reads: WindowReads | None, *, message: int | None, pt: tuple[int, int], lag_ms: int | None
+) -> Seen | None:
+    """The `Seen` an event carries into an open bracket ([V2.193]): for a key (`message` None) the
+    foreground's process; for a click the process under `pt`; for a wheel both; a bare move reads
+    nothing. No reader: None (every key, click and wheel is then unread)."""
+    if reads is None:
+        return None
+    if message == WM_MOUSEMOVE:
+        return Seen(lag_ms=lag_ms)
+    front = message is None or message in WHEEL_MESSAGES
+    under = message is not None
+    return Seen(
+        foreground=_process(reads, reads.foreground) if front else None,
+        under=_process(reads, lambda: reads.window_at(*pt)) if under else None,
+        lag_ms=lag_ms,
+    )
 
 
 MAX_TAG: Final = 0xFFFF_FFFF
@@ -173,16 +246,18 @@ class Classifier:
         probe_tags: bool = False,
         answer_bracket: bool = False,
     ) -> None:
+        if answer_bracket and not probe_tags:
+            raise ValueError("the answer bracket needs the v2 probe tags: its probe is not own")
         self._answer_bracket = answer_bracket
         """The v2-only answer bracket (`open_bracket`); off, everything is v1's, unchanged."""
         self._target: int | None = None
-        """The open answer bracket's bound target window; None: none open."""
+        """The open answer bracket's bound target process; None: none open."""
         self._held = 0
         """The virtual keys down in the answer, one bit per key (a scalar, at most 256 bits):
         while open, then those held at the close, each cleared by its one key-up."""
         self._opened = False
         self._since: InputKind | None = None
-        """The latest takeover-class input since the last open (None: none)."""
+        """The strictest takeover-class input since the last open (None: none)."""
         self._extra_info = extra_info
         self._probe_tags = probe_tags
         """[V2.81] #492: v2 (the hook monitor with `per_hook`, the helper): the outstanding
@@ -216,12 +291,17 @@ class Classifier:
     # ---- what the hook thread feeds -------------------------------------------------------------
 
     def on_keyboard(
-        self, *, flags: int, extra: int, now: float, vk: int = 0, window: int | None = None
+        self, *, flags: int, extra: int, now: float, vk: int = 0, seen: Seen | None = None
     ) -> None:
-        """`window`: the foreground window, read at the edge only while an answer bracket is
-        open (`bracket_window`); None is unread."""
+        """`seen`: what the edge read while an answer bracket is open (`read_seen`); None is
+        unread."""
+        target = self._target  # [V2.193] (4): read once; the value is passed down
         probe = vk == self._probe_vk and bool(flags & LLKHF_UP)
         proof = self._own(extra, probe_shaped=probe, injected=bool(flags & LLKHF_INJECTED))
+        if target is not None:
+            self._bracket_key(now, target, flags=flags, extra=extra, vk=vk, proof=proof,
+                              seen=seen)  # fmt: skip
+            return
         if proof is not None:
             self._steer(now, "keyboard", proof=proof)
             return
@@ -229,9 +309,7 @@ class Classifier:
             self._other_steer(now)
             return
         injected = bool(flags & LLKHF_INJECTED)
-        if self._answer_bracket:
-            self._bracket_key(now, vk=vk, up=bool(flags & LLKHF_UP), injected=injected,
-                              window=window)  # fmt: skip
+        if self._answer_bracket and self._held_up(vk, up=bool(flags & LLKHF_UP), injected=injected):
             return
         self._person(now, injected=injected)
 
@@ -243,14 +321,19 @@ class Classifier:
         extra: int,
         pt: tuple[int, int],
         now: float,
-        window: int | None = None,
+        seen: Seen | None = None,
     ) -> None:
-        """`window`: for a click or wheel, the root window under `pt`, read at the edge only
-        while an answer bracket is open (`bracket_window`); None is unread."""
+        """`seen`: what the edge read while an answer bracket is open (`read_seen`); None is
+        unread."""
+        target = self._target  # [V2.193] (4): read once; the value is passed down
         x, y = pt
         proof = self._own(
             extra, probe_shaped=message == WM_MOUSEMOVE, injected=bool(flags & LLMHF_INJECTED)
         )
+        if target is not None:
+            self._bracket_mouse(now, target, message=message, flags=flags, extra=extra, pt=pt,
+                                proof=proof, seen=seen)  # fmt: skip
+            return
         if proof is not None:
             self._steer(now, "mouse", proof=proof)
             if message == WM_MOUSEMOVE:
@@ -261,10 +344,7 @@ class Classifier:
             return
         injected = bool(flags & LLMHF_INJECTED)
         if message != WM_MOUSEMOVE:
-            target = self._target
-            self._person(
-                now, injected=injected, aimed=target is not None and window in {None, target}
-            )
+            self._person(now, injected=injected)
             return
         moved = self._reference is None or (
             abs(x - self._reference[0]) > self._dead_band
@@ -305,6 +385,10 @@ class Classifier:
         self._retired = deque((t for t in retired if t and t != tag), maxlen=RETIRED_KEPT)
 
     def mark_ask_open(self) -> None:
+        """v1's depth bracket. [V2.193] (5): refused (ValueError) in the bracket mode, so a depth
+        bracket can never swallow input after an answer bracket's close."""
+        if self._answer_bracket:
+            raise ValueError("the bracket mode opens a bracket with its target process only")
         self._ask_depth += 1
 
     def mark_ask_closed(self) -> None:
@@ -314,20 +398,21 @@ class Classifier:
         """The hook helper: Steer's `ask_depth` word, read directly before each event (K7)."""
         self._ask_depth = max(0, depth)
 
-    def open_bracket(self, target: int) -> None:
-        """[V2.181] (2): the answer bracket for one ask, bound to the target window's handle. One
-        at a time ([V2.187] (3)): a second open is refused (ValueError) and changes nothing. The
-        keys held at an earlier close and the input since an earlier open are forgotten."""
+    def open_bracket(self, process: int) -> None:
+        """[V2.193]: the answer bracket for one ask, bound to the target application's process
+        id (the monitor resolves the target window to it). One at a time ([V2.187] (3)): a second
+        open is refused (ValueError) and changes nothing. The keys held at an earlier close and the
+        input since an earlier open are forgotten."""
         if not self._answer_bracket:
             raise ValueError("the answer bracket is the v2 mode's; v1 brackets by depth")
-        if not 0 < target <= MAX_HANDLE:
-            raise ValueError("an answer bracket is bound to a window handle")
+        if not valid_id(process) or process > MAX_PROCESS:
+            raise ValueError("an answer bracket is bound to a process id")
         if self._target is not None:
             raise ValueError("an answer bracket is already open")
         self._held = 0
         self._since = None
         self._opened = True
-        self._target = target  # last: the hook thread reads it once per event
+        self._target = process  # last: the hook thread reads it once per event
 
     def close_bracket(self) -> None:
         """The ask is over. The keys still down stay held, one key-up each. A close with no
@@ -360,10 +445,13 @@ class Classifier:
         return self._last_kind
 
     def input_since_open(self) -> InputKind | None:
-        """[V2.181] (2), [V2.90] (3): the latest takeover-class input since the answer bracket
-        last opened (in the bracket by its rule, after the close all but one key-up per key held
-        at the close); None when there was none, or no bracket was ever opened."""
+        """[V2.193], [V2.90] (3): the strictest takeover-class input since the answer bracket last
+        opened (a person's takeover is never relabelled by later input); None when there was
+        none, or no bracket was ever opened (`ever_opened` tells the two apart)."""
         return self._since
+
+    def ever_opened(self) -> bool:
+        return self._opened
 
     def counts(self) -> dict[str, int]:
         return dict(self._counts)
@@ -407,32 +495,99 @@ class Classifier:
             self._proof[hook] = proof
         self._count("steer")
 
-    def _bracket_key(
-        self, now: float, *, vk: int, up: bool, injected: bool, window: int | None
+    def _bracket_key(  # noqa: PLR0913 - the event's fields and the bound target
+        self,
+        now: float,
+        target: int,
+        *,
+        flags: int,
+        extra: int,
+        vk: int,
+        proof: int | None,
+        seen: Seen | None,
     ) -> None:
-        """The v2 mode's key: inside an open bracket a key into another window is the answer and
-        its key is tracked; after the close the first key-up of each held key is the answer's."""
-        target = self._target
-        if target is not None:
-            aimed = injected or window in {None, target}
-            if not aimed and 0 <= vk < VK_LIMIT:  # another code is never held: fail closed
-                self._held = self._held & ~(1 << vk) if up else self._held | 1 << vk
-            self._person(now, injected=injected, aimed=aimed)
+        """A key inside an open bracket. Into another application it is the answer and its key is
+        tracked for the close; anything else of the person's or another program's is a takeover."""
+        injected = bool(flags & LLKHF_INJECTED)
+        if self._bracket_foreign(now, extra=extra, proof=proof, injected=injected, hook="keyboard"):
             return
+        if self._aimed(target, seen, front=True, under=False):
+            self._takeover(now, injected=False)
+            return
+        if 0 <= vk < VK_LIMIT:  # another code is never held: fail closed
+            up = bool(flags & LLKHF_UP)
+            self._held = self._held & ~(1 << vk) if up else self._held | 1 << vk
+        self._count("answer")
+
+    def _bracket_mouse(  # noqa: PLR0913 - the event's fields and the bound target
+        self,
+        now: float,
+        target: int,
+        *,
+        message: int,
+        flags: int,
+        extra: int,
+        pt: tuple[int, int],
+        proof: int | None,
+        seen: Seen | None,
+    ) -> None:
+        """A mouse event inside an open bracket: a bare move is the answer; a click on the target's
+        application, or a wheel when the pointer's or the foreground's application is the
+        target's, is a takeover; so is anything foreign."""
+        injected = bool(flags & LLMHF_INJECTED)
+        if message == WM_MOUSEMOVE and (proof is not None or not injected):
+            self._reference = pt
+        if self._bracket_foreign(now, extra=extra, proof=proof, injected=injected, hook="mouse"):
+            return
+        if message != WM_MOUSEMOVE:
+            wheel = message in WHEEL_MESSAGES
+            if self._aimed(target, seen, front=wheel, under=True):
+                self._takeover(now, injected=False)
+                return
+        self._count("answer")
+
+    def _bracket_foreign(
+        self, now: float, *, extra: int, proof: int | None, injected: bool, hook: str
+    ) -> bool:
+        """Inside an open bracket: the outstanding probe (and a retired probe's echo) is Steer's
+        own; this run's tag on anything else is a takeover ([V2.193] (3)); v1's tag is another
+        Steer; any other injected event is a takeover ([V2.193] (2)). True when it classed the
+        event."""
+        if proof is not None and (proof or extra != self._extra_info):
+            self._steer(now, hook, proof=proof)
+            return True
+        if proof is None and extra == V1_TAG:
+            self._other_steer(now)
+            return True
+        if proof is not None or injected:
+            self._takeover(now, injected=True)
+            return True
+        return False
+
+    def _aimed(self, target: int, seen: Seen | None, *, front: bool, under: bool) -> bool:
+        """Whether a read the event needs is the target's process, or unread ([V2.193]: None,
+        not a positive id, or a callback later than `BRACKET_LAG_MS`)."""
+        if seen is None or seen.lag_ms is None or seen.lag_ms > BRACKET_LAG_MS:
+            return True
+        reads = ((seen.foreground,) if front else ()) + ((seen.under,) if under else ())
+        return any(not valid_id(r) or r == target for r in reads)
+
+    def _held_up(self, vk: int, *, up: bool, injected: bool) -> bool:
+        """After the close: the first key-up of each key held at the close is the answer's."""
         if up and not injected and 0 <= vk < VK_LIMIT and self._held >> vk & 1:
             self._held &= ~(1 << vk)
             self._count("answer")
-            return
-        self._person(now, injected=injected)
+            return True
+        return False
 
-    def _person(self, now: float, *, injected: bool, aimed: bool = False) -> None:
-        """`aimed`: in an open answer bracket, the event went to the target (or is injected, or
-        unread): a takeover, not the answer."""
-        if self._target is not None:
-            if not aimed:
-                self._count("answer")
-                return
-        elif self._ask_depth > 0:
+    def _takeover(self, now: float, *, injected: bool) -> None:
+        self._count("injected_other" if injected else "user")
+        self._last_user = now
+        self._last_kind = TAKEOVER
+        self._since = TAKEOVER
+
+    def _person(self, now: float, *, injected: bool) -> None:
+        if self._ask_depth > 0:
             self._count("answer")
             return
         self._count("injected_other" if injected else "user")
@@ -443,11 +598,12 @@ class Classifier:
 
     def _other_steer(self, now: float) -> None:
         """[V2.58] (2): another Steer's input (v1's constant, in a run with its own tag). It
-        stops this one as a person's would, counted apart."""
+        stops this one as a person's would, counted apart. A person's takeover since the open is
+        never relabelled by it ([V2.193])."""
         self._count("other_steer")
         self._last_user = now
         self._last_kind = OTHER_STEER_INPUT
-        if self._opened:
+        if self._opened and self._since is None:
             self._since = OTHER_STEER_INPUT
 
     def _count(self, kind: str) -> None:

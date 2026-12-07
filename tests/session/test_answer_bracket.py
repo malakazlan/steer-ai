@@ -1,14 +1,18 @@
-"""[V2.181] (2), [V2.90] (3), [V2.187] AC-04: the answer bracket, the hook classifier's v2-only
-mode for the step 4 ask. While a bracket is open a key while the bound target window is in front,
-or a click or wheel on the target, is a takeover; a bare move and any other input is the answer;
-an injected key is never the answer. After the close one key-up per key held at the close
-belongs to the bracket; anything else is input. Takeover input counts from the open."""
+"""[V2.193] (amending [V2.181] (2)), [V2.90] (3), [V2.187] AC-04: the answer bracket, the hook
+classifier's v2-only mode for the step 4 ask. THE TARGET IS THE APPLICATION: the bracket is bound
+to the target window's process. While it is open a key while the foreground's process is the
+target's, a click on the target's process, a wheel when either is, any injected event that is not
+the outstanding probe, this run's own tag on anything but the probe, and anything unread is a
+takeover; a bare move and any other input is the answer. After the close one key-up per key held
+at the close belongs to the bracket; anything else is input. Takeover input counts from the open
+and the strictest class stays."""
 
 from __future__ import annotations
 
 import pytest
 
 from steerai.session.hook_classifier import (
+    BRACKET_LAG_MS,
     LLKHF_INJECTED,
     LLKHF_UP,
     LLMHF_INJECTED,
@@ -16,44 +20,53 @@ from steerai.session.hook_classifier import (
     TAKEOVER,
     V1_TAG,
     WM_LBUTTONDOWN,
+    WM_MOUSEHWHEEL,
     WM_MOUSEMOVE,
     WM_MOUSEWHEEL,
     Classifier,
-    bracket_window,
+    Seen,
+    read_seen,
+    resolve_process,
+    tick_lag,
 )
 
 RUN_TAG = 0x1234_5678
 PROBE = 0x0E
-TARGET = 0x0001_0A2C
-"""The bound target window's handle."""
-CONSOLE = 0x0002_0B3E
-"""Any other window: the console the person answers in."""
+PROBE_TAG = 0x3333_0001
+TARGET = 4321
+"""The target application's process id."""
+CONSOLE = 999
+"""Any other process: the console the person answers in."""
 ENTER = 0x0D
 SHIFT = 0x10
 A_KEY = 0x41
 WM_LBUTTONUP = 0x0202
+AT_CONSOLE = Seen(foreground=CONSOLE, under=CONSOLE, lag_ms=0)
 
 
 def _v2() -> Classifier:
-    return Classifier(
+    c = Classifier(
         started_at=10.0, extra_info=RUN_TAG, probe_vk=PROBE, probe_tags=True, answer_bracket=True
     )
+    c.set_probe_tag(PROBE_TAG)
+    return c
 
 
 def _key(
-    c: Classifier, vk: int, *, up: bool = False, at: float = 20.0, window: int | None = CONSOLE,
-    injected: bool = False, extra: int = 0,
+    c: Classifier, vk: int, *, up: bool = False, at: float = 20.0,
+    seen: Seen | None = AT_CONSOLE, injected: bool = False, extra: int = 0,
 ) -> None:  # fmt: skip
     flags = (LLKHF_UP if up else 0) | (LLKHF_INJECTED if injected else 0)
-    c.on_keyboard(flags=flags, extra=extra, now=at, vk=vk, window=window)
+    c.on_keyboard(flags=flags, extra=extra, now=at, vk=vk, seen=seen)
 
 
-def _click(
+def _mouse(
     c: Classifier, *, message: int = WM_LBUTTONDOWN, at: float = 20.0,
-    window: int | None = CONSOLE, injected: bool = False,
+    seen: Seen | None = AT_CONSOLE, injected: bool = False, extra: int = 0,
+    pt: tuple[int, int] = (5, 5),
 ) -> None:  # fmt: skip
     flags = LLMHF_INJECTED if injected else 0
-    c.on_mouse(message=message, flags=flags, extra=0, pt=(5, 5), now=at, window=window)
+    c.on_mouse(message=message, flags=flags, extra=extra, pt=pt, now=at, seen=seen)
 
 
 def _answer_enter(c: Classifier) -> None:
@@ -132,12 +145,11 @@ def test_a_click_or_wheel_anywhere_after_the_close_is_input(message: int) -> Non
     c = _v2()
     c.open_bracket(TARGET)
     _answer_enter(c)
-    _click(c, message=message, at=30.0)
+    _mouse(c, message=message, at=30.0)
     assert c.input_since_open() == TAKEOVER
 
 
 def test_an_injected_key_up_of_the_held_answer_key_is_input() -> None:
-    """[V2.187] AC-04: injected input is never the person's answer, its release included."""
     c = _v2()
     c.open_bracket(TARGET)
     _answer_enter(c)
@@ -145,56 +157,101 @@ def test_an_injected_key_up_of_the_held_answer_key_is_input() -> None:
     assert c.input_since_open() == TAKEOVER
 
 
-# ---- R1: during the bracket -------------------------------------------------------------------
-
-
-def test_a_key_while_the_target_is_in_front_is_a_takeover_even_if_the_answer_follows() -> None:
+def test_steers_own_tagged_input_after_the_close_is_never_counted() -> None:
+    """C6: the raise after a yes carries the run tag: Steer's own, never the person's."""
     c = _v2()
     c.open_bracket(TARGET)
-    _key(c, A_KEY, at=15.0, window=TARGET)
+    _answer_enter(c)
+    _key(c, A_KEY, injected=True, extra=RUN_TAG, at=30.0, seen=None)
+    _mouse(c, injected=True, extra=RUN_TAG, at=31.0, seen=None)
+    assert c.input_since_open() is None
+    assert c.last_user() is None
+
+
+# ---- [V2.193]: during the bracket, the target is the application ---------------------------
+
+
+def test_a_key_while_the_targets_process_is_in_front_is_a_takeover_even_if_the_answer_follows() -> (
+    None
+):
+    c = _v2()
+    c.open_bracket(TARGET)
+    _key(c, A_KEY, at=15.0, seen=Seen(foreground=TARGET, lag_ms=0))
     _answer_enter(c)
     _key(c, ENTER, up=True, at=30.0)
     assert c.input_since_open() == TAKEOVER, "counted from the open, not from the close"
     assert c.last_user() == 15.0
 
 
-def test_a_key_up_while_the_target_is_in_front_is_a_takeover() -> None:
+def test_a_key_up_while_the_targets_process_is_in_front_is_a_takeover() -> None:
     c = _v2()
     c.open_bracket(TARGET)
-    _key(c, ENTER, up=True, window=TARGET)
+    _key(c, ENTER, up=True, seen=Seen(foreground=TARGET, lag_ms=0))
     assert c.input_since_open() == TAKEOVER
 
 
-@pytest.mark.parametrize("message", [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL])
-def test_a_click_or_wheel_on_the_target_during_the_bracket_is_a_takeover(message: int) -> None:
+@pytest.mark.parametrize("message", [WM_LBUTTONDOWN, WM_LBUTTONUP])
+def test_a_click_on_the_targets_process_is_a_takeover(message: int) -> None:
     c = _v2()
     c.open_bracket(TARGET)
-    _click(c, message=message, at=16.0, window=TARGET)
+    _mouse(c, message=message, at=16.0, seen=Seen(foreground=CONSOLE, under=TARGET, lag_ms=0))
     assert c.input_since_open() == TAKEOVER
     assert c.last_user() == 16.0
+
+
+def test_a_click_elsewhere_with_the_target_in_front_is_the_answer() -> None:
+    """A click goes where the pointer is: only the window under it decides."""
+    c = _v2()
+    c.open_bracket(TARGET)
+    _mouse(c, seen=Seen(foreground=TARGET, under=CONSOLE, lag_ms=0))
+    assert c.input_since_open() is None
+
+
+@pytest.mark.parametrize("message", [WM_MOUSEWHEEL, WM_MOUSEHWHEEL])
+@pytest.mark.parametrize(
+    ("front", "under"), [(CONSOLE, TARGET), (TARGET, CONSOLE), (TARGET, TARGET)]
+)
+def test_a_wheel_is_a_takeover_when_either_the_pointer_or_the_foreground_is_the_target(
+    message: int, front: int, under: int
+) -> None:
+    """[V2.193] AB-12: a wheel can go to the focused window, not the one under the pointer."""
+    c = _v2()
+    c.open_bracket(TARGET)
+    _mouse(c, message=message, seen=Seen(foreground=front, under=under, lag_ms=0))
+    assert c.input_since_open() == TAKEOVER
+
+
+def test_a_wheel_with_neither_the_target_is_the_answer() -> None:
+    c = _v2()
+    c.open_bracket(TARGET)
+    _mouse(c, message=WM_MOUSEWHEEL)
+    assert c.input_since_open() is None
 
 
 def test_a_bare_move_is_never_a_takeover_during_the_bracket() -> None:
     c = _v2()
     c.open_bracket(TARGET)
     for i in range(5):
-        c.on_mouse(message=WM_MOUSEMOVE, flags=0, extra=0, pt=(100 * i, 0), now=20.0 + i)
+        _mouse(c, message=WM_MOUSEMOVE, pt=(100 * i, 0), at=20.0 + i, seen=None)
     assert c.input_since_open() is None
     assert c.last_user() is None
     assert c.counts()["answer"] == 5
 
 
-def test_input_into_any_other_window_during_the_bracket_is_the_answer() -> None:
+def test_input_into_any_other_application_during_the_bracket_is_the_answer() -> None:
     c = _v2()
     c.open_bracket(TARGET)
     _key(c, A_KEY)
     _key(c, A_KEY, up=True)
-    _click(c)
-    _click(c, message=WM_LBUTTONUP)
-    _click(c, message=WM_MOUSEWHEEL)
+    _mouse(c)
+    _mouse(c, message=WM_LBUTTONUP)
+    _mouse(c, message=WM_MOUSEWHEEL)
     assert c.input_since_open() is None
     assert c.last_user() is None
     assert c.counts() == {"answer": 5}
+
+
+# ---- [V2.193] (2), (3): injected and own-tagged input inside the bracket -------------------
 
 
 def test_an_injected_untagged_key_during_the_bracket_is_a_takeover() -> None:
@@ -207,48 +264,113 @@ def test_an_injected_untagged_key_during_the_bracket_is_a_takeover() -> None:
     assert c.counts() == {"injected_other": 1}
 
 
-def test_another_steers_key_during_the_bracket_is_other_steer_input() -> None:
-    """[V2.58] (2): v1's constant tag in a run with its own tag, as the classifier tells today."""
+def test_an_injected_key_up_into_another_window_is_a_takeover() -> None:
+    """The tester's surviving M06."""
     c = _v2()
     c.open_bracket(TARGET)
-    _key(c, A_KEY, injected=True, extra=V1_TAG)
-    assert c.input_since_open() == OTHER_STEER_INPUT
+    _key(c, ENTER, up=True, injected=True)
+    assert c.input_since_open() == TAKEOVER
 
 
-def test_this_runs_own_tagged_input_during_the_bracket_is_never_counted() -> None:
-    """C6: the raise's own input carries the run tag and is Steer's, never the person's."""
+@pytest.mark.parametrize("message", [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_MOUSEMOVE])
+def test_an_injected_mouse_event_elsewhere_is_a_takeover(message: int) -> None:
+    """[V2.193] (2), the tester's R29: any injected event that is not the probe."""
     c = _v2()
     c.open_bracket(TARGET)
-    _key(c, A_KEY, window=TARGET, injected=True, extra=RUN_TAG)
-    c.on_mouse(message=WM_LBUTTONDOWN, flags=LLMHF_INJECTED, extra=RUN_TAG, pt=(1, 1), now=21.0,
-               window=TARGET)  # fmt: skip
-    c.close_bracket()
-    _key(c, A_KEY, injected=True, extra=RUN_TAG, at=30.0)
-    assert c.input_since_open() is None
-    assert c.last_user() is None
+    _mouse(c, message=message, injected=True)
+    assert c.input_since_open() == TAKEOVER
 
 
-@pytest.mark.parametrize("kind", ["key", "click"])
-def test_an_unread_window_during_the_bracket_is_a_takeover(kind: str) -> None:
-    """Fail closed: when the edge could not read where the input went it is not the answer."""
+@pytest.mark.parametrize("kind", ["key", "click", "move"])
+def test_this_runs_own_tag_on_anything_but_the_probe_is_a_takeover(kind: str) -> None:
+    """[V2.193] (3), the tester's R30: Steer sends only its hook probe while an ask is open."""
     c = _v2()
     c.open_bracket(TARGET)
     if kind == "key":
-        _key(c, A_KEY, window=None)
+        _key(c, A_KEY, injected=True, extra=RUN_TAG)
     else:
-        _click(c, window=None)
+        message = WM_LBUTTONDOWN if kind == "click" else WM_MOUSEMOVE
+        _mouse(c, message=message, injected=True, extra=RUN_TAG)
     assert c.input_since_open() == TAKEOVER
 
 
-def test_the_latest_class_since_the_open_is_reported() -> None:
-    """R3: the class as the classifier tells it today (`last_kind`): the latest input's."""
+def test_the_outstanding_probe_inside_the_bracket_is_steers_own() -> None:
     c = _v2()
     c.open_bracket(TARGET)
-    _key(c, A_KEY, window=TARGET)
+    _key(c, PROBE, up=True, injected=True, extra=PROBE_TAG, seen=None)
+    _mouse(c, message=WM_MOUSEMOVE, injected=True, extra=PROBE_TAG, seen=None)
+    c.set_probe_tag(PROBE_TAG + 1)  # the next probe: the last one's late echo is own and stale
+    _mouse(c, message=WM_MOUSEMOVE, injected=True, extra=PROBE_TAG, seen=None)
+    assert c.input_since_open() is None
+    assert c.counts() == {"steer": 3}
+
+
+def test_another_steers_key_during_the_bracket_is_other_steer_input() -> None:
+    c = _v2()
+    c.open_bracket(TARGET)
     _key(c, A_KEY, injected=True, extra=V1_TAG)
     assert c.input_since_open() == OTHER_STEER_INPUT
-    _key(c, A_KEY, window=TARGET)
+
+
+def test_the_strictest_class_stays() -> None:
+    """[V2.193] (1), the tester's R34: a takeover is never relabelled by later input."""
+    c = _v2()
+    c.open_bracket(TARGET)
+    _key(c, A_KEY, seen=Seen(foreground=TARGET, lag_ms=0))
+    _key(c, A_KEY, injected=True, extra=V1_TAG)
     assert c.input_since_open() == TAKEOVER
+    c.close_bracket()
+    _key(c, A_KEY, injected=True, extra=V1_TAG, at=40.0)
+    assert c.input_since_open() == TAKEOVER
+
+
+def test_another_steer_first_then_a_person_is_a_takeover() -> None:
+    c = _v2()
+    c.open_bracket(TARGET)
+    _key(c, A_KEY, injected=True, extra=V1_TAG)
+    _key(c, A_KEY, seen=Seen(foreground=TARGET, lag_ms=0))
+    assert c.input_since_open() == TAKEOVER
+
+
+# ---- [V2.193]: unread is a takeover -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "seen",
+    [
+        None,
+        Seen(foreground=None, under=None, lag_ms=0),
+        Seen(foreground=0, under=0, lag_ms=0),
+        Seen(foreground=-7, under=-7, lag_ms=0),
+        Seen(foreground=CONSOLE, under=CONSOLE, lag_ms=None),
+        Seen(foreground=CONSOLE, under=CONSOLE, lag_ms=BRACKET_LAG_MS + 1),
+    ],
+    ids=["no-reads", "none", "zero", "negative", "lag-unread", "late"],
+)
+@pytest.mark.parametrize("kind", ["key", "click", "wheel"])
+def test_an_unread_event_during_the_bracket_is_a_takeover(kind: str, seen: Seen | None) -> None:
+    """[V2.193] AB-07, (6): missing, zero, negative, or a callback too late to trust."""
+    c = _v2()
+    c.open_bracket(TARGET)
+    if kind == "key":
+        _key(c, A_KEY, seen=seen)
+    else:
+        _mouse(c, message=WM_LBUTTONDOWN if kind == "click" else WM_MOUSEWHEEL, seen=seen)
+    assert c.input_since_open() == TAKEOVER
+
+
+def test_a_wheel_with_one_side_unread_is_a_takeover() -> None:
+    c = _v2()
+    c.open_bracket(TARGET)
+    _mouse(c, message=WM_MOUSEWHEEL, seen=Seen(foreground=None, under=CONSOLE, lag_ms=0))
+    assert c.input_since_open() == TAKEOVER
+
+
+def test_a_callback_exactly_at_the_lag_bound_is_still_read() -> None:
+    c = _v2()
+    c.open_bracket(TARGET)
+    _key(c, A_KEY, seen=Seen(foreground=CONSOLE, lag_ms=BRACKET_LAG_MS))
+    assert c.input_since_open() is None
 
 
 # ---- the bracket's lifecycle -----------------------------------------------------------------
@@ -259,14 +381,16 @@ def test_input_before_the_open_is_not_counted_since_the_open() -> None:
     _key(c, A_KEY, at=12.0)
     assert c.last_user() == 12.0
     assert c.input_since_open() is None
+    assert not c.ever_opened()
     c.open_bracket(TARGET)
     assert c.input_since_open() is None
+    assert c.ever_opened()
 
 
 def test_a_new_bracket_starts_from_nothing() -> None:
     c = _v2()
     c.open_bracket(TARGET)
-    _key(c, A_KEY, window=TARGET)
+    _key(c, A_KEY, seen=Seen(foreground=TARGET, lag_ms=0))
     _key(c, ENTER)
     c.close_bracket()
     assert c.input_since_open() == TAKEOVER
@@ -293,9 +417,9 @@ def test_a_second_open_is_refused_and_leaves_the_bracket_as_it_was() -> None:
     c.open_bracket(TARGET)
     with pytest.raises(ValueError, match="already open"):
         c.open_bracket(CONSOLE)
-    _key(c, A_KEY, window=CONSOLE)
+    _key(c, A_KEY)
     assert c.input_since_open() is None, "still bound to the first target"
-    _key(c, A_KEY, window=TARGET)
+    _key(c, A_KEY, seen=Seen(foreground=TARGET, lag_ms=0))
     assert c.input_since_open() == TAKEOVER
 
 
@@ -309,11 +433,11 @@ def test_a_close_without_an_open_does_nothing_as_v1s_stray_close() -> None:
     assert c.input_since_open() is None, "no bracket was ever opened"
 
 
-@pytest.mark.parametrize("target", [0, -1, 1 << 64])
-def test_a_target_that_is_not_a_window_handle_is_refused(target: int) -> None:
+@pytest.mark.parametrize("process", [0, -1, 1 << 32, True, 1.5, "4321"])
+def test_a_process_that_is_not_a_process_id_is_refused(process: object) -> None:
     c = _v2()
-    with pytest.raises(ValueError, match="window handle"):
-        c.open_bracket(target)
+    with pytest.raises(ValueError, match="process id"):
+        c.open_bracket(process)  # type: ignore[arg-type]  # the refusal under test
     assert not c.bracket_open()
 
 
@@ -323,43 +447,127 @@ def test_v1_mode_refuses_a_bracket() -> None:
         c.open_bracket(TARGET)
 
 
-def test_v1s_depth_bracket_still_exempts_everything_in_v2_mode_without_a_target() -> None:
-    """The v2 mode adds a bracket; it leaves the depth-counted one as it is."""
+def test_the_bracket_mode_refuses_v1s_depth_bracket() -> None:
+    """[V2.193] (5) AB-10: a depth bracket must never swallow input after a close."""
     c = _v2()
-    c.mark_ask_open()
-    _key(c, A_KEY, window=TARGET)
-    c.mark_ask_closed()
-    assert c.last_user() is None
-    assert c.input_since_open() is None
+    with pytest.raises(ValueError, match="target"):
+        c.mark_ask_open()
+    _key(c, A_KEY, at=30.0)
+    assert c.last_user() == 30.0
 
 
-# ---- the edge's reads, as data on the event --------------------------------------------------
+def test_the_bracket_mode_needs_the_v2_probe_tags() -> None:
+    with pytest.raises(ValueError, match="probe tags"):
+        Classifier(started_at=1.0, extra_info=RUN_TAG, probe_vk=PROBE, answer_bracket=True)
 
 
-class _Reads:
-    def __init__(self) -> None:
+# ---- the edge's reads, as data on the event (`read_seen`, `resolve_process`) ---------------
+
+
+TARGET_WIN = 0x0001_0A2C
+TARGET_CHILD = 0x0001_0B00
+TARGET_SECOND = 0x0001_0C00
+TARGET_POPUP = 0x0001_0D00
+CONSOLE_WIN = 0x0002_0B3E
+OWNERS = {TARGET_WIN: TARGET, TARGET_CHILD: TARGET, TARGET_SECOND: TARGET,
+          TARGET_POPUP: TARGET, CONSOLE_WIN: CONSOLE}  # fmt: skip
+
+
+class Reads:
+    """A fake edge: a foreground window, a window under every point, and a process map."""
+
+    def __init__(self, *, front: int | None = CONSOLE_WIN, under: int | None = CONSOLE_WIN) -> None:
+        self.front = front
+        self.under = under
+        self.raises: str | None = None
         self.calls: list[str] = []
 
     def foreground(self) -> int | None:
         self.calls.append("foreground")
-        return TARGET
+        if self.raises == "foreground":
+            raise OSError(5, "access denied")
+        return self.front
 
-    def root_at(self, x: int, y: int) -> int | None:
-        self.calls.append(f"root_at:{x},{y}")
-        return CONSOLE
+    def window_at(self, x: int, y: int) -> int | None:
+        self.calls.append(f"window_at:{x},{y}")
+        if self.raises == "window_at":
+            raise OSError(5, "access denied")
+        return self.under
+
+    def process_of(self, window: int) -> int | None:
+        self.calls.append(f"process_of:{window:#x}")
+        if self.raises == "process_of":
+            raise OSError(1400, "invalid window handle")
+        return OWNERS.get(window)
 
 
-def test_a_key_carries_the_foreground_window_and_a_click_the_root_under_its_point() -> None:
-    reads = _Reads()
-    assert bracket_window(reads, message=None) == TARGET
-    assert bracket_window(reads, message=WM_LBUTTONDOWN, pt=(7, 9)) == CONSOLE
-    assert bracket_window(reads, message=WM_MOUSEWHEEL, pt=(1, 2)) == CONSOLE
-    assert reads.calls == ["foreground", "root_at:7,9", "root_at:1,2"]
+def test_a_key_reads_the_foregrounds_process_a_click_the_pointers_a_wheel_both() -> None:
+    reads = Reads(front=TARGET_WIN, under=CONSOLE_WIN)
+    assert read_seen(reads, message=None, pt=(0, 0), lag_ms=3) == Seen(TARGET, None, 3)
+    assert read_seen(reads, message=WM_LBUTTONDOWN, pt=(7, 9), lag_ms=0) == Seen(None, CONSOLE, 0)
+    assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(1, 2), lag_ms=0) == Seen(TARGET, CONSOLE, 0)
+    assert "window_at:7,9" in reads.calls
 
 
 def test_a_bare_move_and_a_missing_reader_read_nothing() -> None:
-    reads = _Reads()
-    assert bracket_window(reads, message=WM_MOUSEMOVE, pt=(7, 9)) is None
+    reads = Reads()
+    assert read_seen(reads, message=WM_MOUSEMOVE, pt=(7, 9), lag_ms=0) == Seen(lag_ms=0)
     assert reads.calls == []
-    assert bracket_window(None, message=None) is None
-    assert bracket_window(None, message=WM_LBUTTONDOWN) is None
+    assert read_seen(None, message=None, pt=(0, 0), lag_ms=0) is None
+
+
+@pytest.mark.parametrize("where", ["foreground", "window_at", "process_of"])
+def test_a_read_that_raises_is_unread_never_a_lost_event(where: str) -> None:
+    """[V2.193] AB-08: caught at the edge, and unread is a takeover."""
+    reads = Reads(front=CONSOLE_WIN, under=CONSOLE_WIN)
+    reads.raises = where
+    seen = read_seen(reads, message=WM_MOUSEWHEEL, pt=(1, 1), lag_ms=0)
+    assert seen is not None
+    assert None in (seen.foreground, seen.under)
+    c = _v2()
+    c.open_bracket(TARGET)
+    _mouse(c, message=WM_MOUSEWHEEL, seen=seen)
+    assert c.input_since_open() == TAKEOVER
+
+
+@pytest.mark.parametrize("window", [0, -3, None])
+def test_window_zero_is_unread_and_its_process_is_never_asked(window: int | None) -> None:
+    """[V2.193] AB-07: no foreground window (a switch in progress) is unread."""
+    reads = Reads(front=window)
+    assert read_seen(reads, message=None, pt=(0, 0), lag_ms=0) == Seen(None, None, 0)
+    assert not any(call.startswith("process_of") for call in reads.calls)
+
+
+@pytest.mark.parametrize("window", [TARGET_CHILD, TARGET_SECOND, TARGET_POPUP])
+def test_any_window_of_the_target_application_is_the_target(window: int) -> None:
+    """[V2.193] AB-01 (a child handle bound), AB-02 (a second window of the same application),
+    AB-04 (the target's own popup): all one process, all takeovers."""
+    reads = Reads(front=window, under=window)
+    c = _v2()
+    process = resolve_process(reads, TARGET_CHILD)  # bound by a child handle
+    assert process == TARGET
+    c.open_bracket(process)
+    _key(c, A_KEY, seen=read_seen(reads, message=None, pt=(0, 0), lag_ms=0))
+    assert c.input_since_open() == TAKEOVER
+    c.close_bracket()
+    c.open_bracket(TARGET)
+    _mouse(c, seen=read_seen(reads, message=WM_LBUTTONDOWN, pt=(3, 3), lag_ms=0))
+    assert c.input_since_open() == TAKEOVER
+
+
+@pytest.mark.parametrize("window", [0, -1, True, 1.5, None, 1 << 64, 0x0009_9999])
+def test_a_target_whose_process_cannot_be_read_resolves_to_none(window: object) -> None:
+    assert resolve_process(Reads(), window) is None
+    assert resolve_process(None, TARGET_WIN) is None
+
+
+def test_a_resolve_that_raises_is_none() -> None:
+    reads = Reads()
+    reads.raises = "process_of"
+    assert resolve_process(reads, TARGET_WIN) is None
+
+
+def test_the_lag_is_wrap_safe_on_the_32_bit_tick() -> None:
+    assert tick_lag(1_000, 1_250) == 250
+    assert tick_lag(0xFFFF_FFF0, 0x10) == 0x20
+    assert tick_lag(1_250, 1_000) == 0, "an event stamped after entry: a skewed tick"

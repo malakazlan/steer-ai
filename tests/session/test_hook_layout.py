@@ -79,7 +79,6 @@ PINNED_CONFIG = (
     "end_self_failures",
     "probe_tag",
     *(f"retired_{i}" for i in range(16)),
-    "ask_target",
     "ask_bracket",
 )
 NO_INPUT_CONTENT = ("vk", "scan", "key_code", "char", "text", "point", "pos", "_x", "_y", "data")

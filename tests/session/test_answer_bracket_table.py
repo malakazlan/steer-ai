@@ -13,11 +13,14 @@ import pytest
 
 from steerai.loop2.consent import InputEvent, input_after_answer
 from steerai.session.helper_core import HelperCore
-from steerai.session.hook_classifier import LLKHF_UP, WM_LBUTTONDOWN, Classifier
+from steerai.session.hook_classifier import LLKHF_UP, WM_LBUTTONDOWN, Classifier, Seen
 from tests.session.test_helper_monitor import FREQ, PID, _rig
 
 TARGET = 0x0001_0A2C
 CONSOLE = 0x0002_0B3E
+"""The target's and the console's windows."""
+TARGET_PROCESS = 4321
+CONSOLE_PROCESS = 999
 ENTER = 0x0D
 SHIFT = 0x10
 A_KEY = 0x41
@@ -62,22 +65,23 @@ def pure(inside: Sequence[Ev], after: Sequence[Ev]) -> bool:
     return input_after_answer(events)
 
 
-def feed_classifier(
-    c: Classifier, events: Sequence[Ev], start: float, *, window: int = CONSOLE
-) -> None:
+AT_CONSOLE = Seen(foreground=CONSOLE_PROCESS, under=CONSOLE_PROCESS, lag_ms=0)
+
+
+def feed_classifier(c: Classifier, events: Sequence[Ev], start: float) -> None:
     for i, (key, down) in enumerate(events):
         at = start + i
         if key is None:
             message = WM_LBUTTONDOWN if down else WM_LBUTTONUP
-            c.on_mouse(message=message, flags=0, extra=0, pt=(5, 5), now=at, window=window)
+            c.on_mouse(message=message, flags=0, extra=0, pt=(5, 5), now=at, seen=AT_CONSOLE)
         else:
-            c.on_keyboard(flags=0 if down else LLKHF_UP, extra=0, now=at, vk=key, window=window)
+            c.on_keyboard(flags=0 if down else LLKHF_UP, extra=0, now=at, vk=key, seen=AT_CONSOLE)
 
 
 def classifier(inside: Sequence[Ev], after: Sequence[Ev]) -> bool:
     c = Classifier(started_at=1.0, extra_info=0x1234_5678, probe_vk=0x0E, probe_tags=True,
                    answer_bracket=True)  # fmt: skip
-    c.open_bracket(TARGET)
+    c.open_bracket(TARGET_PROCESS)
     feed_classifier(c, inside, 10.0)
     c.close_bracket()
     feed_classifier(c, after, 100.0)
@@ -85,14 +89,18 @@ def classifier(inside: Sequence[Ev], after: Sequence[Ev]) -> bool:
 
 
 class _Console:
-    """The helper's edge: every key and click inside the bracket went to the console."""
+    """The edge: every key and click inside the bracket went to the console's application; the
+    target window belongs to the target's."""
 
     def foreground(self) -> int | None:
         return CONSOLE
 
-    def root_at(self, x: int, y: int) -> int | None:
+    def window_at(self, x: int, y: int) -> int | None:
         del x, y
         return CONSOLE
+
+    def process_of(self, window: int) -> int | None:
+        return {TARGET: TARGET_PROCESS, CONSOLE: CONSOLE_PROCESS}.get(window)
 
 
 def feed_helper(core: HelperCore, events: Sequence[Ev], start: int) -> None:
@@ -108,12 +116,13 @@ def feed_helper(core: HelperCore, events: Sequence[Ev], start: int) -> None:
 
 
 def helper(inside: Sequence[Ev], after: Sequence[Ev]) -> bool:
-    """X13: Steer's `HelperMonitor` writes the bracket words, the helper's core reads them before
-    each event, and Steer reads the class back from the status words."""
-    rig = _rig()
+    """X13: Steer's `HelperMonitor` resolves the target and writes the bracket word, the
+    helper's core reads it at its loop and before each event, and Steer reads the class back."""
+    rig = _rig(reads=_Console())
     core = HelperCore(config=rig.helper.config, status=rig.helper.status_w, freq=FREQ,
                       started_qpc=1_000, pid=PID, reads=_Console())  # fmt: skip
     rig.monitor.mark_ask_open(TARGET)
+    core.loop(qpc=int(rig.t[0] * FREQ), unbiased_100ns=0)  # one heartbeat: the open is seen
     feed_helper(core, inside, 2_000)
     rig.monitor.mark_ask_closed()
     feed_helper(core, after, 3_000)

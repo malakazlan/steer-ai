@@ -150,17 +150,23 @@ class Monitor(Protocol):
         ...
 
     def mark_ask_open(self, target: int) -> None:
-        """[V2.181] (2), B10, X13: the step 4 ask's answer bracket, bound to the target window's
-        handle; a second open is refused (ValueError). No caller opens one yet (the wiring PR)."""
+        """[V2.193], B10, X13: the step 4 ask's answer bracket, bound to the application that
+        owns the target window (its process, resolved at the open). Refused (a second open, a
+        target that is not a window handle or whose process cannot be read, a monitor that is
+        not running) as `SteerError(GATE_BLOCKED, "ask_bracket_failed")`. No caller opens one
+        yet (the wiring PR)."""
         ...
 
     def mark_ask_closed(self) -> None:
-        """The ask is over; with no bracket open it does nothing."""
+        """The ask is over; with no bracket open (an open that failed, or none) it does nothing
+        and never raises."""
         ...
 
     def input_since_answer(self) -> InputKind | None:
-        """[V2.181] (2), [V2.90] (3), C2: the class of takeover input since the bracket opened
-        (the answer key's own key-up after the close excluded); None when there was none."""
+        """[V2.193], [V2.90] (3), C2: the strictest class of takeover input since the bracket
+        opened (the answer key's own key-up after the close excluded); None when there was none.
+        A monitor that cannot vouch (closed, lost, restarted, no bracket opened) raises
+        `SteerError(GATE_BLOCKED, "ask_bracket_failed")`, never no-input."""
         ...
 
     def close(self) -> None: ...

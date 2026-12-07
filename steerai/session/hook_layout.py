@@ -2,7 +2,7 @@
 
 Two sections, one writer each:
 - config: written by Steer before the helper starts, then immutable, except `ask_depth`,
-  `kill_ack` and the answer bracket's `ask_target` and `ask_bracket`, each its own word with
+  `kill_ack` and the answer bracket's `ask_bracket`, each its own word with
   Steer the only writer;
 - status: written by the helper's one thread only.
 
@@ -79,7 +79,6 @@ CONFIG_WORDS: Final = (
     "end_self_failures",
     "probe_tag",
     *RETIRED_WORDS,
-    "ask_target",
     "ask_bracket",
 )
 LATENCY_BUCKETS: Final = 1001
@@ -93,8 +92,9 @@ HISTOGRAMS: Final = (("latency", LATENCY_BUCKETS), ("run_time", RUN_TIME_BUCKETS
 MAGIC: Final = 0x5354_4545_484F_4F4B
 """`STEEHOOK`: the config section's first word."""
 LAYOUT_VERSION: Final = 6
-"""6: the answer bracket ([V2.181] (2), X13): Steer writes `ask_target`, then `ask_bracket`
-(a count, odd while a bracket is open); the helper publishes `bracket_input`. 5: `proof_*` (the
+"""6: the answer bracket ([V2.193], X13): Steer writes `ask_bracket`, the bracket's count (odd
+while open) and the target's process id in ONE word, so the helper can never pair a count with
+another bracket's target; the helper publishes `bracket_input`. 5: `proof_*` (the
 tag of the last probe each hook saw) replaced `delivered_*`, with `proof_qpc_*` its time; Steer
 writes the retired ring, then `probe_tag`, before it injects a probe ([V2.81]); older versions
 are refused."""
@@ -221,6 +221,27 @@ def pack_bracket_input(bracket: int, kind: int) -> int:
     if not 0 <= bracket < 1 << (64 - _CLASS_BITS):
         raise ValueError("the bracket count must fit in 62 bits")
     return bracket << _CLASS_BITS | kind
+
+
+_COUNT_BITS: Final = 32
+_COUNT_MASK: Final = (1 << _COUNT_BITS) - 1
+
+
+def pack_ask_bracket(count: int, process: int) -> int:
+    """[V2.193], #566 tester item 6: Steer's `ask_bracket` word: the bracket's count (low 32
+    bits; odd while a bracket is open) and the target's process id (high 32 bits, a DWORD), one
+    aligned 8-byte store, so the pair is read whole or not at all (that such a store is untorn
+    is probe P6, as for every word here)."""
+    if not 0 <= count <= _COUNT_MASK:
+        raise ValueError("the bracket count must fit in 32 bits")
+    if not 0 <= process <= _COUNT_MASK:
+        raise ValueError("a process id is a 32-bit value")
+    return process << _COUNT_BITS | count
+
+
+def unpack_ask_bracket(word: int) -> tuple[int, int]:
+    """(count, process id)."""
+    return word & _COUNT_MASK, word >> _COUNT_BITS
 
 
 def unpack_bracket_input(word: int) -> tuple[int, int]:
