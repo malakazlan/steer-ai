@@ -201,7 +201,8 @@ def test_a_commit_subgoal_is_still_refused_at_step_4(spy: Spy) -> None:
         later=shown([NEWS]),
     )
     run4(world)
-    assert ClaimResult("s1", "standard_only") in logged(world)
+    # 4c.4d3 (O6, [V2.171] Q-F): only the send verdict closes it; before any, `no_record`
+    assert ClaimResult("s1", "no_record") in logged(world)
     assert spy.calls == []
 
 
