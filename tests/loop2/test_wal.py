@@ -458,8 +458,9 @@ def test_no_codec_no_ledger(tmp_path: Path) -> None:
 
 
 def test_a_second_writer_in_this_process_is_refused(ledger: V2Ledger) -> None:
-    with pytest.raises(WalError, match="ledger_locked"):
-        start(ledger.path.parent, "t-1", codec=FAKE)
+    """[V2.191] (4): the open ledger holds the root, so a second start is refused at the root."""
+    with pytest.raises(WalError, match="ledger_root_busy"):
+        start(ledger.path.parent, "t-1", codec=FAKE, root_wait_s=0.0)
 
 
 def test_the_lock_is_free_again_after_close(tmp_path: Path) -> None:
@@ -467,7 +468,11 @@ def test_the_lock_is_free_again_after_close(tmp_path: Path) -> None:
     _open(tmp_path).close()
 
 
-def test_another_task_id_is_another_writer(ledger: V2Ledger) -> None:
+def test_another_task_id_waits_for_the_root(ledger: V2Ledger) -> None:
+    """[V2.191] (4): one step 4 task per root; another task id starts once the first closes."""
+    with pytest.raises(WalError, match="ledger_root_busy"):
+        start(ledger.path.parent, "t-2", codec=FAKE, root_wait_s=0.0)
+    ledger.close()
     _open(ledger.path.parent, "t-2").close()
 
 
@@ -496,8 +501,8 @@ def test_a_second_writer_in_another_process_is_refused(tmp_path: Path) -> None:
         assert holder.stdout is not None
         assert holder.stdin is not None
         assert holder.stdout.readline().strip() == b"held"  # text mode: CRLF on Windows
-        with pytest.raises(WalError, match="ledger_locked"):
-            start(tmp_path, "t-1", codec=FAKE)
+        with pytest.raises(WalError, match="ledger_root_busy"):  # [V2.191] (4): the root
+            start(tmp_path, "t-1", codec=FAKE, root_wait_s=0.0)
         holder.stdin.write(b"\n")
         holder.stdin.flush()
         assert holder.wait(timeout=60) == 0
@@ -528,11 +533,13 @@ def test_the_ledger_key_is_v1s_action_key_on_fixed_inputs() -> None:
 
 
 def test_keys_differ_between_task_ids(tmp_path: Path) -> None:
-    one, two = _open(tmp_path, "t-1"), _open(tmp_path, "t-2")
     click = act("click", target=SEND.id)
-    assert one.key_for(click, SEND, text=None) != two.key_for(click, SEND, text=None)
-    one.close()
-    two.close()
+    keys = []
+    for task_id in ("t-1", "t-2"):  # one at a time: one step 4 task per root ([V2.191] (4))
+        opened = _open(tmp_path, task_id)
+        keys.append(opened.key_for(click, SEND, text=None))
+        opened.close()
+    assert keys[0] != keys[1]
 
 
 def test_the_file_lives_under_the_given_root_and_names_no_task_id(tmp_path: Path) -> None:
@@ -928,10 +935,12 @@ def test_a_damaged_ledger_of_another_task_refuses_the_start(tmp_path: Path) -> N
 
 
 def test_the_operator_listing_covers_every_ledger_under_the_root(tmp_path: Path) -> None:
-    both = [_open(tmp_path, "run-1"), _open(tmp_path, "run-2")]
-    for opened in both:
+    for task_id in ("run-1", "run-2"):  # each left unsettled under its own root, then gathered:
+        root = tmp_path / task_id  # an unsettled record refuses any later start under a root
+        opened = _open(root, task_id)
         opened.mark_acting(_write(opened))
         opened.close()
+        opened.path.replace(tmp_path / opened.path.name)
     rows = unsettled(tmp_path, codec=FAKE)
     assert sorted(r.ledger for r in rows) == sorted(
         ledger_path(tmp_path, t).stem for t in ("run-1", "run-2")
@@ -968,8 +977,8 @@ def test_a_readable_ledger_is_never_retired(tmp_path: Path) -> None:
 
 
 def test_a_held_ledger_is_never_retired(ledger: V2Ledger) -> None:
-    with pytest.raises(WalError, match="ledger_locked"):
-        retire(ledger.path.parent, ledger.path.stem, codec=FAKE)
+    with pytest.raises(WalError, match="ledger_root_busy"):  # LS-10: the root first
+        retire(ledger.path.parent, ledger.path.stem, codec=FAKE, root_wait_s=0.0)
 
 
 def test_the_retire_command(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1187,8 +1196,10 @@ def test_a_settled_record_takes_no_finding(tmp_path: Path, outcome: str) -> None
 def test_the_clear_refuses_while_the_owning_process_holds_the_ledger(ledger: V2Ledger) -> None:
     ledger.close_record(ledger.mark_acting(_write(ledger)), "unknown")
     size = ledger.path.stat().st_size
-    with pytest.raises(WalError, match="ledger_locked"):
-        clear(ledger.path.parent, ledger.path.stem, 0, "not_sent", codec=FAKE, who="op")
+    with pytest.raises(WalError, match="ledger_root_busy"):  # LS-10: the root first
+        clear(
+            ledger.path.parent, ledger.path.stem, 0, "not_sent", codec=FAKE, who="op", root_wait_s=0
+        )
     assert ledger.path.stat().st_size == size
 
 

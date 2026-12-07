@@ -125,6 +125,7 @@ def test_a_failed_acting_mark_is_false_and_the_record_stays_written(
     _broken_writes(monkeypatch)
     assert gate.mark_acting(decision) is False
     assert on_disk(tmp_path) == [("written", None)]
+    ledger.inner.close()  # [V2.191] (4): the root is held until the task's ledger closes
     assert isinstance(start(tmp_path, "t-2", codec=FAKE), StartRefusal)
 
 
