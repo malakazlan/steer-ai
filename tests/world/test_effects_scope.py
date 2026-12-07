@@ -150,3 +150,11 @@ def test_an_inner_document_that_vanishes_compares_the_whole_window() -> None:
     report = observe(_obs([*BROWSER, frame, button]), _obs(BROWSER), acted=button[3])
     assert "frame_changed" not in report.tokens
     assert "dismissed" in report.tokens
+
+
+def test_the_acted_exemption_is_public_and_is_the_observers_own_rule() -> None:
+    """[V2.183] (2): the send verdict reads the region the observer exempts around the acted
+    element by the observer's own rule, never a copy; exposing it changes no behaviour."""
+    from steerai.world import effects  # noqa: PLC0415 - this test only
+
+    assert effects.exemption is effects._exemption

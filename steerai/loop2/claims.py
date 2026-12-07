@@ -15,7 +15,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from typing import Final, Literal
 
@@ -133,6 +133,9 @@ NoLandmark = Literal["no_landmark"]
 Signal = Literal["in_delta", "new_top_document", "under_revealed"]
 MAX_EVIDENCE: Final = 4
 """The most ids one `content_present` claim may cite (§3.1 rule 2)."""
+EVIDENCE_ROLES: Final = frozenset({"Text", "Group", "ListItem"})
+"""[V2.104] (2), [V2.171] Q-B: the closed allow-list of roles a strict send's evidence may have;
+any other role (Custom included, until probe data) is not evidence."""
 Withheld = Literal[
     "typed_words",
     "acted_words",
@@ -610,19 +613,33 @@ class _Proved:
 def _extra_effect(after: Snapshot, before: Snapshot, proved: _Proved) -> list[ClaimToken]:
     """[V2.94] (1), [V2.101] (1), #514: every named element of the scope Document that is new or
     changed since the record's before, wherever it sits, except the cited elements and their
-    descendants named the typed text after folding (the bubble's own text node), and the sent
+    descendants named the typed text after folding whose role is on `EVIDENCE_ROLES` (the
+    bubble's own text node; [V2.104]: any other equal-named role is an extra effect), and the sent
     field's subtree when it is back to its recorded empty state ([V2.102] SC-22). Changed counts
     a role, name or visibility change (SC-04); elements with no RuntimeId are counted by role,
     folded name and visibility on both sides of the scope Document, so an equal line before
     never hides a new one (SC-05). No word list."""
-    now = _scoped(after, proved.scope_document)
-    was = _scoped(before, proved.scope_document)
     by_id = {e.id: e for e in after.elements}
     own = {e.id for e in proved.cited}
+
+    def exempt(element: Element) -> bool:
+        return _exempt(element, by_id, own, proved)
+
+    return new_named(after, before, proved.scope_document, exempt)
+
+
+def new_named(
+    after: Snapshot, before: Snapshot, scope_document: RuntimeId, exempt: Callable[[Element], bool]
+) -> list[ClaimToken]:
+    """The whole-scope rule's one definition (`_extra_effect`, and the send verdict per read of
+    the hold): `extra_effect` when a named element of the scope Document on `after` that
+    `exempt` does not cover is new or changed since `before` (see `_extra_effect`)."""
+    now = _scoped(after, scope_document)
+    was = _scoped(before, scope_document)
     old = {(e.runtime_id, _look(e)) for e in was if e.runtime_id}
     unkeyed = Counter(_look(e) for e in was if not e.runtime_id)
     for element in now:
-        if not comparable(element.name) or _exempt(element, by_id, own, proved):
+        if not comparable(element.name) or exempt(element):
             continue
         if element.runtime_id:
             if (element.runtime_id, _look(element)) not in old:
@@ -645,10 +662,15 @@ def _look(element: Element) -> tuple[str, str, bool, bool]:
 
 
 def _exempt(element: Element, by_id: Mapping[int, Element], own: set[int], proved: _Proved) -> bool:
+    """A cited element, the empty composer's subtree (SC-22), and a descendant of a cited element
+    named the typed text whose role is on the evidence allow-list ([V2.104], [V2.171] Q-B): an
+    equal-named element of any other role does not qualify and is an extra effect."""
     if element.id in own:
         return True
     if proved.empty_field is not None and _inside(element, dict(by_id), proved.empty_field):
         return True
+    if element.role not in EVIDENCE_ROLES:
+        return False
     if not name_matches(element.name, proved.span.text, scoped=True):
         return False
     seen: set[int] = set()
