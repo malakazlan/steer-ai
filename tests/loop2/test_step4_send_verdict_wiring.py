@@ -14,21 +14,22 @@ import pytest
 
 from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
-from steerai.loop2 import ready, runner
+from steerai.loop2 import cli, ready, runner
 from steerai.loop2._stub import PENDING_STEP
 from steerai.loop2.decision import Claim, Decision
 from steerai.loop2.gate_ledger import DispatchClose
-from steerai.loop2.history import ClaimResult, Entered, Proven, ProvenHow
+from steerai.loop2.history import ClaimResult, Entered, LogEntry, Proven, ProvenHow, render
 from steerai.loop2.loop import (
     Dispatch,
     RawValueRead,
+    RiskVerdict,
     Step4Outcome,
     TaskOutcome,
     observer_scope,
 )
 from steerai.loop2.record import StartRefusal
 from steerai.loop2.runner import _Run, run_task
-from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, send_verdict
+from steerai.loop2.send_verdict import MIN_GUARD_MS, VERDICT_TOKENS, SendVerdict, send_verdict
 from steerai.loop2.step4_endings import step4_ending
 from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.loop2.turn_trace import closed
@@ -744,3 +745,48 @@ def test_a_commit_subgoal_closing_a_value_never_closes_on_a_value_read(tmp_path:
     run._claims([Claim(subgoal="s1", kind="value", param="text", evidence=[MESSAGE.id])], page)
     assert "s1" not in run.proven
     assert ClaimResult("s1", "no_record") in run.log
+
+
+# ---- W12 (O16, [V2.184], [V2.186], #562): counting ---------------------------------------------
+
+
+def test_every_token_of_a_not_proven_verdict_is_counted_and_none_reaches_history(
+    tmp_path: Path,
+) -> None:
+    gate = send_gate(tmp_path)
+    page = gate.world.screen
+    reads = [
+        HoldRead("full", SENT_REPORT, sent_with(page, TOAST), 1000),
+        HoldRead("full", SENT_REPORT, page, MIN_GUARD_MS),
+    ]
+    gate.world.holds = [held(reads)]
+    run = _run(gate)
+    ((_, verdict),) = run.verdicts.values()
+    assert verdict.tokens
+    assert dict(_out(run).verdict_tokens) == dict.fromkeys(verdict.tokens, 1)
+    sent_at = max(i for i, r in enumerate(run.log) if isinstance(r, LogEntry))
+    later = [render(r) for r in run.log[sent_at:]]
+    assert not [line for line in later for t in VERDICT_TOKENS if t in line.split(":")]
+    assert len(gate.world.views) == 2  # and no model view after the dispatch at all
+    line = cli._result(_out(run), task().budgets, {})
+    assert line["step4"]["verdict_tokens"] == dict(sorted(dict.fromkeys(verdict.tokens, 1).items()))
+
+
+def test_a_proven_send_counts_no_verdict_token(tmp_path: Path) -> None:
+    assert _out(_run(send_gate(tmp_path))).verdict_tokens == ()
+
+
+def test_a_latched_refusal_with_no_why_counts_no_none_key(tmp_path: Path) -> None:
+    """#562 at its producer: `latched_high` is keyed by the rule that set the tier, and a rating
+    with no rule adds no key (never "None")."""
+    run = _Run(_task(), send_gate(tmp_path).full())
+    run.subgoals = (Subgoal(id="s1", desc="r", params={}, closes="page"),)
+    run.send_latched = True
+    rated = RiskVerdict(risk="R2", why=None)
+    target = thread_page().snapshot.elements[0]
+    run._step4_refused(
+        act("click", target=target.id, subgoal="s1"), target, thread_page(), rated,
+        guard="latched", token="commit_undeclared", rated=rated,  # noqa: S106 - a refusal token
+    )  # fmt: skip
+    assert run.step4.latched_high == {}
+    assert run.commit_guards == {"latched": 1}

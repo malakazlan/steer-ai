@@ -619,6 +619,8 @@ class _Step4Counts:
     port_details: dict[str, int] = field(default_factory=dict)
     send_claims: int = 0
     """Packet 4c.4d O6, [V2.171] Q-F: model claims on a step 4 send subgoal (never checked)."""
+    verdict_tokens: dict[str, int] = field(default_factory=dict)
+    """Packet 4c.4d O16: every token of a not-proven send verdict, in the order first seen."""
     latch_lifted: bool = False
     """Packet 4c.4d O11: a proven send lifted the send-text latch."""
     sends_after_send: int = 0
@@ -1142,6 +1144,7 @@ class _Run:
             port_details=tuple(self.step4.port_details.items()),
             send_claims=self.step4.send_claims,
             latch_lifted=self.step4.latch_lifted,
+            verdict_tokens=tuple(self.step4.verdict_tokens.items()),
             sends_after_send=self.step4.sends_after_send,
             text_left_in_field=self._text_left(),
         )
@@ -2580,8 +2583,8 @@ class _Run:
             token = "commit_undeclared"  # noqa: S105 - a refusal token
         if guard is not None and token == "commit_undeclared":  # noqa: S105 - a token
             self.commit_guards[guard] = self.commit_guards.get(guard, 0) + 1
-            if guard == "latched" and RISKS.index(rated.risk) >= _R2:
-                why = str(rated.why)  # GR-13 by its rule ([V2.118] (1))
+            why = rated.why  # GR-13 by its rule ([V2.118] (1)); #562: a rating with no rule adds
+            if guard == "latched" and RISKS.index(rated.risk) >= _R2 and why is not None:  # none
                 self.step4.latched_high[why] = self.step4.latched_high.get(why, 0) + 1
         if token is None and action.commit == "send" and not self._ready(action, observed):
             return True
@@ -3373,6 +3376,8 @@ class _Run:
             self.step4.gate_internal += 1
             self._close_sent(pass_, watched)
         if not verdict.proven:  # [V2.171] Q-C: terminal, by code, no model call
+            for token in verdict.tokens:  # O16: record-only, never history ([V2.94] (1))
+                self.step4.verdict_tokens[token] = self.step4.verdict_tokens.get(token, 0) + 1
             self._close_sent(pass_, watched)
         self._send_proven(pass_, watched, sent)
 

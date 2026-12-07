@@ -70,6 +70,7 @@ from steerai.loop2.runner import (
     UnboundWhy,
     run_task,
 )
+from steerai.loop2.send_verdict import VerdictToken
 from steerai.loop2.task import Budgets, Envelope, Step, Task
 from steerai.orchestrator.console import escape_text
 from steerai.orchestrator.contracts import RISKS
@@ -167,7 +168,7 @@ TALLY_KEYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "foreign_drafts": frozenset(get_args(DraftCause)),
         "caution_closes": OUTCOMES,
         "port_details": frozenset(GATED_PORT_DETAILS),
-        "verdict_tokens": frozenset(get_args(ClaimToken)),
+        "verdict_tokens": frozenset(get_args(ClaimToken)) | frozenset(get_args(VerdictToken)),
     }
 )
 """[V2.184] (2): each tally's closed keys, from its producer's closed set; a key outside it is
