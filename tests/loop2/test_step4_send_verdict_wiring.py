@@ -19,15 +19,21 @@ from steerai.loop2._stub import PENDING_STEP
 from steerai.loop2.decision import Claim, Decision
 from steerai.loop2.gate_ledger import DispatchClose
 from steerai.loop2.history import ClaimResult, Entered, Proven, ProvenHow
-from steerai.loop2.loop import Dispatch, Step4Outcome, TaskOutcome, observer_scope
+from steerai.loop2.loop import (
+    Dispatch,
+    RawValueRead,
+    Step4Outcome,
+    TaskOutcome,
+    observer_scope,
+)
 from steerai.loop2.record import StartRefusal
-from steerai.loop2.runner import _Run
+from steerai.loop2.runner import _Run, run_task
 from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, send_verdict
 from steerai.loop2.step4_endings import step4_ending
 from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.loop2.turn_trace import closed
 from steerai.loop2.wal import V2Ledger
-from steerai.world.effects import Observed
+from steerai.world.effects import Observed, ValueFact
 from steerai.world.watch import HoldRead, Watched
 from steerai.world.watch import watch as world_watch
 from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, on_disk, r2_spy
@@ -228,8 +234,8 @@ def _closes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
-def _not_proven(root: Path, how: str = "enter") -> Gate:
-    gate = send_gate(root, how)
+def _not_proven(root: Path, how: str = "enter", **kw: Any) -> Gate:  # Any: `Gate` fields
+    gate = send_gate(root, how, **kw)
     page = gate.world.screen
     gate.world.holds = [hold_of(page, page)]  # the bubble never appears
     return gate
@@ -646,3 +652,44 @@ def test_after_a_proven_send_an_undeclared_act_on_its_target_is_never_asked(
     assert len(gate.asks) == 1
     assert dict(_out(run).refusals) == {"commit_undeclared": 1}
     assert len([d for d in gate.world.dispatched if d.risk == "R2"]) == 1
+
+
+# ---- W9 (O10, [V2.116] GR-27, [V2.118] (12)): text left in the field --------------------------
+
+FILLED_RAW = RawValueRead(raw_empty=False, fact=ValueFact(filled=True, digest="typed"))
+UNREAD_RAW = RawValueRead(raw_empty=None, fact=None)
+
+
+@pytest.mark.parametrize(
+    ("case", "left"),
+    [
+        ("proven", 0),
+        ("not_proven_cleared", 0),
+        ("not_proven_filled", 1),
+        ("not_proven_unread", "unknown"),
+        ("declined", 1),
+        ("killed_in_hold", "unknown"),
+    ],
+)
+def test_a_step_4_ending_counts_the_send_text_left_in_its_field(
+    tmp_path: Path, case: str, left: int | str
+) -> None:
+    kw: dict[str, Any] = {}  # Any: `Gate` fields
+    if case == "declined":
+        kw["answers"] = ["no"]
+    if case == "killed_in_hold":
+        kw["kill_on"] = "watch"
+    gate = _not_proven(tmp_path, **kw) if case.startswith("not_") else send_gate(tmp_path, **kw)
+    raws = {"filled": FILLED_RAW, "unread": UNREAD_RAW}
+    for name, raw in raws.items():
+        if case.endswith(name):
+            gate.raw_values[MESSAGE.runtime_id] = raw
+    outcome = _out(_run(gate))
+    assert outcome.text_left_in_field == left
+
+
+def test_a_step_4_task_that_typed_no_send_text_does_not_count_it(tmp_path: Path) -> None:
+    gate = gate_for(_caution_enter(report("navigated", carriers=["url_param"])), tmp_path)
+    outcome = run_task(dataclasses.replace(task(), step=4, id=TASK_ID), gate.full())
+    assert isinstance(outcome, Step4Outcome)
+    assert outcome.text_left_in_field is None

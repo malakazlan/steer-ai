@@ -13,6 +13,7 @@ decides anything: the rules are `send_verdict`'s.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from steerai.loop2.claims import CommitRecord, RuntimeId, Sent
 from steerai.loop2.loop import (
@@ -26,6 +27,16 @@ from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, pattern_target
 from steerai.loop2.task import GoalSpan
 from steerai.world.effects import Observed
 from steerai.world.watch import HeldWatch
+
+
+@dataclass(frozen=True)
+class JudgedSend:
+    """The verdict and the raw value read it was given (what the field held after the hold,
+    counted on the outcome as text left in the field, never the text)."""
+
+    verdict: SendVerdict
+    raw: RawValueRead
+
 
 UNREAD = RawValueRead(raw_empty=None, fact=None)
 """The raw value read not made: the sent field is not listed on the final read, or is secure."""
@@ -42,7 +53,7 @@ def judge_send(  # noqa: PLR0913 - the record and the hold, then the facts and t
     read_raw_value: ReadRawValuePort,
     read_pattern_facts: ReadPatternFactsPort,
     interrupted: Callable[[], str | None],
-) -> SendVerdict:
+) -> JudgedSend:
     """The verdict on one dispatched declared send, from its full hold. `acted` and
     `scope_document` are the values the watch's observer was given (`loop.observer_scope`);
     `sent` is the send's pending-text record (its `empty_digest` recorded at type time; None:
@@ -61,7 +72,7 @@ def judge_send(  # noqa: PLR0913 - the record and the hold, then the facts and t
     token = interrupted()
     if token is not None:
         raise PortInterrupted(token)
-    return send_verdict(
+    verdict = send_verdict(
         record,
         held,
         sent=sent,
@@ -72,6 +83,7 @@ def judge_send(  # noqa: PLR0913 - the record and the hold, then the facts and t
         guard_ms=MIN_GUARD_MS,
         acted=acted,
     )
+    return JudgedSend(verdict, raw)
 
 
 def _raw(final: Observed, field: RuntimeId, read: ReadRawValuePort) -> RawValueRead:

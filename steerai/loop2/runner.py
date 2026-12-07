@@ -149,6 +149,7 @@ from steerai.loop2.loop import (
     Ports,
     ProofLine,
     Provenance,
+    RawValueRead,
     ReadKind,
     Reason,
     RiskVerdict,
@@ -1006,6 +1007,8 @@ class _Run:
         """#525 CR-08: the claim kind that closed a page subgoal, when not navigated (step 4)."""
         self.claims_ended: set[str] = set()
         """[V2.103] Q14: the subgoals whose claims the loop guard ended (step 4)."""
+        self.raw_left: RawValueRead | None = None
+        """Packet 4c.4d O10: the sent field's raw value read after the hold (None: none made)."""
         self.sent_unreleased = False
         """Packet 4c.4d O12: a declared send's dispatch call was made and its record was not
         released; any later declared send in the task is refused (`_sent_already`)."""
@@ -1140,7 +1143,32 @@ class _Run:
             send_claims=self.step4.send_claims,
             latch_lifted=self.step4.latch_lifted,
             sends_after_send=self.step4.sends_after_send,
+            text_left_in_field=self._text_left(),
         )
+
+    def _text_left(self) -> int | Literal["unknown"] | None:
+        """Packet 4c.4d O10, [V2.116] GR-27, [V2.118] (12): at a step 4 ending, how many fields
+        still hold the send text Steer typed; a count, never the text. None when the task typed
+        no send text (not counted). Proven: 0. Judged and not proven: from the raw value read
+        after the hold (raw-empty 0, else 1; unread `unknown`). Dispatched with no verdict (a
+        kill, a port error): `unknown`. Never dispatched (declined, unanswered, refused): from
+        the field's last value read (the typed text still there 1, else 0; unread `unknown`).
+        No read is made for it."""
+        send = next((s for s in self.subgoals if s.commit == "send"), None)
+        record = None if send is None else self.send_record(send)
+        if send is None or record is None:
+            return None
+        if send.id in self.proven:
+            return 0
+        if self.raw_left is not None:
+            raw = self.raw_left.raw_empty
+            return "unknown" if raw is None else int(not raw)
+        if self.sent_unreleased:
+            return "unknown"
+        held = [p for p in self.pending if p.typed.field == record.field]
+        if not held or held[-1].value is None:
+            return "unknown"
+        return int(held[-1].value == held[-1].typed.typed)
 
     def _cost(self) -> float | None:
         """[V2.37] P6, [V2.40] Q3: each category times its own rate; None when no price is
@@ -3297,7 +3325,7 @@ class _Run:
         subgoal = self._subgoal(sent.action.subgoal)
         acted, scope = observer_scope(before, sent, full_hold=True)
         step4 = self._step4_ports()
-        verdict = judge_send(
+        judged = judge_send(
             CommitRecord(record.action_key, record.subgoal, record.phase, record.before),
             watched,
             sent=self.send_record(subgoal),
@@ -3308,8 +3336,9 @@ class _Run:
             read_pattern_facts=step4.read_pattern_facts,
             interrupted=self.ports.interrupted,
         )
-        self.verdicts[record.action_key] = (subgoal.id, verdict)
-        return verdict
+        self.verdicts[record.action_key] = (subgoal.id, judged.verdict)
+        self.raw_left = judged.raw
+        return judged.verdict
 
     def _sent_verdict(
         self, pass_: _GatePass, watched: Watched, sent: Dispatch, before: Observed
