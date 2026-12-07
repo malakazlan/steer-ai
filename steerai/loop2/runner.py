@@ -620,6 +620,8 @@ class _Step4Counts:
     """Packet 4c.4d O6, [V2.171] Q-F: model claims on a step 4 send subgoal (never checked)."""
     latch_lifted: bool = False
     """Packet 4c.4d O11: a proven send lifted the send-text latch."""
+    sends_after_send: int = 0
+    """Packet 4c.4d O12: later declared sends refused `done_already` (one send per task)."""
 
 
 @dataclass(frozen=True)
@@ -1004,6 +1006,9 @@ class _Run:
         """#525 CR-08: the claim kind that closed a page subgoal, when not navigated (step 4)."""
         self.claims_ended: set[str] = set()
         """[V2.103] Q14: the subgoals whose claims the loop guard ended (step 4)."""
+        self.sent_unreleased = False
+        """Packet 4c.4d O12: a declared send's dispatch call was made and its record was not
+        released; any later declared send in the task is refused (`_sent_already`)."""
         self.verdicts: dict[str, tuple[str, SendVerdict]] = {}
         """Packet 4c.4d O1: each held declared send's verdict with its subgoal, by the record's
         action key, computed once at the end of its hold; in memory only."""
@@ -1134,6 +1139,7 @@ class _Run:
             port_details=tuple(self.step4.port_details.items()),
             send_claims=self.step4.send_claims,
             latch_lifted=self.step4.latch_lifted,
+            sends_after_send=self.step4.sends_after_send,
         )
 
     def _cost(self) -> float | None:
@@ -2417,6 +2423,8 @@ class _Run:
             self.turn.ratings[self.turn.at] = (risk, None if risk == "R0" else "commit_declared")
             self._note_subgoal(action)
             return _Classified(action, None, risk, submit=False, trigger=False, own_text=own_text)
+        if self._sent_already(action, element):
+            return None
         pending = self._pending(observed)
         verdict = action_risk(
             action,
@@ -2492,6 +2500,19 @@ class _Run:
             drafts=drafts if high else (),
             shown=shown,
         )
+
+    def _sent_already(self, action: ActionDoc, element: Element) -> bool:
+        """Packet 4c.4d O12, [V2.171] Q-D as amended by [V2.172] (4), GR-08: one send per task.
+        After a declared send whose record was not released (a dispatch call that may have sent
+        it), any later declared send act, whatever its key, is refused `done_already` before any
+        ask: no goal call, no ledger write; counted. Before `_send_guard`'s exemption of the
+        declared send. A single call that sent nothing released its record and keeps its retry."""
+        if self.task.step != 4 or action.commit != "send" or not self.sent_unreleased:
+            return False
+        if self._muted is None:  # a recompute counts nothing (`_quiet`)
+            self.step4.sends_after_send += 1
+        self._refuse("done_already", subgoal=action.subgoal, handle=self._handle_of(element))
+        return True
 
     def _step4_refused(  # noqa: PLR0913 - the action, its facts and the commit refusal's token
         self,
@@ -3859,6 +3880,7 @@ class _Run:
         watch_started = self.ports.clock()
         if send:  # [V2.171] Q-A, [V2.176]: a gated declared send's full hold, never ended early
             self.step4.send_outcome = "unknown"  # [V2.172]: a kill or port error leaves it so
+            self.sent_unreleased = True  # O12: delivered, so no second send in this task
             watched = self.ports.watch(before, sent, full_hold=True)
         else:
             watched = self.ports.watch(before, sent)

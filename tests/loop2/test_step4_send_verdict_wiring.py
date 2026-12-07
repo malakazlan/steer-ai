@@ -12,6 +12,7 @@ from typing import Any, NoReturn
 
 import pytest
 
+from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2 import ready, runner
 from steerai.loop2._stub import PENDING_STEP
@@ -45,8 +46,8 @@ from tests.loop2.step4_send_pages import (
 )
 from tests.loop2.test_step3_commit_r1 import MESSAGE, REPLY, REPLY_GOAL
 from tests.loop2.test_step4_caution_asks import _caution_enter
-from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, _typed_then
-from tests.loop2.test_step4_send_ask import _restart, _task
+from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, SEND_BUTTON, _typed_then
+from tests.loop2.test_step4_send_ask import _restart, _results, _task
 from tests.loop2.test_world_ports import _class_dispatch, _held_ports
 from tests.loop2.world_fakes import World, act, held, report, task
 
@@ -562,3 +563,43 @@ def test_free_text_typed_after_a_proven_send_latches_again(tmp_path: Path) -> No
     run = _run(gate)
     assert _out(run).latch_lifted is True
     assert run.send_latched is True
+
+
+# ---- W7 (O12, [V2.171] Q-D, [V2.172] (4)): one send per task ---------------------------------
+
+CLICK_SEND = act("click", target=SEND_BUTTON.id, subgoal="s1", commit="send")
+
+
+@pytest.mark.parametrize("later", ["click", "enter"])
+def test_after_a_proven_send_any_later_declared_send_is_refused_done_already_before_any_ask(
+    tmp_path: Path, later: str
+) -> None:
+    """Whatever its key: a click-send (a fresh key) and the same Enter again."""
+    gate = send_gate(tmp_path, "enter", CLICK_SEND if later == "click" else DECLARED_SEND)
+    run = _run(gate)
+    outcome = _out(run)
+    assert len(gate.asks) == 1
+    assert len(gate.rows) == 1  # no second goal call
+    assert gate.world.events.count("write") == 1  # no second ledger write
+    assert [d.action.verb for d in gate.world.dispatched if d.risk == "R2"] == ["press"]
+    assert outcome.sends_after_send == 1
+    assert dict(outcome.refusals)["done_already"] == 1
+
+
+def test_a_single_call_that_sent_nothing_keeps_its_retry_through_a_new_ask(
+    tmp_path: Path,
+) -> None:
+    """[V2.172] (4), [V2.141] (3): the released record does not trip the one-send rule."""
+    gate = send_gate(tmp_path, "enter", DECLARED_SEND, answers=["yes", "yes"])
+    gate.world.results = _results(
+        ActionResult(verb="press", delivery=Delivery.NOT_DELIVERED, code=ErrorCode.VERIFY_FAILED)
+    )
+    run = _run(gate)
+    assert len(gate.asks) == 2
+    assert _out(run).sends_after_send == 0
+    assert _out(run).send_outcome == "appeared"
+
+
+def test_the_one_send_refusal_comes_before_the_send_guards_exemption() -> None:
+    source = ast.unparse(_methods(_runner_tree())["_classify"])
+    assert source.index("_sent_already") < source.index("_send_guard")
