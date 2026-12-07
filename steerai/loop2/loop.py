@@ -1026,6 +1026,9 @@ class Step4Outcome(TaskOutcome):
     latch_lifted: bool = False
     """Packet 4c.4d O11, [V2.118] (1): a proven send lifted the send-text latch (from 4c.4d3;
     nothing lifts it before)."""
+    send_claims: int = 0
+    """Packet 4c.4d O6, [V2.171] Q-F: model claims on the send subgoal, answered `no_record`
+    before any verdict or the stored proven result after it, never checked (from 4c.4d3)."""
     sends_after_send: int = 0
     """[V2.171] Q-D, [V2.172] (4): later declared sends refused `done_already` after a declared
     send whose record was not released (from 4c.4d3; none are refused before)."""

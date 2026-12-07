@@ -147,6 +147,7 @@ STEP4_LINE: Final[Mapping[str, Step4Form]] = MappingProxyType(
         "text_left_in_field": "text_left",
         "latch_lifted": "flag",
         "sends_after_send": "count",
+        "send_claims": "count",
     }
 )
 """[V2.135] Q17, [V2.103] Q10: every `Step4Outcome` field that is not a `TaskOutcome` field,

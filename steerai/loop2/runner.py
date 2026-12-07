@@ -616,6 +616,8 @@ class _Step4Counts:
     """[V2.159] (5): gate passes that ended with no dispatch call (what `GATE_PASS_LIMIT`
     caps)."""
     port_details: dict[str, int] = field(default_factory=dict)
+    send_claims: int = 0
+    """Packet 4c.4d O6, [V2.171] Q-F: model claims on a step 4 send subgoal (never checked)."""
 
 
 @dataclass(frozen=True)
@@ -1128,6 +1130,7 @@ class _Run:
             unnamed_drafts=self.step4.unnamed_drafts,
             caution_closes=tuple(self.step4.caution_closes.items()),
             port_details=tuple(self.step4.port_details.items()),
+            send_claims=self.step4.send_claims,
         )
 
     def _cost(self) -> float | None:
@@ -1550,7 +1553,11 @@ class _Run:
         rebases which. An unknown subgoal sorts last; `validate` has refused it before."""
         order = {s.id: i for i, s in enumerate(self.subgoals)}
         for claim in sorted(claims, key=lambda c: order.get(c.subgoal, len(order))):
-            self._claim(claim, observed)
+            subgoal = self._subgoal(claim.subgoal)
+            if self.task.step == 4 and subgoal.commit != "none":  # O6: only the verdict closes it
+                self._send_claim(subgoal)
+            else:
+                self._claim(claim, observed)
 
     def _claim(self, claim: Claim, observed: Observed) -> None:
         """One claim: code's refusals first (`_refused`), then the claim check. A page claim
@@ -1604,6 +1611,18 @@ class _Run:
             return
         self._note(ClaimResult(subgoal.id, "accepted"))  # [V2.47]: one param held, not closed
         self._same_result(claim, subgoal, ("accepted",), observed)
+
+    def _send_claim(self, subgoal: Subgoal) -> None:
+        """Packet 4c.4d O6, [V2.171] Q-F: at step 4 a commit subgoal closes only through the
+        strict send verdict, so a model claim on it is never checked: before any verdict it
+        gets `no_record`; after a proven one, the stored result, re-emitted as the same proven
+        line (no new check, no new tick). Counted. A verdict not proven ended the task."""
+        self.step4.send_claims += 1
+        stored = [v for sid, v in self.verdicts.values() if sid == subgoal.id]
+        if stored and stored[-1].proven:
+            self._note(Proven(subgoal.id, "send_verdict"))
+            return
+        self._reject(subgoal, ("no_record",))
 
     def _content(self, claim: Claim, subgoal: Subgoal, observed: Observed) -> None:
         """Packet 4c.4 B1, B2: a step 4 content_present claim (`validate` refuses it at step 3),

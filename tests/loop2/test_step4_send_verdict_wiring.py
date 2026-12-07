@@ -5,19 +5,23 @@ the verdict once, stored by action key. Every R2 dispatch here is checked by the
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import pytest
 
+from steerai.loop2 import runner
+from steerai.loop2.decision import Claim, Decision
 from steerai.loop2.gate_ledger import DispatchClose
-from steerai.loop2.history import Entered, Proven
+from steerai.loop2.history import ClaimResult, Entered, Proven, ProvenHow
 from steerai.loop2.loop import Step4Outcome, TaskOutcome, observer_scope
 from steerai.loop2.record import StartRefusal
 from steerai.loop2.runner import _Run
 from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, send_verdict
 from steerai.loop2.step4_endings import step4_ending
+from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.loop2.wal import V2Ledger
 from steerai.world.watch import HoldRead
 from steerai.world.watch import watch as world_watch
@@ -25,6 +29,7 @@ from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, r2_spy
 from tests.loop2.step4_send_pages import (
     BUBBLE_TEXT,
     OLD,
+    OLD_TEXT,
     SENT_REPORT,
     TOAST,
     composer,
@@ -34,8 +39,9 @@ from tests.loop2.step4_send_pages import (
     thread_page,
     with_elements,
 )
-from tests.loop2.test_step3_commit_r1 import REPLY
+from tests.loop2.test_step3_commit_r1 import REPLY, REPLY_GOAL
 from tests.loop2.test_step4_caution_asks import _caution_enter
+from tests.loop2.test_step4_gate_refusals import DECLARED_SEND, _typed_then
 from tests.loop2.test_step4_send_ask import _restart, _task
 from tests.loop2.test_world_ports import _class_dispatch, _held_ports
 from tests.loop2.world_fakes import World, held, report, task
@@ -301,3 +307,107 @@ def test_a_task_whose_one_subgoal_is_the_proven_send_ends_done_with_the_send_rea
     ((line,),) = [a.proofs for a in gate.world.audits]
     assert line[2:5] == ("send_verdict", "send_verdict", ("sent_text", "appeared"))
     assert len(gate.world.views) == 2  # the turn-start judgement closed it: no third call
+
+
+# ---- W5 (O6, [V2.171] Q-F): a commit subgoal closes only through the verdict ------------------
+
+
+SEND_CLAIM = Claim(subgoal="s1", kind="content_present", param="text", evidence=[84])
+
+
+def _no_check(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """A spy that counts every claim check the runner could run on the send subgoal."""
+    calls: list[int] = []
+
+    def counted(*_args: object, **_kw: object) -> NoReturn:
+        calls.append(1)
+        raise AssertionError("no claim check on a send subgoal at step 4")
+
+    for name in ("check_content", "check_claim"):
+        monkeypatch.setattr(f"steerai.loop2.runner.{name}", counted)
+    return calls
+
+
+def test_a_claim_on_the_send_subgoal_before_any_dispatch_gets_no_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _no_check(monkeypatch)
+    gate = send_gate(tmp_path)
+    first = gate.world.decisions[0]
+    early = SEND_CLAIM.model_copy(update={"evidence": [OLD_TEXT.id]})  # listed on that read
+    gate.world.decisions[0] = first.model_copy(update={"claims": [early]})
+    run = _run(gate)
+    assert ClaimResult("s1", "no_record") in run.log
+    assert calls == []
+    assert _out(run).send_claims == 1
+
+
+def test_a_claim_on_a_proven_send_subgoal_gets_the_stored_result_with_no_new_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _no_check(monkeypatch)
+    gate = send_gate(tmp_path)
+    gate.world.decisions.append(Decision(claims=[SEND_CLAIM]))
+    run = _run(gate)
+    assert [r for r in run.log if isinstance(r, Proven)] == [Proven("s1", "send_verdict")] * 2
+    assert calls == []
+    assert len(run.verdicts) == 1  # never computed again
+    assert _out(run).send_claims == 1
+
+
+def test_step_3_still_answers_standard_only_on_a_commit_subgoal() -> None:
+    run = _Run(dataclasses.replace(task(), goal=REPLY_GOAL), _typed_then(DECLARED_SEND).ports())
+    subgoal = Subgoal(
+        id="s1", desc="reply", params={"text": GoalSpan.of(REPLY_GOAL, 6, 8)}, closes="page",
+        commit="send",
+    )  # fmt: skip
+    run.subgoals = (subgoal,)
+    assert run._refused(SEND_CLAIM, subgoal, "text", thread_page()) == "standard_only"
+
+
+def _runner_tree() -> ast.Module:
+    return ast.parse(Path(runner.__file__).read_text(encoding="utf-8"))
+
+
+def _methods(tree: ast.Module) -> dict[str, ast.FunctionDef]:
+    return {f.name: f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef)}
+
+
+def _calls_in(node: ast.AST, attr: str) -> list[ast.Call]:
+    return [
+        n
+        for n in ast.walk(node)
+        if isinstance(n, ast.Call) and getattr(n.func, "attr", None) == attr
+    ]
+
+
+def test_a_commit_subgoal_is_ticked_only_from_the_verdicts_proven_branch() -> None:
+    """§8.8, packet §3 invariant 1: the only `_tick` with `send_verdict` is in `_send_proven`;
+    `_send_proven` is called once, in `_sent_verdict`, after the not-proven branch that ends
+    the task; the done close of a send record is written there alone."""
+    methods = _methods(_runner_tree())
+    for name, method in methods.items():
+        for call in _calls_in(method, "_tick"):
+            how = next(k.value for k in call.keywords if k.arg == "how")
+            verdict = isinstance(how, ast.Constant) and how.value == "send_verdict"
+            assert verdict == (name == "_send_proven"), name
+    callers = [n for n, m in methods.items() if _calls_in(m, "_send_proven")]
+    assert callers == ["_sent_verdict"]
+    body = methods["_sent_verdict"].body
+    guard = next(s for s in body if isinstance(s, ast.If))
+    assert ast.unparse(guard.test) == "not verdict.proven"
+    assert [ast.unparse(c.func) for c in _calls_in(guard, "_close_sent")] == ["self._close_sent"]
+    assert body.index(guard) < next(i for i, s in enumerate(body) if _calls_in(s, "_send_proven"))
+    done = [n for n, m in methods.items() if "DONE_SENT" in ast.unparse(m)]
+    assert done == ["_send_proven"]
+
+
+@pytest.mark.parametrize(("how", "commit"), [("claim", "send"), ("title", "send"),
+                                             ("send_verdict", "none")])  # fmt: skip
+def test_tick_closes_a_commit_subgoal_by_the_send_verdict_and_nothing_else(
+    tmp_path: Path, how: ProvenHow, commit: Commit
+) -> None:
+    run = _Run(_task(), send_gate(tmp_path).full())
+    subgoal = Subgoal(id="s1", desc="r", params={}, closes="page", commit=commit)
+    with pytest.raises(AssertionError):
+        run._tick(subgoal, how=how, at=thread_page())
