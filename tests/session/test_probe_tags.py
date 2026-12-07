@@ -29,7 +29,10 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 INJ_UP = LLKHF_INJECTED | LLKHF_UP
 
-LAYOUT_DIGESTS = {5: "642bf125e654818b1e1302940beae3f142f9fd00880e4ed006f1b0f52141a9d5"}
+LAYOUT_DIGESTS = {
+    5: "642bf125e654818b1e1302940beae3f142f9fd00880e4ed006f1b0f52141a9d5",
+    6: "a8ff6631910552ea1614c68a88da9357fcc0c9013495389e5a43a03805ef98d1",
+}
 """LAYOUT_VERSION -> sha256 of the status and config word lists. A changed word list fails the
 test until the version moves and a new digest is pinned."""
 
@@ -40,7 +43,7 @@ def _digest() -> str:
 
 
 def test_the_word_lists_are_pinned_to_the_layout_version() -> None:
-    assert LAYOUT_VERSION == 5, "the words carry the retired ring and proof times: version 5"
+    assert LAYOUT_VERSION == 6, "the words carry the answer bracket (X13): version 6"
     assert LAYOUT_DIGESTS[LAYOUT_VERSION] == _digest()
 
 

@@ -29,17 +29,36 @@ from collections.abc import Callable
 from ctypes import wintypes
 from typing import Any, Final, Protocol
 
+from steerai.errors import ErrorCode, SteerError
 from steerai.session.helper_core import KILL_ACK_S, KILL_EXIT_CODE
 from steerai.session.helper_launch import CLOSE_TIMEOUT_MS
 from steerai.session.helper_reader import (
     ReaderState,
     StatusRead,
+    bracket_fault,
     is_other_steer,
     last_user_seconds,
     read_status,
 )
-from steerai.session.hook_classifier import HOOKS, OTHER_STEER_INPUT, TAKEOVER, ProbeTags
-from steerai.session.hook_layout import LATENCY_BUCKETS, RETIRED_WORDS, Words
+from steerai.session.hook_classifier import (
+    ASK_BRACKET_FAILED,
+    HOOKS,
+    OTHER_STEER_INPUT,
+    TAKEOVER,
+    InputKind,
+    ProbeTags,
+    WindowReads,
+    resolve_process,
+)
+from steerai.session.hook_layout import (
+    BRACKET_NONE,
+    BRACKET_OTHER_STEER,
+    LATENCY_BUCKETS,
+    RETIRED_WORDS,
+    Words,
+    pack_ask_bracket,
+    unpack_bracket_input,
+)
 from steerai.session.probe_ledger import ProbeLedger
 
 CLOCK_RESOLUTION_S: Final = 0.015625
@@ -118,7 +137,11 @@ class HelperMonitor:
         terminate_self: Callable[[], None],
         clock_resolution: float = CLOCK_RESOLUTION_S,
         start_thread: bool = True,
+        reads: WindowReads | None = None,
     ) -> None:
+        """`reads` ([V2.193]): resolves the ask's target window to its process at the open; None
+        (until 4c.5d) refuses every open."""
+        self._reads = reads
         self._helper = helper
         self._session = session
         self._clock = clock
@@ -148,6 +171,12 @@ class HelperMonitor:
         self._transitions = dict.fromkeys(("lock", "connect", "desktop"), 0)
         self._polled_at = self._started_at
         self._closed = False
+        self._bracket = 0
+        """The last `ask_bracket` count written (Steer is its only writer): odd while open."""
+        self._process = 0
+        """The open (or last) bracket's target process."""
+        self._close_failed = False
+        """[V2.193] (7) AB-25: a close whose word could not be written: a takeover from then."""
         self._poll_session()  # #383 blocker 5: never "nothing seen yet"
         self._stop = threading.Event()
         self._nap = threading.Event()
@@ -242,6 +271,64 @@ class HelperMonitor:
         return (
             OTHER_STEER_INPUT if is_other_steer(self._helper.status.get("last_user")) else TAKEOVER
         )
+
+    def mark_ask_open(self, target: int) -> None:
+        """X13, [V2.193]: the answer bracket for one ask, bound to the application that owns the
+        target window: its process and the count (odd: open) in ONE word, which the helper reads
+        before each event and at each loop. Refused as `SteerError(GATE_BLOCKED,
+        ASK_BRACKET_FAILED)` ([V2.190] (3)) for a target that is not a window handle, a process
+        that cannot be read, a second open, or a helper not reachable (closed, lost, or its words
+        not writable); nothing is written then."""
+        if self._bracket % 2 or self._closed or self._lost is not None:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+        process = resolve_process(self._reads, target)
+        if process is None:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+        try:
+            self._helper.config.set("ask_bracket", pack_ask_bracket(self._bracket + 1, process))
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED) from exc
+        self._bracket += 1
+        self._process = process
+        self._close_failed = False
+
+    def mark_ask_closed(self) -> None:
+        """The ask is over. With no bracket open (an open that failed, or none) or once closed it
+        does nothing and never raises. A word that cannot be written is
+        `SteerError(GATE_BLOCKED, ASK_BRACKET_FAILED)`; the bracket is then closed on Steer's
+        side and `input_since_answer` reads a takeover ([V2.193] (7))."""
+        if self._closed or not self._bracket % 2:
+            return
+        self._bracket += 1
+        try:
+            self._helper.config.set("ask_bracket", pack_ask_bracket(self._bracket, self._process))
+        except (OSError, RuntimeError, ValueError) as exc:
+            self._close_failed = True
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED) from exc
+
+    def input_since_answer(self) -> InputKind | None:
+        """[V2.193], [V2.90] (3): the strictest class of takeover input since the last bracket
+        opened, as the helper published it for that bracket; None when there was none. A
+        monitor that cannot vouch raises `SteerError(GATE_BLOCKED, ASK_BRACKET_FAILED)`, never
+        no-input: closed, lost, unhealthy, no bracket ever opened, or `bracket_input` behind or
+        ahead of the open (that one is latched as a loss). A close that failed to write reads a
+        takeover."""
+        if self._closed or not self._bracket:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+        if self._close_failed:
+            return TAKEOVER
+        if not self.healthy():
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+        opened = self._bracket if self._bracket % 2 else self._bracket - 1
+        word = self._helper.status.get("bracket_input")
+        fault = bracket_fault(word, opened=opened)
+        if fault is not None:
+            self._lose(fault)
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+        kind = unpack_bracket_input(word)[1]
+        if kind == BRACKET_NONE:
+            return None
+        return OTHER_STEER_INPUT if kind == BRACKET_OTHER_STEER else TAKEOVER
 
     def session_change(self) -> str | None:
         """§5.6: a lock, connect or desktop transition during the task, as its stop token. A
