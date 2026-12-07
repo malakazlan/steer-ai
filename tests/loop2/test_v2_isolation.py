@@ -92,7 +92,7 @@ def test_loop2_is_not_ready_for_step_4_while_its_stubs_are_left() -> None:
 def test_the_step_4_interfaces_keep_loop2_not_ready() -> None:
     ready(4)
     step4 = {
-        "steerai.loop2.claims.check_strict",
+        "steerai.loop2.live_world.step4_ports",  # 4c.4d3 (O15, [V2.103] Q9): the 4c.5 builder
     }
     assert step4 <= PENDING
 

@@ -1042,8 +1042,11 @@ def test_every_token_the_verdict_returns_is_closed() -> None:
     assert claims | own == verdict_module.VERDICT_TOKENS
 
 
-def test_the_strict_tier_marks_stay_pending_and_step_4_is_not_ready() -> None:
-    assert {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} <= PENDING
+def test_the_strict_marks_moved_to_the_live_builder_and_step_4_is_not_ready() -> None:
+    """4c.4d3 (O15, [V2.103] Q9): the strict tier is built; the one step 4 mark left is the 4c.5
+    live step 4 port builder's, which keeps `ready(4)` False."""
+    assert not {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} & PENDING
+    assert "steerai.loop2.live_world.step4_ports" in PENDING
     assert ready(4) is False
 
 

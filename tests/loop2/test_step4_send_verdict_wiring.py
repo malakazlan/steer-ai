@@ -13,7 +13,8 @@ from typing import Any, NoReturn
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
-from steerai.loop2 import runner
+from steerai.loop2 import ready, runner
+from steerai.loop2._stub import PENDING_STEP
 from steerai.loop2.decision import Claim, Decision
 from steerai.loop2.gate_ledger import DispatchClose
 from steerai.loop2.history import ClaimResult, Entered, Proven, ProvenHow
@@ -490,3 +491,28 @@ def test_any_other_fault_is_not_proven_counted_gate_internal_never_a_raise(
     assert run.verdicts == {}
     assert closes == ["delivered"]
     assert run.send_latched is True
+
+
+# ---- W13 (O15, [V2.103] Q9): the stub moves to the 4c.5 live step 4 port builder -------------
+
+
+def test_the_live_step_4_port_builder_is_a_module_level_stub_nothing_imports() -> None:
+    from steerai.loop2 import live_world  # noqa: PLC0415 - the module under test
+
+    assert PENDING_STEP["steerai.loop2.live_world.step4_ports"] == 4
+    with pytest.raises(NotImplementedError):
+        live_world.step4_ports(None)  # type: ignore[arg-type]  # never reaches its argument
+    package = Path(runner.__file__).parent
+    importers = []
+    for path in package.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            imported = isinstance(node, ast.ImportFrom) and any(
+                a.name == "step4_ports" for a in node.names
+            )
+            reached = isinstance(node, ast.Attribute) and ast.unparse(node).endswith(
+                "live_world.step4_ports"
+            )
+            if imported or reached:
+                importers.append(path.name)
+    assert importers == []
+    assert ready(4) is False
