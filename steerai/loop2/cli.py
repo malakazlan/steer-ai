@@ -16,6 +16,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import time
 import traceback
@@ -24,7 +25,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
-from typing import Any, Final, TextIO
+from types import MappingProxyType
+from typing import Any, Final, Literal, TextIO, assert_never, get_args
 
 from steerai.errors import (
     DETAIL_CLOAK_UNREADABLE,
@@ -36,8 +38,11 @@ from steerai.errors import (
     SteerError,
 )
 from steerai.loop2 import ready as ready_step
+from steerai.loop2.claims import ClaimToken, Withheld
 from steerai.loop2.controller import AUDIT_PROMPT_VERSION_BY_STEP, PROMPT_VERSION_BY_STEP
 from steerai.loop2.decide_port import TaskGenerations
+from steerai.loop2.gate_key import GATED_PORT_DETAILS
+from steerai.loop2.history import UIA_CONTROL_TYPES
 from steerai.loop2.live_world import (
     LIVE_STEPS,
     LiveConfig,
@@ -50,11 +55,21 @@ from steerai.loop2.loop import (
     AUDIT_COUNTS,
     INTAKE_COUNTS,
     STEP_PORTS_MISMATCH,
+    RiskWhy,
     Step4Outcome,
     TaskOutcome,
 )
 from steerai.loop2.price import STALE_DAYS, PriceFile, load_price
-from steerai.loop2.runner import run_task
+from steerai.loop2.query import CommitText, GuardRule
+from steerai.loop2.record import OUTCOMES
+from steerai.loop2.runner import (
+    DraftCause,
+    SendConflict,
+    SendOutcome,
+    SendTypeWhy,
+    UnboundWhy,
+    run_task,
+)
 from steerai.loop2.task import Budgets, Envelope, Step, Task
 from steerai.orchestrator.console import escape_text
 from steerai.orchestrator.contracts import RISKS
@@ -93,6 +108,86 @@ EXIT_FOR: Final[Mapping[str, int]] = {
     "cannot": EXIT_STOPPED,
 }
 """The task's status as v1's exit codes; `asked` waits for the person as a pause does."""
+Step4Form = Literal["count", "flag", "seconds", "tally", "send_outcome", "text_left"]
+"""How a step 4 field is written ([V2.135] Q17): a whole count, a boolean, seconds (3 places),
+a tally of (token, count) pairs as an object with its keys sorted, the closed `send_outcome`
+set or null, and `text_left_in_field` (a count, `unknown`, or null when not counted)."""
+STEP4_LINE: Final[Mapping[str, Step4Form]] = MappingProxyType(
+    {
+        "withheld": "tally",
+        "selectable_cited": "tally",
+        "submitted_unread": "count",
+        "claims_ended": "count",
+        "partial_matches": "count",
+        "not_settled": "count",
+        "latched_high": "tally",
+        "state_verb_deny": "count",
+        "send_types": "tally",
+        "send_conflicts": "tally",
+        "unbound_sends": "tally",
+        "unnamed_targets": "count",
+        "commit_guards": "tally",
+        "asks": "count",
+        "ask_wait_s": "seconds",
+        "goal_check_errors": "count",
+        "decision_ids_reused": "count",
+        "gate_internal": "count",
+        "void_failed": "count",
+        "void_refused": "count",
+        "settle_failed": "count",
+        "send_outcome": "send_outcome",
+        "gate_passes": "count",
+        "ledger_errors": "count",
+        "url_unread": "count",
+        "foreign_drafts": "tally",
+        "caution_closes": "tally",
+        "unnamed_drafts": "count",
+        "port_details": "tally",
+        "verdict_tokens": "tally",
+        "text_left_in_field": "text_left",
+        "latch_lifted": "flag",
+        "sends_after_send": "count",
+    }
+)
+"""[V2.135] Q17, [V2.103] Q10: every `Step4Outcome` field that is not a `TaskOutcome` field,
+and how the final line writes it. Closed: a field with no row fails a test, and no field is
+written by a default."""
+SEND_OUTCOMES: Final = frozenset(get_args(SendOutcome))
+TALLY_KEYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
+    {
+        "withheld": frozenset(get_args(Withheld)),
+        "selectable_cited": UIA_CONTROL_TYPES,
+        "latched_high": frozenset(get_args(RiskWhy)),
+        # the runner counts two words beyond `SendTypeWhy` at its counting sites
+        "send_types": frozenset(get_args(SendTypeWhy)) | {"allowed", "focus_allowed"},
+        "send_conflicts": frozenset(get_args(SendConflict)),
+        "unbound_sends": frozenset(get_args(UnboundWhy)),
+        "commit_guards": frozenset(get_args(CommitText)) | frozenset(get_args(GuardRule)),
+        "foreign_drafts": frozenset(get_args(DraftCause)),
+        "caution_closes": OUTCOMES,
+        "port_details": frozenset(GATED_PORT_DETAILS),
+        "verdict_tokens": frozenset(get_args(ClaimToken)),
+    }
+)
+"""[V2.184] (2): each tally's closed keys, from its producer's closed set; a key outside it is
+a `FinalLineError`. `caution_closes` keeps the ledger's own outcome words ([V2.184])."""
+NUMERIC_ROLE: Final = re.compile(r"[0-9]+")
+"""[V2.184] (2): `selectable_cited` may also hold plain decimal digits, the snapshot's role for a
+control type id it has no name for (`probes.uia_snapshot`)."""
+LedgerRoot = Literal["default", "override"]
+"""[V2.180] Q6, [V2.181] (4): the ledger root on step 4's final line, never its path."""
+DETAIL_FINAL_LINE_INVALID: Final = "final_line_invalid"
+"""[V2.184] (1): the closed detail of the error line written when a step 4 field does not fit
+its row; the ledger keeps the truth about any send."""
+
+
+class FinalLineError(ValueError):
+    """[V2.184] (1): a step 4 field that does not fit its row of `STEP4_LINE`. It carries the
+    field's name (a closed key) and never the value."""
+
+    def __init__(self, field: str, message: str) -> None:
+        super().__init__(message)
+        self.field = field
 
 
 @dataclass(frozen=True)
@@ -134,6 +229,9 @@ class V2Deps:
     """Packet 4c.4 A7: the steps the live world builds ports for."""
     clock: Callable[[], float] = field(default=time.monotonic)
     pause: Callable[[float], None] = field(default=time.sleep)
+    ledger_root: Path | None = None
+    """[V2.103] Q3, [V2.181] (4): a ledger root other than the default, set only where tests
+    build the run (no flag sets it); the final line records `override`, never the path."""
 
 
 class _Parser(argparse.ArgumentParser):
@@ -386,7 +484,14 @@ def _run(options: V2Options, deps: V2Deps, out: _Out, price: PriceFile, window: 
 
     try:
         return _run_and_emit(
-            work, platform=platform, task=task, options=options, out=out, done=done, started=started
+            work,
+            platform=platform,
+            task=task,
+            options=options,
+            out=out,
+            done=done,
+            started=started,
+            ledger_root=ledger_marker(deps.ledger_root),
         )
     finally:
         _after_the_final_line(worlds, out=out, options=options)
@@ -421,7 +526,7 @@ def _loss_record(report: LossReport) -> dict[str, str | int | None]:
     return {"no_verdict": report.no_verdict}
 
 
-def _run_and_emit(  # noqa: PLR0913 - the run's parts, passed on as they are
+def _run_and_emit(  # noqa: PLR0911, PLR0913 - the run's parts; one return per ending
     work: Callable[[], tuple[TaskOutcome, dict[str, int | str | None]]],
     *,
     platform: Platform,
@@ -430,6 +535,7 @@ def _run_and_emit(  # noqa: PLR0913 - the run's parts, passed on as they are
     out: _Out,
     done: dict[str, TaskOutcome],
     started: list[bool],
+    ledger_root: LedgerRoot,
 ) -> int:
     """Run the task on the loop thread and emit its final line; the exit code."""
     interrupts: list[bool] = []
@@ -443,7 +549,14 @@ def _run_and_emit(  # noqa: PLR0913 - the run's parts, passed on as they are
             return EXIT_BLOCKED
         # #361 H5: after the start, the run's own shape, with what was counted
         kept = done.get("outcome")
-        result = _unfinished(task.budgets) if kept is None else _result(kept, task.budgets, {})
+        try:
+            result = (
+                _unfinished(task.budgets)
+                if kept is None
+                else _result(kept, task.budgets, {}, ledger_root=ledger_root)
+            )
+        except FinalLineError as fault:
+            return _final_line_invalid(fault, out=out, options=options, ledger_root=ledger_root)
         result.update(
             status="stopped", reason=f"port_{exc.code.value}"[:64], error=exc.message, world=None
         )
@@ -454,13 +567,27 @@ def _run_and_emit(  # noqa: PLR0913 - the run's parts, passed on as they are
             out.note(line)  # escaped: exception text can quote titles or page text
         out.emit({"status": "error", "code": None, "detail": "internal_error"}, options)
         return EXIT_ERROR
-    result = _result(outcome, task.budgets, report)
+    try:
+        result = _result(outcome, task.budgets, report, ledger_root=ledger_root)
+    except FinalLineError as fault:
+        return _final_line_invalid(fault, out=out, options=options, ledger_root=ledger_root)
     if interrupts:  # #361 P2: Ctrl+C during the join; the outcome is still the task's own
         out.note("interrupted: Ctrl+C arrived while the task ran; the kill hot key is the stop")
         out.emit({**result, "interrupted": True}, options)
         return EXIT_STOPPED
     out.emit(result, options)
     return EXIT_FOR[outcome.status]
+
+
+def _final_line_invalid(
+    fault: FinalLineError, *, out: _Out, options: V2Options, ledger_root: LedgerRoot
+) -> int:
+    """[V2.184] (1): the last-defence shape for a step 4 line that does not fit its table: the
+    field's name and the ledger marker, never the value, and no traceback."""
+    out.note(f"error: the final line did not fit its table at {fault.field}")
+    payload = {"status": "error", "code": None, "detail": DETAIL_FINAL_LINE_INVALID}
+    out.emit({**payload, "field": fault.field, "ledger_root": ledger_root}, options)
+    return EXIT_ERROR
 
 
 def _unfinished(budgets: Budgets) -> dict[str, Any]:  # Any: the final JSON
@@ -554,10 +681,15 @@ def _limits_header(budgets: Budgets, price: PriceFile) -> dict[str, str]:
 
 
 def _result(
-    outcome: TaskOutcome, budgets: Budgets, report: Mapping[str, int | str | None]
+    outcome: TaskOutcome,
+    budgets: Budgets,
+    report: Mapping[str, int | str | None],
+    *,
+    ledger_root: LedgerRoot = "default",
 ) -> dict[str, Any]:  # Any: the final JSON
     """[V2.53] (3): use against each limit, the limit that paused the task, the listing and
-    focus counts, and the world's report. An unknown token count is `null` and said, never NaN."""
+    focus counts, and the world's report. An unknown token count is `null` and said, never NaN.
+    A step 4 outcome adds every step 4 field (`STEP4_LINE`) and the ledger root marker."""
     tokens_known = math.isfinite(outcome.tokens)
     cost = outcome.cost_usd
     cost_known = cost is not None and math.isfinite(cost)  # #361 P1: NaN once usage is unknown
@@ -662,14 +794,79 @@ def _result(
     }
     if isinstance(outcome, Step4Outcome):  # [V2.103] Q10: on step 4's final line only
         result["step4"] = {
-            "withheld": dict(outcome.withheld),
-            "selectable_cited": dict(outcome.selectable_cited),
-            "submitted_unread": outcome.submitted_unread,
-            "claims_ended": outcome.claims_ended,
-            "partial_matches": outcome.partial_matches,
-            "not_settled": outcome.not_settled,
+            name: _step4_value(form, getattr(outcome, name), name=name)
+            for name, form in STEP4_LINE.items()
         }
+        result["ledger_root"] = ledger_root
     return result
+
+
+def ledger_marker(root: Path | None) -> LedgerRoot:
+    """[V2.180] Q6: `default` unless a test built the run with its own ledger root."""
+    return "default" if root is None else "override"
+
+
+def _step4_value(form: Step4Form, value: object, *, name: str = "?") -> Any:  # Any: JSON value
+    """One step 4 field as the final line writes it. Every value is a number, a boolean, null or
+    a closed token; anything else is a wiring fault and raises (ValueError), never text on the
+    line ([V2.118] (12))."""
+    if form == "count":
+        if not _whole(value):
+            raise FinalLineError(name, f"step 4 count {name} is not a whole number")
+        return value
+    if form == "flag":
+        if not isinstance(value, bool):
+            raise FinalLineError(name, f"step 4 flag {name} is not a boolean")
+        return value
+    if form == "seconds":
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise FinalLineError(name, f"step 4 seconds {name} is not a number")
+        if not math.isfinite(value) or value < 0:
+            raise FinalLineError(name, f"step 4 seconds {name} is not finite and not negative")
+        return round(value, 3)
+    if form == "tally":
+        return _tally(value, name=name)
+    if form == "send_outcome":
+        if value is not None and value not in SEND_OUTCOMES:
+            raise FinalLineError(name, f"step 4 send_outcome {name} is outside its closed set")
+        return value
+    if form == "text_left":
+        if value is None or value == "unknown" or _whole(value):
+            return value
+        raise FinalLineError(name, f"step 4 text_left {name} is not a count, unknown or null")
+    assert_never(form)
+
+
+def _closed_key(name: str, token: str) -> bool:
+    keys = TALLY_KEYS.get(name)
+    if keys is None:  # a tally with no closed set writes nothing
+        return False
+    if token in keys:
+        return True
+    return name == "selectable_cited" and NUMERIC_ROLE.fullmatch(token) is not None
+
+
+def _whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _tally(value: object, *, name: str) -> dict[str, int]:
+    """(token, count) pairs as an object with its keys sorted; a repeated token is summed."""
+    if not isinstance(value, tuple):
+        raise FinalLineError(name, f"step 4 tally {name} is not a tuple of pairs")
+    counts: dict[str, int] = {}
+    for pair in value:
+        if not isinstance(pair, tuple) or len(pair) != 2:
+            raise FinalLineError(name, f"step 4 tally {name} holds something other than a pair")
+        token, count = pair
+        if not isinstance(token, str) or not _whole(count):
+            raise FinalLineError(
+                name, f"step 4 tally {name} holds a pair that is not (token, count)"
+            )
+        if not _closed_key(name, token):
+            raise FinalLineError(name, f"step 4 tally {name} holds a key outside its closed set")
+        counts[token] = counts.get(token, 0) + count
+    return dict(sorted(counts.items()))
 
 
 class _Out:
