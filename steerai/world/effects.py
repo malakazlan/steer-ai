@@ -577,6 +577,11 @@ def _exemption(after: Snapshot, acted: Element | None) -> set[int]:
     return _under(after, root)
 
 
+exemption: Final = _exemption
+"""[V2.183] (2): `_exemption` under a public name, the same function (no copy, no change), for
+the strict send verdict, which asks where the observer looked away."""
+
+
 def _under(snapshot: Snapshot, root_id: int) -> set[int]:
     children: dict[int | None, list[int]] = {}
     for element in snapshot.elements:
