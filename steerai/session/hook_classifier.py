@@ -55,6 +55,10 @@ OTHER_STEER_INPUT: Final = "other_steer_input"
 another Steer, not a person at the keys."""
 TAKEOVER_TOKENS: Final = frozenset({TAKEOVER, OTHER_STEER_INPUT})
 """The closed tokens of a stop for someone else's input: a person, or another Steer."""
+ASK_BRACKET_FAILED: Final = "ask_bracket_failed"
+"""[V2.190] (3): the closed message of the `GATE_BLOCKED` `SteerError` either monitor raises
+when it cannot open or close an answer bracket (refused, a bad handle, a helper not reachable),
+so the gate can end the pass stopped and clean, never on a bare exception."""
 InputKind = Literal["takeover", "other_steer_input"]
 """`TAKEOVER_TOKENS` as a type: the class of input since the answer bracket opened."""
 VK_LIMIT: Final = 256

@@ -29,6 +29,7 @@ from collections.abc import Callable
 from ctypes import wintypes
 from typing import Any, Final, Protocol
 
+from steerai.errors import ErrorCode, SteerError
 from steerai.session.helper_core import KILL_ACK_S, KILL_EXIT_CODE
 from steerai.session.helper_launch import CLOSE_TIMEOUT_MS
 from steerai.session.helper_reader import (
@@ -39,6 +40,7 @@ from steerai.session.helper_reader import (
     read_status,
 )
 from steerai.session.hook_classifier import (
+    ASK_BRACKET_FAILED,
     HOOKS,
     MAX_HANDLE,
     OTHER_STEER_INPUT,
@@ -262,25 +264,33 @@ class HelperMonitor:
     def mark_ask_open(self, target: int) -> None:
         """X13, [V2.181] (2): the answer bracket for one ask, bound to the target window: the
         target word first, then the count (odd: open), which the helper reads before each event.
-        A second open is refused (ValueError), as the in-process one; once closed nothing is
-        written (`input_since_answer` then reads a takeover)."""
-        if not 0 < target <= MAX_HANDLE:
-            raise ValueError("an answer bracket is bound to a window handle")
-        if self._bracket % 2:
-            raise ValueError("an answer bracket is already open")
-        if self._closed:
-            return
-        config = self._helper.config
-        config.set("ask_target", target)
-        config.set("ask_bracket", self._bracket + 1)  # x64 stores are not reordered (TSO)
+        Refused as `SteerError(GATE_BLOCKED, ASK_BRACKET_FAILED)` ([V2.190] (3)) for a bad
+        handle, a second open, or a helper not reachable (closed, lost, or its words not
+        writable); nothing is written then."""
+        if not 0 < target <= MAX_HANDLE or self._bracket % 2:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+        if self._closed or self._lost is not None:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+        try:
+            config = self._helper.config
+            config.set("ask_target", target)
+            config.set("ask_bracket", self._bracket + 1)  # x64 stores are not reordered (TSO)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED) from exc
         self._bracket += 1
 
     def mark_ask_closed(self) -> None:
-        """The ask is over; with no bracket open it does nothing, as the in-process one."""
+        """The ask is over. With no bracket open (an open that failed, or none) or once closed it
+        does nothing and never raises; a count that cannot be written is
+        `SteerError(GATE_BLOCKED, ASK_BRACKET_FAILED)`, and the bracket is taken as closed on
+        Steer's side (`input_since_answer` still reads the helper's word for it)."""
         if self._closed or not self._bracket % 2:
             return
-        self._helper.config.set("ask_bracket", self._bracket + 1)
         self._bracket += 1
+        try:
+            self._helper.config.set("ask_bracket", self._bracket)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED) from exc
 
     def input_since_answer(self) -> InputKind | None:
         """[V2.181] (2), [V2.90] (3): the class of takeover input since the last bracket opened,

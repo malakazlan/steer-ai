@@ -11,7 +11,13 @@ from typing import Any
 
 import pytest
 
-from steerai.session.hook_classifier import LLKHF_UP, WM_LBUTTONDOWN, WM_MOUSEMOVE
+from steerai.errors import ErrorCode, SteerError
+from steerai.session.hook_classifier import (
+    ASK_BRACKET_FAILED,
+    LLKHF_UP,
+    WM_LBUTTONDOWN,
+    WM_MOUSEMOVE,
+)
 from steerai.session.monitor import (
     HC_ACTION,
     WH_KEYBOARD_LL,
@@ -90,7 +96,7 @@ def test_the_core_opens_the_bracket_with_its_target_and_reports_input_since_the_
 
 def test_a_v1_core_refuses_a_target_and_keeps_its_depth_bracket() -> None:
     core = MonitorCore(started_at=100.0)
-    with pytest.raises(ValueError, match="v2"):
+    with pytest.raises(SteerError, match=ASK_BRACKET_FAILED):
         core.mark_ask_open(TARGET)
     core.mark_ask_open()
     core.on_keyboard(flags=0, extra=0, now=101.0)
@@ -181,7 +187,7 @@ def test_a_v1_monitor_never_reads_a_window(monkeypatch: pytest.MonkeyPatch) -> N
         monitor.mark_ask_closed()
         _press(user32)
         assert reads.calls == []
-        with pytest.raises(ValueError, match="v2"):
+        with pytest.raises(SteerError, match=ASK_BRACKET_FAILED):
             monitor.mark_ask_open(TARGET)
     finally:
         monitor.close()
@@ -225,3 +231,52 @@ def test_every_stamp_is_the_clock_the_monitor_was_given(monkeypatch: pytest.Monk
         assert monitor.last_user_input() == 251.25
     finally:
         monitor.close()
+
+
+# ---- [V2.190] (3): a failed mark is typed; the close tolerates a failed or missing open --------
+
+
+@pytest.mark.parametrize("target", [0, -1, 1 << 64])
+def test_a_bad_handle_is_a_typed_refusal_and_the_close_after_it_does_nothing(
+    monkeypatch: pytest.MonkeyPatch, target: int
+) -> None:
+    reads, clock = Reads(), Clock()
+    monitor, user32 = _monitor(monkeypatch, reads, clock, per_hook=True, probe_vk=0x0E,
+                               answer_bracket=True)  # fmt: skip
+    try:
+        with pytest.raises(SteerError, match=ASK_BRACKET_FAILED) as info:
+            monitor.mark_ask_open(target)
+        assert info.value.code is ErrorCode.GATE_BLOCKED
+        assert info.value.message == ASK_BRACKET_FAILED
+        monitor.mark_ask_closed()
+        monitor.mark_ask_closed()
+        _press(user32)
+        assert reads.calls == [], "no bracket opened"
+    finally:
+        monitor.close()
+
+
+def test_a_second_open_is_a_typed_refusal_and_keeps_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reads, clock = Reads(front=TARGET), Clock()
+    monitor, user32 = _monitor(monkeypatch, reads, clock, per_hook=True, probe_vk=0x0E,
+                               answer_bracket=True)  # fmt: skip
+    try:
+        monitor.mark_ask_open(TARGET)
+        with pytest.raises(SteerError, match=ASK_BRACKET_FAILED):
+            monitor.mark_ask_open(CONSOLE)
+        _press(user32)
+        assert monitor.input_since_answer() == "takeover", "still bound to the first target"
+    finally:
+        monitor.close()
+
+
+def test_a_monitor_whose_hook_thread_is_not_running_refuses_a_bracket_typed() -> None:
+    """No hook can see the answer: the open is refused before anything is shown."""
+    monitor = HookMonitor(answer_bracket=True)
+    with pytest.raises(SteerError, match=ASK_BRACKET_FAILED):
+        monitor.mark_ask_open(TARGET)
+    monitor.mark_ask_closed()  # the console's finally: never raises
+    monitor.mark_ask_open()  # v1's depth bracket needs no thread, as on main
+    monitor.mark_ask_closed()

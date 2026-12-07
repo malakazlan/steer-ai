@@ -14,11 +14,12 @@ from pathlib import Path
 
 import pytest
 
+from steerai.errors import SteerError
 from steerai.session import helper_monitor
 from steerai.session.helper_core import KILL_ACK_S, write_config
 from steerai.session.helper_launch import CLOSE_TIMEOUT_MS
 from steerai.session.helper_monitor import WATCH_PERIOD_MS, HelperMonitor
-from steerai.session.hook_classifier import TAKEOVER
+from steerai.session.hook_classifier import ASK_BRACKET_FAILED, TAKEOVER
 from steerai.session.hook_layout import (
     HISTOGRAMS,
     KIND_OTHER_STEER,
@@ -776,7 +777,7 @@ _AFTER_CLOSE: dict[str, tuple[tuple[object, ...], object]] = {
     "wait": ((0.0,), None),
     "close": ((), None),
     "watch_once": ((), None),
-    "mark_ask_open": ((0x0001_0A2C,), None),  # X13: nothing is written once closed
+    "mark_ask_open": ((0x0001_0A2C,), SteerError),  # [V2.190] (3): typed, nothing written
     "mark_ask_closed": ((), None),
     "input_since_answer": ((), TAKEOVER),  # fail closed: the step 4 gate ends the pass
 }
@@ -795,7 +796,11 @@ def test_every_public_method_is_safe_after_close(name: str) -> None:
     args, expected = _AFTER_CLOSE[name]
     if name == "last_user_input":
         expected = rig.t[0]
-    assert getattr(rig.monitor, name)(*args) == expected
+    if expected is SteerError:
+        with pytest.raises(SteerError, match=ASK_BRACKET_FAILED):
+            getattr(rig.monitor, name)(*args)
+    else:
+        assert getattr(rig.monitor, name)(*args) == expected
     assert rig.probes == []
     assert rig.helper.terminated == 0
 

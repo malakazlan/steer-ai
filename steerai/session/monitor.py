@@ -38,6 +38,7 @@ from steerai.probes.win_input import (
     nudge_in_place,
 )
 from steerai.session.hook_classifier import (
+    ASK_BRACKET_FAILED,
     DEAD_BAND_PX,
     HOOKS,
     LLKHF_INJECTED,
@@ -255,12 +256,15 @@ class MonitorCore:
 
     def mark_ask_open(self, target: int | None = None) -> None:
         """v1 (no target): the depth-counted bracket, unchanged. With the target window's handle:
-        the v2 answer bracket ([V2.181] (2)); refused (ValueError) in v1 mode or when one is
-        already open."""
+        the v2 answer bracket ([V2.181] (2)); refused in v1 mode, for a bad handle or when one is
+        already open, as `SteerError(GATE_BLOCKED, ASK_BRACKET_FAILED)` ([V2.190] (3))."""
         if target is None:
             self._classifier.mark_ask_open()
-        else:
+            return
+        try:
             self._classifier.open_bracket(target)
+        except ValueError as exc:
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED) from exc
 
     def mark_ask_closed(self) -> None:
         """Closes the open bracket of either kind; with none open it does nothing."""
@@ -555,10 +559,15 @@ class HookMonitor:
         return self._latency.at(q)
 
     def mark_ask_open(self, target: int | None = None) -> None:
-        """v1 (no target): the depth bracket; v2: the answer bracket bound to `target`."""
+        """v1 (no target): the depth bracket, unchanged; v2: the answer bracket bound to
+        `target`, refused as `SteerError(GATE_BLOCKED, ASK_BRACKET_FAILED)` when the hook thread
+        is not running (no hook could see the answer) or the core refuses ([V2.190] (3))."""
+        if target is not None and not (self._thread is not None and self._thread.is_alive()):
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
         self._core.mark_ask_open(target)
 
     def mark_ask_closed(self) -> None:
+        """Never raises: with no bracket open (an open that failed, or none) it does nothing."""
         self._core.mark_ask_closed()
 
     def input_since_answer(self) -> InputKind | None:

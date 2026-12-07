@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import pytest
 
+from steerai.errors import ErrorCode, SteerError
 from steerai.session.helper_core import HelperCore
 from steerai.session.helper_reader import last_user_seconds
 from steerai.session.hook_classifier import (
+    ASK_BRACKET_FAILED,
     LLKHF_INJECTED,
     LLKHF_UP,
     OTHER_STEER_INPUT,
@@ -90,8 +92,9 @@ def test_a_second_open_is_refused_and_a_close_without_an_open_does_nothing() -> 
     rig.monitor.mark_ask_closed()
     assert rig.helper.config.get("ask_bracket") == 0
     rig.monitor.mark_ask_open(TARGET)
-    with pytest.raises(ValueError, match="already open"):
+    with pytest.raises(SteerError, match=ASK_BRACKET_FAILED) as info:
         rig.monitor.mark_ask_open(CONSOLE)
+    assert info.value.code is ErrorCode.GATE_BLOCKED
     assert (rig.helper.config.get("ask_target"), rig.helper.config.get("ask_bracket")) == (
         TARGET,
         1,
@@ -101,8 +104,10 @@ def test_a_second_open_is_refused_and_a_close_without_an_open_does_nothing() -> 
 @pytest.mark.parametrize("target", [0, -5, 1 << 64])
 def test_a_target_that_is_not_a_window_handle_is_refused(target: int) -> None:
     rig = _rig()
-    with pytest.raises(ValueError, match="window handle"):
+    with pytest.raises(SteerError, match=ASK_BRACKET_FAILED):
         rig.monitor.mark_ask_open(target)
+    assert rig.helper.config.get("ask_bracket") == 0
+    rig.monitor.mark_ask_closed()  # [V2.190] (3): the close after a failed open is a no-op
     assert rig.helper.config.get("ask_bracket") == 0
 
 
@@ -268,3 +273,46 @@ def test_a_whole_bracket_with_no_event_inside_is_still_seen_at_the_next_event() 
     rig.monitor.mark_ask_closed()
     _key(core, ENTER, up=True)
     assert rig.monitor.input_since_answer() == TAKEOVER
+
+
+# ---- [V2.190] (3): a helper not reachable is a typed refusal; the close never raises for it ----
+
+
+def test_a_lost_helper_refuses_the_open_typed_and_writes_nothing() -> None:
+    rig = _rig()
+    rig.helper.exited = True
+    assert not rig.monitor.healthy()  # the loss is latched
+    with pytest.raises(SteerError, match=ASK_BRACKET_FAILED):
+        rig.monitor.mark_ask_open(TARGET)
+    assert rig.helper.config.get("ask_bracket") == 0
+    rig.monitor.mark_ask_closed()
+
+
+def test_words_that_cannot_be_written_are_a_typed_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig()
+
+    def unmapped(self: object) -> object:
+        raise RuntimeError("the helper is not started")
+
+    monkeypatch.setattr(type(rig.helper), "config", property(unmapped))
+    with pytest.raises(SteerError, match=ASK_BRACKET_FAILED) as info:
+        rig.monitor.mark_ask_open(TARGET)
+    assert isinstance(info.value.__cause__, RuntimeError)
+    rig.monitor.mark_ask_closed()  # nothing was opened: no write, no raise
+
+
+def test_a_close_whose_count_cannot_be_written_is_typed_and_not_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig()
+    rig.monitor.mark_ask_open(TARGET)
+
+    def unmapped(self: object) -> object:
+        raise RuntimeError("the helper is not started")
+
+    monkeypatch.setattr(type(rig.helper), "config", property(unmapped))
+    with pytest.raises(SteerError, match=ASK_BRACKET_FAILED):
+        rig.monitor.mark_ask_closed()
+    rig.monitor.mark_ask_closed()  # taken as closed on Steer's side: a second close is a no-op
