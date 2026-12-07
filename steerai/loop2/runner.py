@@ -456,6 +456,9 @@ GATE_ENDS: Final[Mapping[str, Reason]] = {
 """Packet c2b O14: a gate pass that ends the task, by its end token, as the task's reason (each a
 literal, so the step 4 ending table is checked against it). `killed` is not here: the runner
 reads the switch again and ends with its token ([V2.135] Q18)."""
+DONE_SENT: Final = "delivered_verified"
+"""Packet 4c.4d O5: the one close of a send record the verdict proved (done, `record.DONE`);
+written only by `_Run._send_proven`."""
 GATE_PASS_LIMIT: Final = 3
 """[V2.141] (5), [V2.159] (5): gate passes per task that end with no dispatch call, asked or
 not; the pass that would be the fourth such ends `blocked/gate_pass_limit` (a title with a live
@@ -1846,11 +1849,15 @@ class _Run:
         return address is not None and address.lower().startswith("file:")
 
     def _tick(self, subgoal: Subgoal, *, how: ProvenHow, at: Observed) -> None:
-        """A proven subgoal, closed on the observation `at`. RT-06, §8.8: never a commit subgoal
-        (`_refused` stops a claim on one, `_auto_proofs` skips it; the strict tier is step 4).
-        [V2.74]: code's own proof is never a refusal, so nothing here can refuse."""
-        if subgoal.commit != "none":
-            raise AssertionError("auto proof reached a commit subgoal")
+        """A proven subgoal, closed on the observation `at`. RT-06, §8.8: a commit subgoal only
+        by the strict send verdict at step 4 (`how` `send_verdict`, from `_send_proven` alone;
+        `_refused` stops a claim on one, `_auto_proofs` skips it), and that kind closes nothing
+        else. [V2.74]: code's own proof is never a refusal, so nothing here can refuse."""
+        verdict = how == "send_verdict"
+        if verdict != (subgoal.commit != "none"):
+            raise AssertionError("auto proof reached a commit subgoal")  # or a claim
+        if verdict and (subgoal.commit != "send" or self.task.step != 4):
+            raise AssertionError("the send verdict closes a step 4 send subgoal only")
         self.proven.add(subgoal.id)
         self.proven_how[subgoal.id] = how
         if how == "claim" and subgoal.id in self.verified_at:  # [V2.85] (i)
@@ -3259,6 +3266,30 @@ class _Run:
         self.verdicts[record.action_key] = (subgoal.id, verdict)
         return verdict
 
+    def _sent_verdict(
+        self, pass_: _GatePass, watched: Watched, sent: Dispatch, before: Observed
+    ) -> None:
+        """Packet 4c.4d O4, O5: a held send the verdict did not prove ends here
+        (`_close_sent`); a proven one closes done and ticks its subgoal (`_send_proven`), and
+        the task goes on."""
+        verdict = self._judge_sent(pass_, watched, sent, before)
+        if not verdict.proven:  # [V2.171] Q-C: terminal, by code, no model call
+            self._close_sent(pass_, watched)
+        self._send_proven(pass_, watched, sent)
+
+    def _send_proven(self, pass_: _GatePass, watched: Watched, sent: Dispatch) -> None:
+        """Packet 4c.4d O5, [V2.171] Q-E as amended by [V2.172] (5): the ONE place a send record
+        closes `delivered_verified` (done) and a commit subgoal is ticked, with the proof kind
+        `send_verdict`; `send_outcome` is `appeared` (the text appeared, never that it was
+        received: [V2.188] SV-02). Reached only from a proven verdict (`_sent_verdict`)."""
+        try:
+            pass_.close.close_effect(DONE_SENT)
+        except WalError as exc:
+            self.step4.ledger_errors += 1
+            raise _End("blocked", Reason("wal_unavailable")) from exc
+        self.step4.send_outcome = "appeared"
+        self._tick(self._subgoal(sent.action.subgoal), how="send_verdict", at=watched.after)
+
     def _close_sent(self, pass_: _GatePass, watched: Watched) -> NoReturn:
         """[V2.135] Q5, packet 4c.4d O4, [V2.171] Q-C: a held send the verdict did not prove:
         its record closes by `close_token` of the final report (never `delivered_verified`; it
@@ -3802,10 +3833,7 @@ class _Run:
             self.last_acted = _acted(element, observed)
         self._note(self._log_entry(sent, act, report))
         if gated is not None and send:
-            verdict = self._judge_sent(gated, watched, sent, before)
-            if not verdict.proven:  # [V2.171] Q-C, O4: terminal, by code, no model call
-                self._close_sent(gated, watched)
-            raise _End("blocked", Reason("send_unverified"))
+            self._sent_verdict(gated, watched, sent, before)
         owner = sent.action.subgoal
         if owner is not None and sent.action.verb in VERIFYING_VERBS and act.read_back is True:
             self.verified_at[owner] = self.turn.number  # [V2.85] (i): the last one
@@ -3837,6 +3865,9 @@ class _Run:
         Enter table's results-arrived outcome for a caution Enter, else the state verb's
         read-back)."""
         route = None if gated is None else gated.classified.route
+        if route == "declared_send":  # [V2.171]: a proven send is never judged by the Enter table
+            self._submitted(element, pending)
+            return
         delivered = (Delivery.DELIVERED_VERIFIED, Delivery.DELIVERED_UNVERIFIED)
         # [V2.159] (3): a foreign_draft act is a plain activation: delivered settles it
         proven = route == "foreign_draft" and act.delivery in delivered
@@ -4713,6 +4744,8 @@ def _read_token(subgoal: Subgoal, how: str, kind: str) -> tuple[ReadKind, str]:
     (audit-s4-1's line); `kind` is the proof kind `_proof_lines` gives."""
     if subgoal.closes == "page" and kind == "content_present":
         return ("content_present", "claim")
+    if kind == "send_verdict":  # [V2.172] (5): its own read kind, never a navigation
+        return ("sent_text", "appeared")
     if subgoal.closes == "value":
         return ("value_read", "equals_param")
     if subgoal.closes == "state":

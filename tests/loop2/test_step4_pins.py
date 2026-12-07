@@ -26,8 +26,9 @@ def _sha(text: str) -> str:
 # `suggestions_open`, packet c2c; [V2.160] CA-19: the gate lines not about sends only); still
 # s4-1: nothing ran on it.
 SYSTEM_RULES_S4 = "532680b06eea125de7a799ff86492a67e6eb36e111d1cb766a63461971e90a34"
-# Guards the step 4 audit rules (audit-s4-1); a change needs a new version.
-AUDIT_RULES_S4 = "b67e3210f004caaace499315adf0fc317adaa13352aa728c0269f7abcea58ee6"
+# Guards the step 4 audit rules (audit-s4-1); a change needs a new version. Re-pinned in 4c.4d3
+# for the strict send verdict's line ([V2.172] (5)); still s4-1: nothing ran on it.
+AUDIT_RULES_S4 = "40df3f2de4930ddb2fb1b13e89dce61a907c31c39304803f686539623766ed30"
 # Guards the step 4 Decision schema of the first and of a later turn as the prompt shows it.
 SCHEMA_FIRST_S4 = "e2d05d9a386cfe63363265f9069d5d4cad85fbc15569500f291e64cef6a60ffe"
 SCHEMA_LATER_S4 = "f686abd0698f272274be23a00f875c92fc9bcc7dbd9b71385243cb1c73b1541b"

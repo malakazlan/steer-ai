@@ -12,11 +12,13 @@ from typing import Any
 import pytest
 
 from steerai.loop2.gate_ledger import DispatchClose
+from steerai.loop2.history import Entered, Proven
 from steerai.loop2.loop import Step4Outcome, TaskOutcome, observer_scope
 from steerai.loop2.record import StartRefusal
 from steerai.loop2.runner import _Run
 from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, send_verdict
 from steerai.loop2.step4_endings import step4_ending
+from steerai.loop2.wal import V2Ledger
 from steerai.world.watch import HoldRead
 from steerai.world.watch import watch as world_watch
 from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, r2_spy
@@ -25,12 +27,14 @@ from tests.loop2.step4_send_pages import (
     OLD,
     SENT_REPORT,
     TOAST,
+    composer,
     hold_of,
     send_gate,
     sent_with,
     thread_page,
     with_elements,
 )
+from tests.loop2.test_step3_commit_r1 import REPLY
 from tests.loop2.test_step4_caution_asks import _caution_enter
 from tests.loop2.test_step4_send_ask import _restart, _task
 from tests.loop2.test_world_ports import _class_dispatch, _held_ports
@@ -258,3 +262,42 @@ def test_a_toast_shown_at_one_second_and_hidden_at_three_ends_not_proven(
     assert (_out(run).status, _out(run).reason) == ("blocked", "send_not_confirmed")
     ((_, verdict),) = run.verdicts.values()
     assert "extra_effect" in verdict.tokens
+
+
+# ---- W4 (O5, [V2.171] Q-E, [V2.172] (5)): proven continues -------------------------------------
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_a_proven_send_closes_done_ticks_its_subgoal_and_the_task_goes_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """The composer empties (the Enter table's row 2 would stop the task): the Enter table is
+    skipped for a declared send, and the next decide is made."""
+    closes = _closes(monkeypatch)
+    gate = send_gate(tmp_path, how)
+    gate.world.cleared[composer(how).runtime_id] = 2
+    run = _run(gate)
+    outcome = _out(run)
+    assert outcome.reason != "unexpected_effect"
+    assert len(gate.world.views) == 3  # the task went on to the next decide
+    assert closes == ["delivered_verified"]
+    assert outcome.send_outcome == "appeared"
+    assert run.proven_how["s1"] == "send_verdict"
+    assert Proven("s1", "send_verdict") in run.log
+    assert not any(isinstance(r, Entered) for r in run.log)  # no Enter table row
+    gate.ledger.inner.close()
+    assert isinstance(_restart(tmp_path), V2Ledger)  # done: the next start is accepted
+
+
+def test_a_task_whose_one_subgoal_is_the_proven_send_ends_done_with_the_send_read_line(
+    tmp_path: Path,
+) -> None:
+    gate = send_gate(tmp_path)
+    first = gate.world.decisions[0]
+    gate.world.decisions[0] = first.model_copy(update={"subgoals": [REPLY[0]]})
+    run = _Run(dataclasses.replace(_task(), goal="reply ok to the shop"), gate.full())
+    outcome = run.go()
+    assert (outcome.status, outcome.reason) == ("done", None)
+    ((line,),) = [a.proofs for a in gate.world.audits]
+    assert line[2:5] == ("send_verdict", "send_verdict", ("sent_text", "appeared"))
+    assert len(gate.world.views) == 2  # the turn-start judgement closed it: no third call
