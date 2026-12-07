@@ -40,6 +40,7 @@ which layouts they have is unmeasured (the send-shape probe has not been run).
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, get_args
@@ -300,6 +301,7 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
         patterns=patterns,
     )
     evidence = tuple(e.runtime_id for e in picked.elements)
+    looks = {e.runtime_id: (e.role, comparable(e.name)) for e in picked.elements}
     tokens.extend(picked.tokens)
     tokens.extend(_report(final, picked.elements, acted))
     container, refused = _container(record.before, final.seen, picked.elements, sent)
@@ -326,7 +328,7 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
             _extra(
                 record.before,
                 read,
-                evidence,
+                looks,
                 document=document,
                 sent=sent,
                 span=span,
@@ -574,7 +576,7 @@ def _holds(snapshot: Snapshot, field: RuntimeId, container: RuntimeId) -> bool:
 def _extra(  # noqa: PLR0913 - one read of the hold and the facts it is judged on
     before: Snapshot,
     read: HoldRead,
-    evidence: Sequence[RuntimeId],
+    looks: Mapping[RuntimeId, tuple[str, str]],
     *,
     document: RuntimeId,
     sent: Sent,
@@ -582,9 +584,11 @@ def _extra(  # noqa: PLR0913 - one read of the hold and the facts it is judged o
     cleared: bool,
 ) -> list[ClaimToken]:
     """[V2.172] (1) on one read: the scope Document still listed (`anchor_vanished`), then the
-    whole-scope rule (`claims.new_named`) exempting by the FINAL read's evidence RuntimeIds and
-    the composer's subtree only when its digest on this read equals the recorded empty digest
-    and the final value read is raw-empty."""
+    whole-scope rule (`claims.new_named`) exempting an element only when its RuntimeId AND role
+    AND folded name equal a FINAL evidence element's and no other element on this read carries
+    that RuntimeId ([V2.188] SV-07, SV-08: the evidence's id under another name or role, or
+    twice, is an extra effect), and the composer's subtree only when its digest on this read
+    equals the recorded empty digest and the final value read is raw-empty."""
     snapshot = read.seen.snapshot
     if all(e.runtime_id != document for e in snapshot.elements):
         return ["anchor_vanished"]
@@ -592,10 +596,13 @@ def _extra(  # noqa: PLR0913 - one read of the hold and the facts it is judged o
         return []  # another window or an earlier clock: counted by `_comparable` already
     by_id = {e.id: e for e in snapshot.elements}
     back = cleared and _back_to_empty(snapshot, sent.field, sent.empty_digest)
-    owned = set(evidence)
+    seen = Counter(e.runtime_id for e in snapshot.elements if e.runtime_id in looks)
 
     def exempt(element: Element) -> bool:
-        return element.runtime_id in owned or (back and _inside(element, by_id, sent.field))
+        look = (element.role, comparable(element.name))
+        if looks.get(element.runtime_id) == look and seen[element.runtime_id] == 1:
+            return True
+        return back and _inside(element, by_id, sent.field)
 
     return new_named(snapshot, before, document, exempt)
 

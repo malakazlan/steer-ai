@@ -1076,3 +1076,36 @@ def test_a_guard_below_the_watchs_own_guard_is_a_wiring_fault() -> None:
             guard_ms=GUARD_MS - 1000,
             acted=SEND,
         )
+
+
+# ---- [V2.188] SV-07, SV-08: the exemption is by id, role and folded name ----------------------
+
+
+@pytest.mark.parametrize(
+    ("role", "name"),
+    [("Text", "ok thanks - not sent"), ("Button", "ok thanks"), ("Text", "Retry")],
+    ids=["other_name", "other_role", "renamed_status"],
+)
+def test_the_evidence_id_with_another_role_or_name_on_a_read_is_an_extra_effect(
+    role: str, name: str
+) -> None:
+    other = (BUBBLE[0], ("t3", role, name, (7, 31), "b3"))
+    mid = build(page(other, hint=HINT_BACK), taken_at=1.0)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)))
+    assert not result.proven
+    assert "extra_effect" in result.tokens
+
+
+def test_a_second_element_with_the_evidence_id_is_an_extra_effect() -> None:
+    twin = (("twin", "Text", "Failed", (7, 31), "b3"),)
+    after = build(page(BUBBLE, twin, hint=HINT_BACK), taken_at=5.0)
+    result = judge(hold_on(after))
+    assert not result.proven
+    assert "extra_effect" in result.tokens
+
+
+def test_a_case_or_space_difference_on_an_earlier_read_is_the_same_look() -> None:
+    """The look is the folded name: the same bubble read as 'OK  thanks' earlier is exempt."""
+    other = (BUBBLE[0], ("t3", "Text", "OK  thanks", (7, 31), "b3"))
+    mid = build(page(other, hint=HINT_BACK), taken_at=1.0)
+    assert judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000))).proven
