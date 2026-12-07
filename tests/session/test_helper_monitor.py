@@ -776,6 +776,9 @@ _AFTER_CLOSE: dict[str, tuple[tuple[object, ...], object]] = {
     "wait": ((0.0,), None),
     "close": ((), None),
     "watch_once": ((), None),
+    "mark_ask_open": ((0x0001_0A2C,), None),  # X13: nothing is written once closed
+    "mark_ask_closed": ((), None),
+    "input_since_answer": ((), TAKEOVER),  # fail closed: the step 4 gate ends the pass
 }
 
 

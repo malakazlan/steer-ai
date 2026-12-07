@@ -12,7 +12,9 @@ from collections.abc import Callable, Sequence
 import pytest
 
 from steerai.loop2.consent import InputEvent, input_after_answer
+from steerai.session.helper_core import HelperCore
 from steerai.session.hook_classifier import LLKHF_UP, WM_LBUTTONDOWN, Classifier
+from tests.session.test_helper_monitor import FREQ, PID, _rig
 
 TARGET = 0x0001_0A2C
 CONSOLE = 0x0002_0B3E
@@ -82,9 +84,46 @@ def classifier(inside: Sequence[Ev], after: Sequence[Ev]) -> bool:
     return c.input_since_open() is not None
 
 
+class _Console:
+    """The helper's edge: every key and click inside the bracket went to the console."""
+
+    def foreground(self) -> int | None:
+        return CONSOLE
+
+    def root_at(self, x: int, y: int) -> int | None:
+        del x, y
+        return CONSOLE
+
+
+def feed_helper(core: HelperCore, events: Sequence[Ev], start: int) -> None:
+    for i, (key, down) in enumerate(events):
+        at = start + i
+        if key is None:
+            message = WM_LBUTTONDOWN if down else WM_LBUTTONUP
+            core.mouse(message=message, flags=0, extra=0, pt=(5, 5), event_ms=at, entry_ms=at,
+                       entry_qpc=at)  # fmt: skip
+        else:
+            core.keyboard(flags=0 if down else LLKHF_UP, extra=0, vk=key, event_ms=at,
+                          entry_ms=at, entry_qpc=at)  # fmt: skip
+
+
+def helper(inside: Sequence[Ev], after: Sequence[Ev]) -> bool:
+    """X13: Steer's `HelperMonitor` writes the bracket words, the helper's core reads them before
+    each event, and Steer reads the class back from the status words."""
+    rig = _rig()
+    core = HelperCore(config=rig.helper.config, status=rig.helper.status_w, freq=FREQ,
+                      started_qpc=1_000, pid=PID, reads=_Console())  # fmt: skip
+    rig.monitor.mark_ask_open(TARGET)
+    feed_helper(core, inside, 2_000)
+    rig.monitor.mark_ask_closed()
+    feed_helper(core, after, 3_000)
+    return rig.monitor.input_since_answer() is not None
+
+
 RUNNERS: dict[str, Callable[[Sequence[Ev], Sequence[Ev]], bool]] = {
     "pure": pure,
     "classifier": classifier,
+    "helper": helper,
 }
 
 

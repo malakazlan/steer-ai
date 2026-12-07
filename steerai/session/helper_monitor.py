@@ -38,8 +38,22 @@ from steerai.session.helper_reader import (
     last_user_seconds,
     read_status,
 )
-from steerai.session.hook_classifier import HOOKS, OTHER_STEER_INPUT, TAKEOVER, ProbeTags
-from steerai.session.hook_layout import LATENCY_BUCKETS, RETIRED_WORDS, Words
+from steerai.session.hook_classifier import (
+    HOOKS,
+    MAX_HANDLE,
+    OTHER_STEER_INPUT,
+    TAKEOVER,
+    InputKind,
+    ProbeTags,
+)
+from steerai.session.hook_layout import (
+    BRACKET_NONE,
+    BRACKET_OTHER_STEER,
+    LATENCY_BUCKETS,
+    RETIRED_WORDS,
+    Words,
+    unpack_bracket_input,
+)
 from steerai.session.probe_ledger import ProbeLedger
 
 CLOCK_RESOLUTION_S: Final = 0.015625
@@ -148,6 +162,8 @@ class HelperMonitor:
         self._transitions = dict.fromkeys(("lock", "connect", "desktop"), 0)
         self._polled_at = self._started_at
         self._closed = False
+        self._bracket = 0
+        """The last `ask_bracket` count written (Steer is its only writer): odd while open."""
         self._poll_session()  # #383 blocker 5: never "nothing seen yet"
         self._stop = threading.Event()
         self._nap = threading.Event()
@@ -242,6 +258,43 @@ class HelperMonitor:
         return (
             OTHER_STEER_INPUT if is_other_steer(self._helper.status.get("last_user")) else TAKEOVER
         )
+
+    def mark_ask_open(self, target: int) -> None:
+        """X13, [V2.181] (2): the answer bracket for one ask, bound to the target window: the
+        target word first, then the count (odd: open), which the helper reads before each event.
+        A second open is refused (ValueError), as the in-process one; once closed nothing is
+        written (`input_since_answer` then reads a takeover)."""
+        if not 0 < target <= MAX_HANDLE:
+            raise ValueError("an answer bracket is bound to a window handle")
+        if self._bracket % 2:
+            raise ValueError("an answer bracket is already open")
+        if self._closed:
+            return
+        config = self._helper.config
+        config.set("ask_target", target)
+        config.set("ask_bracket", self._bracket + 1)  # x64 stores are not reordered (TSO)
+        self._bracket += 1
+
+    def mark_ask_closed(self) -> None:
+        """The ask is over; with no bracket open it does nothing, as the in-process one."""
+        if self._closed or not self._bracket % 2:
+            return
+        self._helper.config.set("ask_bracket", self._bracket + 1)
+        self._bracket += 1
+
+    def input_since_answer(self) -> InputKind | None:
+        """[V2.181] (2), [V2.90] (3): the class of takeover input since the last bracket opened,
+        as the helper published it for that bracket; None when there was none, or the helper has
+        seen no event since the open. Closed: a takeover (fail closed)."""
+        if self._closed:
+            return TAKEOVER
+        if not self._bracket:
+            return None
+        opened = self._bracket if self._bracket % 2 else self._bracket - 1
+        bracket, kind = unpack_bracket_input(self._helper.status.get("bracket_input"))
+        if bracket != opened or kind == BRACKET_NONE:
+            return None
+        return OTHER_STEER_INPUT if kind == BRACKET_OTHER_STEER else TAKEOVER
 
     def session_change(self) -> str | None:
         """§5.6: a lock, connect or desktop transition during the task, as its stop token. A

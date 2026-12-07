@@ -1,8 +1,9 @@
 """The hook helper's shared words ([V2.60], packet v2-hook-helper rev 2b §3.2, §3.4, K15).
 
 Two sections, one writer each:
-- config: written by Steer before the helper starts, then immutable, except `ask_depth` and
-  `kill_ack`, each its own word with Steer the only writer;
+- config: written by Steer before the helper starts, then immutable, except `ask_depth`,
+  `kill_ack` and the answer bracket's `ask_target` and `ask_bracket`, each its own word with
+  Steer the only writer;
 - status: written by the helper's one thread only.
 
 Every field is one 8-byte aligned word, read and written directly: no seqlock, so the hook
@@ -57,6 +58,7 @@ STATUS_WORDS: Final = (
     "run_time_events",
     "ws_floor",
     "end_steer_failures",
+    "bracket_input",
 )
 CONFIG_WORDS: Final = (
     "magic",
@@ -77,6 +79,8 @@ CONFIG_WORDS: Final = (
     "end_self_failures",
     "probe_tag",
     *RETIRED_WORDS,
+    "ask_target",
+    "ask_bracket",
 )
 LATENCY_BUCKETS: Final = 1001
 """Event tick to entry tick, one bucket per ms, 0..1000; 1000 holds 1000 ms and over (the hook
@@ -88,10 +92,12 @@ HISTOGRAMS: Final = (("latency", LATENCY_BUCKETS), ("run_time", RUN_TIME_BUCKETS
 
 MAGIC: Final = 0x5354_4545_484F_4F4B
 """`STEEHOOK`: the config section's first word."""
-LAYOUT_VERSION: Final = 5
-"""5: `proof_*` (the tag of the last probe each hook saw) replaced `delivered_*`, with
-`proof_qpc_*` its time; Steer writes the retired ring, then `probe_tag`, before it injects a
-probe ([V2.81]); older versions are refused."""
+LAYOUT_VERSION: Final = 6
+"""6: the answer bracket ([V2.181] (2), X13): Steer writes `ask_target`, then `ask_bracket`
+(a count, odd while a bracket is open); the helper publishes `bracket_input`. 5: `proof_*` (the
+tag of the last probe each hook saw) replaced `delivered_*`, with `proof_qpc_*` its time; Steer
+writes the retired ring, then `probe_tag`, before it injects a probe ([V2.81]); older versions
+are refused."""
 
 STATE_STARTING: Final = 0
 STATE_READY: Final = 1
@@ -115,6 +121,13 @@ only report (the accepted standard-handles deviation)."""
 
 KIND_TAKEOVER: Final = 0
 KIND_OTHER_STEER: Final = 1
+BRACKET_NONE: Final = 0
+BRACKET_TAKEOVER: Final = 1
+BRACKET_OTHER_STEER: Final = 2
+"""`bracket_input`'s class: no takeover-class input since the bracket opened, a person's, or
+another Steer's ([V2.58] (2))."""
+_BRACKET_CLASSES: Final = frozenset({BRACKET_NONE, BRACKET_TAKEOVER, BRACKET_OTHER_STEER})
+_CLASS_BITS: Final = 2
 _KIND_BIT: Final = 1 << 63
 _WORD_MAX: Final = (1 << 64) - 1
 _WORD: Final = 8
@@ -198,3 +211,18 @@ def unpack_last_user(word: int) -> tuple[int, int]:
     """(QPC time, kind); a time of 0 means no input from anyone yet."""
     kind = KIND_OTHER_STEER if word & _KIND_BIT else KIND_TAKEOVER
     return word & (_KIND_BIT - 1), kind
+
+
+def pack_bracket_input(bracket: int, kind: int) -> int:
+    """The class of input since a bracket opened, as one word with that bracket's count (its
+    `ask_bracket` value when it opened), so Steer never reads an earlier bracket's class."""
+    if kind not in _BRACKET_CLASSES:
+        raise ValueError("unknown bracket class")
+    if not 0 <= bracket < 1 << (64 - _CLASS_BITS):
+        raise ValueError("the bracket count must fit in 62 bits")
+    return bracket << _CLASS_BITS | kind
+
+
+def unpack_bracket_input(word: int) -> tuple[int, int]:
+    """(bracket count, class); a class this layout does not name is returned as read."""
+    return word >> _CLASS_BITS, word & ((1 << _CLASS_BITS) - 1)
