@@ -541,9 +541,9 @@ def _container(
     RECORDED LIMIT: a new unnamed Group holding only the span inside an existing thread cannot
     be told from a bubble, and proves. [V2.188] SV-11: more than one outermost evidence element
     is `duplicate_effect` whatever their roles, with `evidence_split` when their containers
-    differ; it
-    was listed in the before (`container_not_in_before`); something it held in the before is
-    still listed (`container_held_nothing`); it does not hold the sent field on the before or
+    differ; it is listed in the before by construction (the walk ends only on such an
+    ancestor); something it held in the before is still listed inside it
+    (`container_held_nothing`); it does not hold the sent field on the before or
     the final read (`container_holds_field`); it is the recorded landmark or inside it
     (`container_outside_landmark`; unread: `landmarks_unread`). None when there is no
     evidence (`no_match`)."""
@@ -569,9 +569,7 @@ def _container(
     if container is None:
         return None, ["container_not_in_before"]
     tokens: list[Reason] = []
-    if container.runtime_id not in was:
-        tokens.append("container_not_in_before")
-    elif not _held(before, after, container.runtime_id):
+    if not _held(before, after, container.runtime_id):
         tokens.append("container_held_nothing")
     if _holds(before, sent.field, container.runtime_id) or _holds(
         after, sent.field, container.runtime_id
