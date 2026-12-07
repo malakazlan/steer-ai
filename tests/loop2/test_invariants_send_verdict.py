@@ -1034,3 +1034,45 @@ def test_nothing_in_the_runner_calls_the_verdict_yet() -> None:
         and "send_verdict" in p.read_text(encoding="utf-8")
     ]
     assert callers == []
+
+
+# ---- [V2.188] SV-04, SV-05, SV-06: the hold's shape ------------------------------------------
+
+
+def test_a_hold_with_reads_after_its_final_read_is_not_proven() -> None:
+    """SV-04: the final read must be the LAST read of the hold."""
+    hold = hold_on(AFTER)
+    later = HoldRead("poll", hold.reads[0].report, poll_tier(AFTER), GUARD_MS + 100)
+    shaped = dataclasses.replace(hold, reads=(*hold.reads, later))
+    result = judge(shaped)
+    assert not result.proven
+    assert "final_not_last" in result.tokens
+
+
+@pytest.mark.parametrize("which", ["at_ms", "taken_at"])
+def test_read_times_that_go_backwards_are_not_proven(which: str) -> None:
+    """SV-05: the reads' completion times and their snapshots' times rise from read to read."""
+    first = dataclasses.replace(AFTER, taken_at=2.0)
+    second = dataclasses.replace(AFTER, taken_at=1.0 if which == "taken_at" else 3.0)
+    at = (3000, 2000) if which == "at_ms" else (2000, 3000)
+    hold = hold_on(AFTER, ("poll", poll_tier(first), at[0]), ("poll", poll_tier(second), at[1]))
+    result = judge(hold)
+    assert not result.proven
+    assert "clock_stepped_back" in result.tokens
+
+
+def test_a_guard_below_the_watchs_own_guard_is_a_wiring_fault() -> None:
+    """SV-06: the guard comes from `world.watch.SUBMIT_GUARD_S`; a lower one raises."""
+    hold = held(("full", full(AFTER), GUARD_MS - 1000))
+    with pytest.raises(ValueError, match="guard"):
+        send_verdict(
+            RECORD,
+            hold,
+            sent=SENT,
+            span=SPAN,
+            scope_document=(7, 1),
+            patterns=clear((7, 31)),
+            raw=EMPTIED,
+            guard_ms=GUARD_MS - 1000,
+            acted=SEND,
+        )

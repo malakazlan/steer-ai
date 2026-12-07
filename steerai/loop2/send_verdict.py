@@ -69,10 +69,11 @@ from steerai.verify.predicates import comparable, name_matches
 from steerai.world.effects import Observed, exemption, top_document
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot
-from steerai.world.watch import HeldWatch, HoldRead
+from steerai.world.watch import SUBMIT_GUARD_S, HeldWatch, HoldRead
 
 VerdictToken = Literal[
     "hold_short",
+    "final_not_last",
     "report_unclean",
     "report_disagrees",
     "composer_gone",
@@ -86,6 +87,7 @@ VerdictToken = Literal[
 """[V2.183] (4): the verdict's own closed tokens, outside `ClaimToken` (the model never sees a
 verdict token: not proven ends the task, so none has a legend line): `hold_short`, the hold's
 final full read came before the guard (or the watch did not time out, [V2.176]);
+`final_not_last`, the hold's final full read is not its last read (SV-04);
 `report_unclean`, the final report closes `unknown` (anything unread, an `unknown` class or
 cause, O9); `report_disagrees`, the final report reads nothing or only weak changes while an
 evidence element lies outside the region the observer exempted around the acted element
@@ -137,6 +139,9 @@ passed through: `unstable` is a final read that was unstable, still growing or s
 the guard ([V2.172] (1)), `no_match` no qualifying evidence on the final read, `evaluate_failed`
 a template T1 could not build; T1's reasons come through `claims._template` unchanged."""
 INTERACTIVE: Final = ("invoke", "toggle", "selection", "expand", "value")
+MIN_GUARD_MS: Final = round(SUBMIT_GUARD_S * 1000)
+"""[V2.188] SV-06: the lowest guard the verdict accepts, the watch's own; a lower one is a wiring
+fault and raises, as a malformed input does."""
 """[V2.104] (2), [V2.172] (3): the patterns an evidence element must not support."""
 
 
@@ -246,6 +251,9 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     element the send acted on (the button, or the composer for an Enter), as the watch's
     observer was given it.
 
+    Raises ValueError on a wiring fault, never on a page: a guard below the watch's own
+    (`MIN_GUARD_MS`, SV-06); an empty hold or a malformed `SendVerdict` (the types' own checks).
+
     Proven needs every one of: a dispatched record (`no_record`) holding the span read back
     equal (`param_not_sent`); a hold that ran to its end, its final full read at or after the
     guard, whatever `timed_out` says (#556; `hold_short`), stable, not growing and no longer
@@ -266,6 +274,8 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     anything, a newline or spaces included: SA-11). A port error or a kill in the hold raised
     before this ([V2.176]): no verdict. Evidence first seen after the hold is not an input and
     proves nothing."""
+    if guard_ms < MIN_GUARD_MS:
+        raise ValueError("the guard is below the watch's own guard: a wiring fault")
     final = held.reads[held.final]
     document = _scope(final.seen.snapshot, scope_document)
     if document is None:
@@ -337,12 +347,20 @@ def _scope(snapshot: Snapshot, scope_document: RuntimeId | None) -> RuntimeId | 
 
 
 def _hold(held: HeldWatch, final: HoldRead, guard_ms: int) -> list[Reason]:
-    """[V2.176], [V2.172] (1), O9: the hold ran to its guard (`hold_short`), its final read is
-    stable and the screen had stopped (`unstable`), and the final report is clean
-    (`report_unclean`) and closes `delivered` for a commit."""
+    """[V2.176], [V2.172] (1), [V2.188]: the hold ran to its guard (`hold_short`), its final
+    full read is its last read (SV-04, `final_not_last`), the reads' completion times and their
+    snapshots' times never go back (SV-05, `clock_stepped_back`), and its final read is stable
+    and the screen had stopped (`unstable`)."""
     tokens: list[Reason] = []
     if not held.timed_out or final.at_ms < guard_ms:
         tokens.append("hold_short")
+    if held.final != len(held.reads) - 1:
+        tokens.append("final_not_last")
+    pairs = zip(held.reads, held.reads[1:], strict=False)
+    if any(
+        b.at_ms < a.at_ms or b.seen.snapshot.taken_at < a.seen.snapshot.taken_at for a, b in pairs
+    ):
+        tokens.append("clock_stepped_back")
     unstable = "unknown:unstable" in final.report.tokens
     if not held.final_stable or held.still_changing or unstable:
         tokens.append("unstable")
