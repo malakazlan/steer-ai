@@ -117,11 +117,11 @@ def test_a_yes_that_cannot_be_spent_writes_and_sends_nothing() -> None:
     assert script.dispatched == []
 
 
-@pytest.mark.parametrize("answer", ["yes", "no"])
+@pytest.mark.parametrize("answer", ["yes:d-1", "yes", "no"])
 def test_a_decision_is_answered_once(answer: str) -> None:
     consents = Consents()
     consents.grant(decision_id="d-1", action_key=KEY, answer=answer)
-    assert consents.grant(decision_id="d-1", action_key=KEY, answer="yes") is False
+    assert consents.grant(decision_id="d-1", action_key=KEY, answer="yes:d-1") is False
 
 
 def test_a_yes_is_spent_only_by_its_own_key() -> None:

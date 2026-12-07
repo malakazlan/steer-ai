@@ -12,6 +12,7 @@ def ready(step: int) -> bool:
         act_guards,
         act_port,
         actuate,
+        ask_console,
         batch,
         chain_eval,
         chain_pages,
