@@ -45,7 +45,6 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from steerai.loop2.act_types import SENT_OUTCOMES, AimToken, Intent, Rung, RungOutcome
 from steerai.loop2.ladder import READ_BACK_INTENTS, SEED, STRONG
-from steerai.memory.plan_cache import Protect
 from steerai.world.effects import EffectClass, Observed, top_document
 from steerai.world.elements import Element
 
@@ -54,6 +53,8 @@ if TYPE_CHECKING:
     from steerai.orchestrator.contracts import Risk
     from steerai.world.model import Snapshot
 
+Protect = Callable[..., bytes]
+"""`platform.dpapi.protect` / `unprotect`, or a fake in the pure tests (as `plan_cache.Protect`)."""
 State = Literal["probation", "trusted", "evicted"]
 FORMAT_VERSION: Final = 1
 TRUSTED_AFTER: Final = 3
@@ -231,7 +232,8 @@ def _failure(counts: Counts | None, day: int) -> Counts:
 
 
 class Store:
-    """One folder of entries. `root` is the caller's (the live path is wired by 5.8)."""
+    """One folder of entries. `root` is the caller's (the live path is wired by 5.8). Nothing
+    imports the store yet but `ready()`'s stub registry list; the runner wiring is 5.7."""
 
     def __init__(
         self,

@@ -16,9 +16,9 @@ from typing import Any
 import pytest
 
 from steerai.action.dispositions import Delivery
+from steerai.loop2 import affordances
 from steerai.loop2.act_types import AimToken, Intent, Rung, RungOutcome, RungRecord
-from steerai.memory import affordances
-from steerai.memory.affordances import (
+from steerai.loop2.affordances import (
     ENTRY_ENTROPY,
     SECRET_ENTROPY,
     AffordanceKey,
@@ -725,7 +725,7 @@ def test_no_app_host_or_browser_literal_in_affordances() -> None:
     assert not words & set(BANNED_WORDS)
 
 
-def test_v1_and_loop2_never_import_affordances() -> None:
+def test_only_ready_imports_affordances() -> None:
     root = Path(affordances.__file__).parents[1]
     users: list[str] = []
     for path in sorted(root.rglob("*.py")):
@@ -739,7 +739,7 @@ def test_v1_and_loop2_never_import_affordances() -> None:
                 names = [a.name for a in node.names]
             if any(n.split(".")[-1] == "affordances" for n in names):
                 users.append(str(path.relative_to(root)))
-    assert users == []
+    assert users == [str(Path("loop2") / "__init__.py")]
 
 
 def test_module_holds_no_unmeasured_number() -> None:

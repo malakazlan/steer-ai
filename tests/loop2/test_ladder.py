@@ -1087,4 +1087,4 @@ def test_only_ready_imports_the_ladder() -> None:
             if any(n.split(".")[-1] == "ladder" for n in names):
                 users.append(str(path.relative_to(root)))
     # the affordance store (5.3) reads SEED, STRONG and READ_BACK_INTENTS: one source of truth
-    assert users == [str(Path("loop2") / "__init__.py"), str(Path("memory") / "affordances.py")]
+    assert users == [str(Path("loop2") / "__init__.py"), str(Path("loop2") / "affordances.py")]
