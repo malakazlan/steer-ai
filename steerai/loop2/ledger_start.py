@@ -20,8 +20,8 @@ A start that cannot go is a `LedgerStartError`, a blocked start whose message is
 token: `unsettled_action` with the refusal's verb (a closed set: replay checks it); the
 ledger's own `WalError` token (its detail can quote an OS error naming the file, so only the
 token is kept); `ledger_root_unset` when the reads of the default root disagree or fail. The
-refusal's role is not written: the ledger accepts any short text there (wal.py `_written`), so
-it is not closed at its source.
+refusal's role is not written ([V2.191] (3)): a final line carries no role, though the ledger
+closes it at its source (wal.py `_written`, #565); the operator's listing shows it.
 """
 
 from __future__ import annotations
@@ -40,7 +40,8 @@ from steerai.loop2.wal import V2Ledger, WalError, WalToken
 from steerai.platform import known_folder
 
 LEDGER_DIRS: Final = ("steer", "v2ledger")
-"""[V2.103] Q3: the default root, under LOCALAPPDATA."""
+"""[V2.103] Q3, [V2.195]: the default root, under the profile's local application data folder as
+the known-folder call reads it with the default-path flag."""
 LedgerRoot = Literal["default", "override"]
 """[V2.180] Q6, [V2.181] (4): the ledger root on step 4's final line, never its path."""
 StartToken = Literal["unsettled_action", "ledger_root_unset", WalToken]
@@ -146,10 +147,10 @@ def marker_of(root: Path) -> LedgerRoot:
 def open_ledger(task_id: str, seam: LedgerStart) -> OpenedLedger:
     """Start the task's ledger on the calling (loop) thread ([V2.92] W4): the ledger and the
     marker of the root it opened, or `LedgerStartError`."""
-    root = seam.root if seam.root is not None else default_root()
-    if root is None:
-        raise LedgerStartError("ledger_root_unset", marker="default")
-    try:
+    try:  # the default root's reads included (#572)
+        root = seam.root if seam.root is not None else default_root()
+        if root is None:
+            raise LedgerStartError("ledger_root_unset", marker="default")
         return _open(root, task_id)
     except OSError:  # [V2.191] (2): the error's text can name a path; only the token goes on
         given: LedgerRoot = "default" if seam.root is None else "override"

@@ -45,7 +45,7 @@ from steerai.run import EXIT_BLOCKED
 from tests.loop2.test_cli_v2 import Run
 from tests.loop2.test_live_world import Platform, _config
 from tests.loop2.test_step4_final_line import _bare
-from tests.loop2.test_wal import FAKE, _open, _write
+from tests.loop2.test_wal import FAKE, _open, _with_role, _write
 
 REPO = Path(__file__).resolve().parents[2]
 PRODUCT = REPO / "steerai"
@@ -305,6 +305,26 @@ def test_an_os_error_escaping_the_start_is_wal_unavailable(
     assert error.__suppress_context__
 
 
+@pytest.mark.parametrize("which", ["default_path", "plain", "variable"])
+def test_an_os_error_from_a_known_folder_read_is_wal_unavailable(
+    monkeypatch: pytest.MonkeyPatch, root: Path, which: str
+) -> None:
+    """#572, [V2.191] (2): the reads of the default root are on the start path too."""
+
+    def fail() -> None:
+        raise PermissionError(13, "denied", str(root))
+
+    reads = dataclasses.replace(ledger_start.READS, **{which: fail})
+    monkeypatch.setattr(ledger_start, "READS", reads)
+    with pytest.raises(LedgerStartError) as refused:
+        open_ledger("t-1", LedgerStart())
+    error = refused.value
+    assert error.facts() == {"detail": "wal_unavailable", "ledger_root": "default"}
+    assert CANARY not in str(error)
+    assert error.__cause__ is None
+    assert error.__suppress_context__
+
+
 def test_an_os_error_in_the_start_is_a_blocked_line_without_a_traceback(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, root: Path
 ) -> None:
@@ -381,6 +401,17 @@ def test_an_unsettled_record_refuses_with_its_verb_and_no_role_or_text(root: Pat
     }
     assert "Button" not in json.dumps(error.facts())
     assert not ledger_path(root, "t-1").exists()
+
+
+def test_a_ledger_whose_role_is_off_the_closed_set_blocks_with_no_role_text(root: Path) -> None:
+    """#565: an older ledger whose record carries a role outside the closed set is unreadable;
+    the blocked line has the token and the marker only."""
+    _with_role(root, CANARY)
+    with pytest.raises(LedgerStartError) as refused:
+        open_ledger("t-2", LedgerStart(root=root))
+    assert refused.value.facts() == {"detail": "ledger_unreadable", "ledger_root": "override"}
+    assert CANARY not in str(refused.value)
+    assert not ledger_path(root, "t-2").exists()
 
 
 def test_a_refusal_whose_verb_is_not_closed_fails_closed(
