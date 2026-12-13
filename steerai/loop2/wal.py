@@ -55,12 +55,13 @@ written in-process on the branch where the dispatch was never called, closes a r
 **One rule set ([V2.92]; WAL-11).** Every live write runs `_apply`, the function replay runs on
 each line, against a copy of the state, before the line is written: what the live path accepts
 replay accepts, and what replay refuses the live path refuses (`record_refused`). One record in
-flight per task; one record closed once. A record's role is closed ([V2.191] (3), #565): a
-control type's programmatic name or the snapshot's numeric fallback (`record.closed_role`); any
-other text is refused where it is written and makes a replayed file `ledger_unreadable`, and
-neither message quotes it. A ledger written before the role was closed replays unchanged when
-its roles are in the set; one with a role outside it refuses every start under its root until
-the operator retires it.
+flight per task; one record closed once. ONE difference ([V2.209]): a record's role must be a
+control type's programmatic name or the snapshot's numeric fallback (`record.closed_role`).
+`write_ahead` refuses any other role (`record_refused`, a fixed text, the yes unconsumed)
+before the trial; replay keeps such a record valid and the file readable, holding the fixed
+`record.UNLISTED` in place of the text, so the text is never held, listed or shown. Refusing on
+replay would make a ledger holding an unsettled send unreadable, which the operator's retire
+then moves aside with no finding.
 
 **The dispatch ([V2.98] A, B).** The check sequence lives once, in the gate (#515); the ledger
 keeps the writes and the closes as a pure function (`record.close_dispatch`). A void means the
@@ -115,6 +116,7 @@ from steerai.loop2.record import (
     KINDS,
     OUTCOMES,
     RELEASED,
+    UNLISTED,
     Finding,
     KeyState,
     Kind,
@@ -405,8 +407,8 @@ def _written(event: dict[str, Any], state: _State, before: Snapshot | None) -> V
     if not _SHA256.fullmatch(key) or verb not in _VERBS or kind not in KINDS:
         raise ValueError("a record's key, verb or kind is malformed")
     role = _text(event["role"])
-    if not closed_role(role):  # [V2.191] (3), #565; the message never quotes the role
-        raise ValueError("a record's role is not a control type")
+    if not closed_role(role):  # [V2.209] (1): never held; the live write refused it earlier
+        role = UNLISTED
     digest = event["digest"]
     if digest is not None and not _SHA256.fullmatch(_text(digest)):
         raise ValueError("a record's content digest is malformed")
@@ -571,6 +573,8 @@ class V2Ledger:
         keyed digest is kept. A failure raises `WalError` and the caller dispatches nothing;
         a record refused by the rules leaves the decision unconsumed."""
         self._writable()
+        if not closed_role(role):  # [V2.209] (1): before the trial; the text is never quoted
+            raise WalError("record_refused", "a record's role is not a control type")
         event: dict[str, Any] = {
             "v": FORMAT,
             "e": "write",

@@ -26,15 +26,22 @@ from steerai.world.effects import EffectReport
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot
 
-NUMERIC_ROLE: Final = re.compile("0|-?[1-9][0-9]*")
+NUMERIC_ROLE: Final = re.compile("0|-?[1-9][0-9]{0,9}")
 """The snapshot's role for a control type id with no name, `str(type_id)` (uia_snapshot
-`_walk_cached`): a canonical decimal integer, ASCII digits only."""
+`_walk_cached`): a canonical decimal integer, ASCII digits only, in the signed 32-bit range of
+`typedef int CONTROLTYPEID;` (UIAutomationCore.h, Windows SDK 10.0.19041.0)."""
+CONTROL_TYPE_ID_RANGE: Final = range(-(2**31), 2**31)
+UNLISTED: Final = "unlisted"
+"""[V2.209] (1): the role a replayed record holds in place of one outside the closed set; it is
+outside the set itself, so it is never written."""
 
 
 def closed_role(role: str) -> bool:
-    """[V2.191] (3), #565: a record's role is a control type's programmatic name
+    """[V2.191] (3), [V2.209]: a role is a control type's programmatic name
     (`history.UIA_CONTROL_TYPES`, what `Element.role` holds) or the numeric fallback."""
-    return role in UIA_CONTROL_TYPES or NUMERIC_ROLE.fullmatch(role) is not None
+    if role in UIA_CONTROL_TYPES:
+        return True
+    return NUMERIC_ROLE.fullmatch(role) is not None and int(role) in CONTROL_TYPE_ID_RANGE
 
 
 Kind = Literal["commit", "caution"]

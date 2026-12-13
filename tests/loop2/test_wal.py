@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from steerai.loop2 import wal
+from steerai.loop2.history import UIA_CONTROL_TYPES
 from steerai.loop2.record import (
     UNSETTLED,
     Finding,
@@ -24,6 +25,7 @@ from steerai.loop2.record import (
     StartRefusal,
     V2Record,
     close_dispatch,
+    closed_role,
     key_for,
 )
 from steerai.loop2.wal import (
@@ -38,6 +40,7 @@ from steerai.loop2.wal import (
     unsettled,
 )
 from steerai.orchestrator.contracts import GateDecision
+from steerai.probes.uia_snapshot import control_type_names, load_uia_module
 from steerai.world.elements import Element
 from tests.loop2.world_fakes import FIELD, GO, PAGE, SEND, act, snapshot
 
@@ -1264,17 +1267,34 @@ def test_a_write_from_another_thread_is_refused(ledger: V2Ledger, write: str) ->
 ROLE_CANARY = "qzrolecanaryqz"
 ROLE_REFUSED = "a record's role is not a control type"
 """The whole reason either refusal gives: it never quotes the role."""
-CLOSED_ROLES = ["Button", "Edit", "TreeItem", "Window", "0", "7", "50000", "-1", "-2147483648"]
+CLOSED_ROLES = [
+    "Button",
+    "Edit",
+    "TreeItem",
+    "Window",
+    "0",
+    "7",
+    "50000",
+    "-1",
+    "2147483647",
+    "-2147483648",
+]
 """A control type's programmatic name, or the snapshot's fallback for an id with no name,
-`str(type_id)` (uia_snapshot `_walk_cached`): a canonical decimal integer."""
+`str(type_id)` (uia_snapshot `_walk_cached`): a canonical decimal signed 32-bit integer
+(`typedef int CONTROLTYPEID;`, UIAutomationCore.h)."""
 OPEN_ROLES = [
     ROLE_CANARY,
+    "unlisted",
+    "2147483648",
+    "-2147483649",
+    "99999999999999999999",
     "button",
     "BUTTON",
     "Button ",
     " Button",
     "push button",
     "-0",
+    "--5",
     "+5",
     "007",
     "1.0",
@@ -1303,6 +1323,12 @@ def _write_role(ledger: V2Ledger, role: str, decision: GateDecision | None = Non
     )
 
 
+def test_every_control_type_of_the_closed_set_is_a_closed_role() -> None:
+    """The 41 names `history.UIA_CONTROL_TYPES` pins (test_action_log), each one accepted."""
+    assert len(UIA_CONTROL_TYPES) == 41
+    assert [r for r in sorted(UIA_CONTROL_TYPES) if not closed_role(r)] == []
+
+
 @pytest.mark.parametrize("role", CLOSED_ROLES)
 def test_a_closed_role_is_written_and_replays(tmp_path: Path, role: str) -> None:
     ledger = _open(tmp_path)
@@ -1321,6 +1347,8 @@ def test_a_role_off_the_closed_set_is_refused_where_it_is_written(
     with pytest.raises(WalError, match=f": record_refused: {ROLE_REFUSED}$") as refused:
         _write_role(ledger, role, yes)
     assert ROLE_CANARY not in str(refused.value)
+    assert refused.value.__cause__ is None  # nothing chained can carry the role
+    assert refused.value.__context__ is None
     assert not yes.consumed
     assert ledger.path.stat().st_size == size
     assert _write_role(ledger, "Button").phase == "written"
@@ -1339,15 +1367,53 @@ def _with_role(root: Path, role: str) -> None:
 
 
 @pytest.mark.parametrize("role", OPEN_ROLES)
-def test_a_ledger_whose_role_is_off_the_closed_set_is_unreadable(tmp_path: Path, role: str) -> None:
+def test_a_replayed_role_off_the_closed_set_reads_unlisted(tmp_path: Path, role: str) -> None:
+    """[V2.209] (1): the ledger stays readable, its open record still refuses the start, and
+    the role is held, listed and refused as the fixed token, never the text on disk."""
     _with_role(tmp_path, role)
-    for task_id in ("t-1", "t-2"):
-        unreadable = f": ledger_unreadable: the v2 ledger fails closed: {ROLE_REFUSED}$"
-        with pytest.raises(WalError, match=unreadable) as refused:
-            start(tmp_path, task_id, codec=FAKE)
-        assert ROLE_CANARY not in str(refused.value)
-    with pytest.raises(WalError, match="ledger_unreadable"):
-        unsettled(tmp_path, codec=FAKE)
+    assert start(tmp_path, "t-2", codec=FAKE) == StartRefusal(
+        token=UNSETTLED, verb="click", role="unlisted"
+    )
+    rows = unsettled(tmp_path, codec=FAKE)
+    assert [(r.verb, r.role, r.phase) for r in rows] == [("click", "unlisted", "written")]
+    assert [r.role for r in unsettled(tmp_path, "t-1", codec=FAKE)] == ["unlisted"]
+
+
+def test_a_foreign_role_is_never_held_shown_or_written_back(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """[V2.209] (1): the text a replay swapped is nowhere: rows, refusal, the listing command's
+    output, the state of the ledger opened after the clear."""
+    _with_role(tmp_path, ROLE_CANARY)
+    stem = ledger_path(tmp_path, "t-1").stem
+    refusal = start(tmp_path, "t-2", codec=FAKE)
+    assert wal.main(["--ledger-dir", str(tmp_path), "--list-unsettled"], codec=FAKE) == 0
+    clear(tmp_path, stem, 0, "not_sent", codec=FAKE, who="op")
+    assert wal.main(["--ledger-dir", str(tmp_path), "--list-findings"], codec=FAKE) == 0
+    reopened = _open(tmp_path)
+    seen = repr((refusal, unsettled(tmp_path, codec=FAKE), reopened._state.entries))
+    reopened.close()
+    out = capsys.readouterr()
+    assert ROLE_CANARY not in seen + out.out + out.err
+    assert '"role": "unlisted"' in out.out
+    assert ROLE_CANARY not in json.dumps(_decoded(ledger_path(tmp_path, "t-1"))[2:])
+
+
+def test_an_open_record_with_a_foreign_role_is_cleared_by_a_finding(tmp_path: Path) -> None:
+    _with_role(tmp_path, ROLE_CANARY)
+    clear(tmp_path, ledger_path(tmp_path, "t-1").stem, 0, "not_sent", codec=FAKE, who="op")
+    assert unsettled(tmp_path, codec=FAKE) == []
+    _open(tmp_path, "t-2").close()
+
+
+def test_a_ledger_with_a_foreign_role_is_never_retired(tmp_path: Path) -> None:
+    """[V2.209] (1), EC-1: the readable ledger keeps its unsettled send; retire refuses."""
+    _with_role(tmp_path, ROLE_CANARY)
+    path = ledger_path(tmp_path, "t-1")
+    with pytest.raises(WalError, match="ledger_readable"):
+        retire(tmp_path, path.stem, codec=FAKE)
+    assert path.exists()
+    assert isinstance(start(tmp_path, "t-2", codec=FAKE), StartRefusal)
 
 
 @pytest.mark.parametrize("role", CLOSED_ROLES)
@@ -1359,3 +1425,19 @@ def test_a_ledger_written_before_the_role_was_closed_replays_when_its_role_is_in
     _with_role(tmp_path, role)
     refusal = StartRefusal(token=UNSETTLED, verb="click", role=role)
     assert start(tmp_path, "t-2", codec=FAKE) == refusal
+
+
+@pytest.mark.windows
+def test_this_machines_control_type_names_are_in_the_closed_set() -> None:
+    """[V2.209] (2): every name the snapshot gives a control type here is one `closed_role`
+    accepts, so no live role is refused for its spelling (probe row CT on the target)."""
+    names = set(control_type_names(load_uia_module()).values())
+    assert names <= UIA_CONTROL_TYPES
+
+
+def test_closed_role_never_parses_a_long_digit_run() -> None:
+    """The gated path checks an element's role of any length: a digit run past ten digits is
+    off the set before any int parse (Python refuses to parse 4300 digits or more)."""
+    assert not closed_role("1" * 5000)
+    assert not closed_role("9" * 10)
+    assert closed_role("1" * 10)
