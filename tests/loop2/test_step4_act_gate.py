@@ -91,6 +91,7 @@ def test_the_runners_send_takes_the_armed_key_and_it_is_gone_after(tmp_path: Pat
     assert _sends(gate.world) == ["press"]
 
 
+@pytest.mark.usefixtures("injects_fault")
 def test_an_adapter_that_never_arms_sends_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -172,14 +173,15 @@ def _wal_error(*_args: object, **_kwargs: object) -> NoReturn:
 def test_a_failed_close_then_a_failed_settle_leave_no_key_armed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The delivered send's effect close fails, then the settle fails: the record stays open,
-    and still nothing can act under it."""
+    """The delivered send's effect close fails (and a settle would fail): the record stays open,
+    and still nothing can act under it. [V2.205] (DW-05): no settle is tried behind the refused
+    close, so none is counted failed."""
     gate = _enter(tmp_path)
     monkeypatch.setattr(gate.ledger, "close_record", _wal_error)
     monkeypatch.setattr(gate.ledger, "settle_on_kill", _wal_error)
     outcome = runner.run_task(_task(), gate.full())
     assert (outcome.status, outcome.reason) == ("blocked", "wal_unavailable")
-    assert _s4(outcome).settle_failed == 1
+    assert _s4(outcome).settle_failed == 0
     assert gate.armed.armed is False
 
 
@@ -198,6 +200,7 @@ def test_a_raise_before_the_call_with_a_failed_settle_leaves_no_key_armed(
 # ---- [V2.158] (7) AG-14: a key already armed when a pass arms -----------------------------------
 
 
+@pytest.mark.usefixtures("injects_fault")
 def test_a_key_already_armed_ends_the_pass_gate_internal(tmp_path: Path) -> None:
     gate = _enter(tmp_path)
     gate.armed.arm(_stale_record(), checked_at=0.0)

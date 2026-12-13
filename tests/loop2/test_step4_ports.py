@@ -99,7 +99,11 @@ def test_a_raw_value_read_is_the_raw_empty_fact_and_the_value_fact_of_one_read()
     assert [(f.name, f.type) for f in dataclasses.fields(RawValueRead)] == [
         ("raw_empty", "bool | None"),
         ("fact", "ValueFact | None"),
+        ("role", "str | None"),
+        ("name", "str | None"),
+        ("runtime_id", "tuple[int, ...] | None"),
     ]
+    assert [f.default for f in dataclasses.fields(RawValueRead)][2:] == [None, None, None]
     empty = ValueFact(filled=False, digest="e")
     assert RawValueRead(None, None).raw_empty is None
     assert RawValueRead(False, empty).fact == empty, "a newline alone: not raw-empty, not filled"
@@ -121,6 +125,20 @@ def test_the_fakes_answer_unread_unless_scripted(tmp_path: Path) -> None:
     gate.raw_values[FIELD.runtime_id] = RawValueRead(True, ValueFact(filled=False, digest="e"))
     assert ports.read_pattern_facts(GO) is bubble
     assert ports.read_raw_value(FIELD).raw_empty is True
+
+
+def test_the_fake_raw_read_carries_the_elements_identity_unless_scripted(tmp_path: Path) -> None:
+    """[V2.196] (3): a value read carries the identity it was read on; the fake reads the
+    element it is asked for, or the identity a test scripts (a read on another element)."""
+    gate = gate_for(World([]), root=tmp_path)
+    empty = RawValueRead(True, ValueFact(filled=False, digest="e"))
+    gate.raw_values[FIELD.runtime_id] = empty
+    read = gate.ports().read_raw_value(FIELD)
+    assert (read.role, read.name, read.runtime_id) == (FIELD.role, FIELD.name, FIELD.runtime_id)
+    other = dataclasses.replace(empty, role="Edit", name="other", runtime_id=(9, 99))
+    gate.raw_values[FIELD.runtime_id] = other
+    assert gate.ports().read_raw_value(FIELD) == other
+    assert gate.ports().read_raw_value(GO) == RawValueRead(None, None)
 
 
 def test_only_the_send_verdict_wiring_reaches_the_two_reads() -> None:

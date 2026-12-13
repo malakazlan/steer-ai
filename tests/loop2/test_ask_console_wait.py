@@ -889,28 +889,47 @@ def test_settle_reads_a_line_written_just_before_it_on_a_real_pipe() -> None:
     assert unread == 0
 
 
+class _Endless:
+    """Input that never stops: every read returns a line at once, until `end`."""
+
+    def __init__(self) -> None:
+        self._ended = threading.Event()
+
+    def readline(self, size: int = -1, /) -> str:  # noqa: ARG002 - the stream's shape
+        return "" if self._ended.is_set() else "x\n"
+
+    def end(self) -> None:
+        self._ended.set()
+
+
+class _ReaderClock:
+    """A clock only the reader thread moves, one millisecond per reading: a pause of the
+    scheduler is never counted as quiet, only the reader's own steps are."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._ms = 0
+
+    def __call__(self) -> float:
+        with self._lock:
+            if threading.current_thread().name == READER_THREAD:
+                self._ms += 1
+            return self._ms / 1000
+
+
 def test_settle_fails_on_input_that_never_stops() -> None:
-    held = _Held()
-    reader = LineReader(held)
+    """#581: on the wall clock a typist thread starved for `quiet_s` under load is real quiet.
+    With input that is always there and a clock the reader moves, a read lasts one step, so
+    `quiet_s` is never reached and the limit is."""
+    endless = _Endless()
+    reader = LineReader(endless, clock=_ReaderClock())
     try:
         assert reader.start() is True
-        stop = threading.Event()
-
-        def flood() -> None:
-            while not stop.is_set():
-                held.type("x\n")
-                stop.wait(0.005)
-
-        typist = threading.Thread(target=flood, name="t-flood")
-        typist.start()
-        try:
-            assert reader.settle(0.05, 0.3) is False
-        finally:
-            stop.set()
-            typist.join(5.0)
+        assert reader.settle(0.05, 0.3) is False
     finally:
-        held.end()
+        endless.end()
         reader.join(5.0)
+    assert not reader.alive()
 
 
 class _HalfWritten(io.StringIO):

@@ -57,6 +57,7 @@ from steerai.loop2.loop import (
     AUDIT_COUNTS,
     INTAKE_COUNTS,
     STEP_PORTS_MISMATCH,
+    Ports,
     RiskWhy,
     Step4Outcome,
     TaskOutcome,
@@ -147,6 +148,7 @@ STEP4_LINE: Final[Mapping[str, Step4Form]] = MappingProxyType(
         "unnamed_drafts": "count",
         "port_details": "tally",
         "verdict_tokens": "tally",
+        "verdict_mid_tokens": "tally",
         "text_left_in_field": "text_left",
         "latch_lifted": "flag",
         "sends_after_send": "count",
@@ -171,6 +173,7 @@ TALLY_KEYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "caution_closes": OUTCOMES,
         "port_details": frozenset(GATED_PORT_DETAILS),
         "verdict_tokens": frozenset(get_args(ClaimToken)) | frozenset(get_args(VerdictToken)),
+        "verdict_mid_tokens": frozenset(get_args(ClaimToken)) | frozenset(get_args(VerdictToken)),
     }
 )
 """[V2.184] (2): each tally's closed keys, from its producer's closed set; a key outside it is
@@ -234,6 +237,9 @@ class V2Deps:
     ledger_root: Path | None = None
     """[V2.103] Q3, [V2.181] (4): a ledger root other than the default, set only where tests
     build the run (no flag sets it); the final line records `override`, never the path."""
+    wrap_ports: Callable[[Ports], Ports] | None = None
+    """[V2.208] (1): the Layer B probe's in-memory counts around the task's ports, set only by
+    that probe and tests (no flag sets it); None runs the ports as the world built them."""
 
 
 class _Parser(argparse.ArgumentParser):
@@ -373,7 +379,7 @@ def real_deps() -> V2Deps:
     )
 
 
-def main(  # noqa: PLR0911 - one return per start refusal, in order
+def main(
     argv: Sequence[str],
     *,
     deps: V2Deps | None = None,
@@ -386,7 +392,18 @@ def main(  # noqa: PLR0911 - one return per start refusal, in order
     except UsageError as exc:
         out.note(f"usage error: {exc}")
         return out.error(None, DETAIL_USAGE, task_id=None)
-    deps = real_deps() if deps is None else deps
+    return _run_parsed(options, real_deps() if deps is None else deps, out)
+
+
+def run_parsed(options: V2Options, *, deps: V2Deps, stdout: TextIO, stderr: TextIO) -> int:
+    """[V2.208] (1): the post-parse entry: everything `main` does after the parse, for a caller
+    that holds parsed options (the Layer B probe, in process). Same refusals, same run."""
+    return _run_parsed(options, deps, _Out(stdout, stderr))
+
+
+def _run_parsed(  # noqa: PLR0911 - one return per start refusal, in order
+    options: V2Options, deps: V2Deps, out: _Out
+) -> int:
     if not deps.ready(options.step):  # [V2.86] (4): step 4 refuses until it is built
         out.note(f"error: loop v2 is not built yet: step {options.step}")
         return out.error(None, DETAIL_LOOP_V2_NOT_READY, task_id=options.task_id)
@@ -482,6 +499,8 @@ def _run(options: V2Options, deps: V2Deps, out: _Out, price: PriceFile, window: 
                     f"than {STALE_DAYS} days ago; re-read it"
                 )
             ports = world.ports(task, header=limits)  # the trace's one header record
+            if deps.wrap_ports is not None:  # [V2.208] (1): the Layer B probe only
+                ports = deps.wrap_ports(ports)
             outcome = run_task(task, ports)
             done["outcome"] = outcome
             del ports  # rev 4.0c: nothing holding COM outlives the world on this thread

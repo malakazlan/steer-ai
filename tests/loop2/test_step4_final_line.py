@@ -69,6 +69,7 @@ VOCABULARY: dict[str, frozenset[str]] = {
     "caution_closes": OUTCOMES,
     "port_details": frozenset(GATED_PORT_DETAILS),
     "verdict_tokens": frozenset(get_args(ClaimToken)) | frozenset(get_args(VerdictToken)),
+    "verdict_mid_tokens": frozenset(get_args(ClaimToken)) | frozenset(get_args(VerdictToken)),
 }
 """Each tally's closed token set, from where the runner counts it (runner.py `_Step4Counts`
 and the counting sites): the keys a tally can emit. `selectable_cited` is an element's role, a

@@ -198,7 +198,13 @@ from steerai.loop2.query import (
     spans_shared,
     top_document_replaced,
 )
-from steerai.loop2.record import UNNAMED_TARGET, close_caution, close_token, unnamed
+from steerai.loop2.record import (
+    UNNAMED_TARGET,
+    close_caution,
+    close_token,
+    closed_role,
+    unnamed,
+)
 from steerai.loop2.send_class import (
     carries_send_word,
     money_reading,
@@ -620,7 +626,11 @@ class _Step4Counts:
     send_claims: int = 0
     """Packet 4c.4d O6, [V2.171] Q-F: model claims on a step 4 send subgoal (never checked)."""
     verdict_tokens: dict[str, int] = field(default_factory=dict)
-    """Packet 4c.4d O16: every token of a not-proven send verdict, in the order first seen."""
+    """Packet 4c.4d O16: every token of a not-proven send verdict given on the final read or by
+    the hold as a whole, in the order first seen."""
+    verdict_mid_tokens: dict[str, int] = field(default_factory=dict)
+    """[V2.196] (3): every token of a not-proven send verdict given on a mid-hold read, counted
+    apart from the final read's."""
     latch_lifted: bool = False
     """Packet 4c.4d O11: a proven send lifted the send-text latch."""
     sends_after_send: int = 0
@@ -1145,6 +1155,7 @@ class _Run:
             send_claims=self.step4.send_claims,
             latch_lifted=self.step4.latch_lifted,
             verdict_tokens=tuple(self.step4.verdict_tokens.items()),
+            verdict_mid_tokens=tuple(self.step4.verdict_mid_tokens.items()),
             sends_after_send=self.step4.sends_after_send,
             text_left_in_field=self._text_left(),
         )
@@ -3376,8 +3387,11 @@ class _Run:
             self.step4.gate_internal += 1
             self._close_sent(pass_, watched)
         if not verdict.proven:  # [V2.171] Q-C: terminal, by code, no model call
-            for token in verdict.tokens:  # O16: record-only, never history ([V2.94] (1))
-                self.step4.verdict_tokens[token] = self.step4.verdict_tokens.get(token, 0) + 1
+            counts = self.step4  # O16: record-only, never history ([V2.94] (1))
+            for token in verdict.final_tokens:
+                counts.verdict_tokens[token] = counts.verdict_tokens.get(token, 0) + 1
+            for token in verdict.mid_tokens:  # [V2.196] (3): counted apart
+                counts.verdict_mid_tokens[token] = counts.verdict_mid_tokens.get(token, 0) + 1
             self._close_sent(pass_, watched)
         self._send_proven(pass_, watched, sent)
 
@@ -3829,6 +3843,18 @@ class _Run:
             self.fresh[element.runtime_id] = self.ports.read_value(element)
         return self.fresh[element.runtime_id]
 
+    def _may_pass(self, element: Element) -> None:
+        """What ends a gated action before its pass starts, so before any ask: the pass cap,
+        a record still open, and [V2.209] (2) a target role the ledger would refuse, checked
+        with the ledger's own rule (`record.closed_role`)."""
+        if self.step4.idle_passes >= GATE_PASS_LIMIT:  # [V2.141] (5), [V2.159] (5)
+            raise _End("blocked", Reason("gate_pass_limit"))
+        if self.record_open():  # c2c invariant; [V2.159] (2): never a crash
+            self.step4.gate_internal += 1
+            raise _End("stopped", Reason("gate_internal"))
+        if not closed_role(element.role):  # no role text on the line: the token only
+            raise _End("blocked", Reason("role_unlisted"))
+
     def _dispatch(
         self,
         sent: Dispatch,
@@ -3848,11 +3874,7 @@ class _Run:
         route = gate.route
         if element is None or route is None:
             raise AssertionError("a gated action has a target and a route")
-        if self.step4.idle_passes >= GATE_PASS_LIMIT:  # [V2.141] (5), [V2.159] (5)
-            raise _End("blocked", Reason("gate_pass_limit"))
-        if self.record_open():  # c2c invariant; [V2.159] (2): never a crash
-            self.step4.gate_internal += 1
-            raise _End("stopped", Reason("gate_internal"))
+        self._may_pass(element)
         self.step4.gate_passes += 1
         request = self._gate_request(gate, observed)
         step4 = self._step4_ports()
