@@ -24,9 +24,13 @@ from dataclasses import dataclass, field
 from typing import Final
 
 from steerai.session.hook_layout import (
+    BRACKET_NONE,
+    BRACKET_OTHER_STEER,
+    BRACKET_TAKEOVER,
     KIND_OTHER_STEER,
     STATE_READY,
     Words,
+    unpack_bracket_input,
     unpack_last_user,
 )
 
@@ -159,6 +163,21 @@ def last_user_seconds(  # noqa: PLR0913 - the word and every clock it is convert
         return started_at
     age = max(0, qpc_now - qpc) / freq
     return clock_now - age + clock_resolution
+
+
+def bracket_fault(word: int, *, opened: int) -> str | None:
+    """#566 tester item 6, [V2.193] (2): the fault in `bracket_input` against the count Steer
+    opened its bracket with: a count behind (the helper never acknowledged the open, though its
+    loop does within one heartbeat), ahead (a count Steer never wrote) or a class this layout
+    does not name. Each is a monitor that cannot vouch, never "no input"."""
+    bracket, kind = unpack_bracket_input(word)
+    if bracket < opened:
+        return "bracket_behind"
+    if bracket > opened:
+        return "bracket_ahead"
+    if kind not in {BRACKET_NONE, BRACKET_TAKEOVER, BRACKET_OTHER_STEER}:
+        return "bracket_class"
+    return None
 
 
 def is_other_steer(word: int) -> bool:

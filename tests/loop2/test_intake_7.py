@@ -710,15 +710,17 @@ def test_a_step_4_send_declared_closes_page_never_reaches_the_intake(
 
 
 @pytest.mark.parametrize("closes", ["value", "state"])
-def test_a_step_4_send_declared_value_or_state_reaches_the_intake_with_no_commit_shown(
+def test_a_step_4_send_declared_value_or_state_is_refused_before_the_intake(
     closes: str,
 ) -> None:
+    """4c.4d3 ([V2.173]): a send subgoal declares that it closes the page; one declared as
+    closing a value or a state is refused `commit_undeclared` before the intake (it reached the
+    intake when #553 measured it)."""
     world = _runner_world([Decision(subgoals=[_send(closes)], actions=[act("wait")]),
                            Decision(stop="blocked")])  # fmt: skip
-    _step4(world)
-    (view,) = world.intakes
-    wanted, field = ("on", None) if closes == "state" else (None, "unnamed")
-    assert view.subgoals == ((1, closes, ((1, "ok"),), wanted, field),)
+    outcome = _step4(world)
+    assert world.intakes == []
+    assert dict(outcome.refusals)["commit_undeclared"] == 1
 
 
 SEND_READINGS: tuple[tuple[str, tuple[Thing, ...], Audited], ...] = (
@@ -749,4 +751,4 @@ def test_a_step_4_send_declared_value_gets_intake_6s_verdict_for_the_same_readin
 
     seven = make_intake(_calls(_reply(*things)), goal=SEND_GOAL, task_fence="taskfence01")
     assert run(seven) == run(None), reading
-    assert run(seven) == ((1, 0) if reading == "box_holds" else (0, 1))
+    assert run(seven) == (0, 0)  # 4c.4d3 ([V2.173]): refused before either judge is asked

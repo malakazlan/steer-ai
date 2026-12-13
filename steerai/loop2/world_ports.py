@@ -22,9 +22,15 @@ from typing import Any, Final, Literal, Protocol, TypeVar
 
 from steerai.action.execution import code_for
 from steerai.errors import SteerError
-from steerai.loop2.loop import Dispatch, PortInterrupted, WindowCovered, watch_kind
+from steerai.loop2.loop import (
+    Dispatch,
+    PortInterrupted,
+    WindowCovered,
+    observer_scope,
+    watch_kind,
+)
 from steerai.loop2.runner import LOAD_GUARD_S
-from steerai.world.effects import Observed, ValueFact, top_document, value_fact
+from steerai.world.effects import Observed, ValueFact, value_fact
 from steerai.world.elements import Element
 from steerai.world.model import normalise_name
 from steerai.world.observe2 import GROW_GUARD_S, FirstTouches, first_observation, hold_still
@@ -207,9 +213,7 @@ class WorldPorts:
             "submit": times.submit_guard_s,
             "wait": times.wait_s,
         }[kind]
-        acted = dispatch.runtime_id or None
-        top = top_document(before.snapshot) if kind == "wait" else None
-        scope = None if top is None else top.runtime_id  # [V2.48]: a wait's frame noise is weak
+        acted, scope = observer_scope(before, dispatch, full_hold=full_hold)
         watched = watch(
             self._poll_read,
             before,

@@ -51,6 +51,7 @@ from steerai.action.options import UiaOptions
 from steerai.action.physical import InputPort, PhysicalExecutor
 from steerai.debug_trace import BufferedDebugSink, DebugSink, NullDebugSink
 from steerai.errors import ErrorCode, SteerError
+from steerai.loop2._stub import stub
 from steerai.loop2.act_guards import GuardDesk, InputGuard, ToggleGuard
 from steerai.loop2.act_port import ActPort
 from steerai.loop2.controller import (
@@ -62,7 +63,7 @@ from steerai.loop2.decide_port import Call, Counter, DecideCalls, TaskGeneration
 from steerai.loop2.focus_hit import ACTING_PATTERN_IDS, UIA_TEXT_PATTERN
 from steerai.loop2.ledger_start import LedgerRoot, LedgerStart, open_ledger
 from steerai.loop2.listing import LISTING_CAP
-from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports
+from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports, Step4Ports
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
 from steerai.loop2.task import Step, Task
 from steerai.loop2.turn_trace import TURN_FACTS
@@ -71,6 +72,7 @@ from steerai.loop2.world_ports import KILL_POLL_S, WorldPorts, WorldTimes, kill_
 from steerai.orchestrator.loop import IDLE_S, WAIT_POLL_S
 from steerai.orchestrator.trace import Trace
 from steerai.planner.claude_planner import DEFAULT_MODEL, EFFORT
+from steerai.session.hook_classifier import InputKind
 from steerai.session.monitor import probe_deadline_s
 from steerai.world.cover import CoverFacts, CoverToken, above_counts, cover_of
 from steerai.world.effects import Observed, ValueFact, poll_tier, top_document
@@ -150,6 +152,26 @@ class Monitor(Protocol):
 
     def latency(self) -> tuple[int, int | None, int | None]:
         """LW-01: (callbacks timed, p95 ms, p99 ms)."""
+        ...
+
+    def mark_ask_open(self, target: int) -> None:
+        """[V2.193], B10, X13: the step 4 ask's answer bracket, bound to the application that
+        owns the target window (its process, resolved at the open). Refused (a second open, a
+        target that is not a window handle or whose process cannot be read, a monitor that is
+        not running) as `SteerError(GATE_BLOCKED, "ask_bracket_failed")`. No caller opens one
+        yet (the wiring PR)."""
+        ...
+
+    def mark_ask_closed(self) -> None:
+        """The ask is over; with no bracket open (an open that failed, or none) it does nothing
+        and never raises."""
+        ...
+
+    def input_since_answer(self) -> InputKind | None:
+        """[V2.193], [V2.90] (3), C2: the strictest class of takeover input since the bracket
+        opened (the answer key's own key-up after the close excluded); None when there was none.
+        A monitor that cannot vouch (closed, lost, restarted, no bracket opened) raises
+        `SteerError(GATE_BLOCKED, "ask_bracket_failed")`, never no-input."""
         ...
 
     def close(self) -> None: ...
@@ -448,6 +470,15 @@ class UiaElements:
             if code is None:
                 raise
             raise SteerError(code, "patterns_unread") from exc
+
+
+@stub(4)
+def step4_ports(world: LiveWorld) -> Step4Ports:
+    """Packet 4c.4d O15, [V2.103] Q9: the live step 4 ports of `world` (the ask console, the goal
+    check, the ledger start, the gate key, the input and foreground reads, the pattern and raw
+    value reads), built by 4c.5. Until then it is the step 4 stub that keeps `ready(4)` False,
+    and nothing imports it."""
+    raise NotImplementedError("step 4: the live step 4 ports are built in 4c.5")
 
 
 class LiveWorld:
@@ -1585,11 +1616,12 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
 
         monitor = HookMonitor(
             kill_key=kill_key,
-            monotonic=clock,
+            monotonic=clock,  # C4: the world's clock, `Ports.clock`, stamps every event
             extra_info=extra_info,
             per_hook=True,  # [V2.57] LW-01
             probe_vk=PROBE_VK,
             probe_deadline_s=deadline_s,  # [V2.59]
+            answer_bracket=True,  # [V2.181] (2); no window reads until the ask-bracket probe
         )
         monitor.start()
         return monitor

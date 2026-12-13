@@ -12,7 +12,7 @@ import inspect
 from pathlib import Path
 
 from steerai.loop2.loop import Step4Ledger
-from steerai.loop2.record import StartRefusal
+from steerai.loop2.record import StartRefusal, kind_admission
 from steerai.loop2.wal import V2Ledger, start
 from tests.loop2.test_wal import FAKE, _open, _write
 
@@ -64,3 +64,39 @@ def test_the_kind_of_the_admission_is_required_everywhere() -> None:
     for admit in (V2Ledger.admit, Step4Ledger.admit):
         kind = inspect.signature(admit).parameters["kind"]
         assert kind.default is inspect.Parameter.empty, admit
+
+
+# ---- 4c.4d3 ([V2.171] Q-H, [V2.172] (6); packet 4c.4d O13, O14) ----------------------------
+
+
+def test_an_unsettled_send_record_makes_a_caution_act_on_its_key_confirm(tmp_path: Path) -> None:
+    """Q-H: a caution act admitted on a key holding an UNSETTLED send record is asked again,
+    never `fresh` (this completes [V2.167] (c))."""
+    ledger = _open(tmp_path)
+    key = _closed(ledger, "commit", "delivered")
+    assert ledger.admit(key, "R2", kind="caution") == "confirm"
+    ledger.close()
+
+
+def test_the_caution_admission_over_send_outcomes() -> None:
+    assert kind_admission("R2", "caution", commits=["delivered"], cautions=[]) == "confirm"
+    assert kind_admission("R2", "caution", commits=[None], cautions=[]) == "confirm"
+    assert kind_admission("R2", "caution", commits=["not_delivered"], cautions=[]) == "fresh"
+    assert kind_admission("R2", "caution", commits=["delivered_verified"], cautions=[]) == "done"
+    assert kind_admission("R1", "caution", commits=["delivered"], cautions=[]) == "fresh"
+
+
+def test_the_same_content_split_reads_send_records_only(tmp_path: Path) -> None:
+    """O14: a settled caution record that carries the send's digest never makes a done send
+    with other content `done_already`. The loop reads each record's STORED outcome, not the
+    effective one an operator finding may give (`finding_outcome`); kept so."""
+    ledger = _open(tmp_path)
+    caution = ledger.mark_acting(_write(ledger, kind="caution", content="see you at five"))
+    ledger.close_record(caution, "delivered_verified")
+    send = ledger.mark_acting(_write(ledger, content="see you at six"))
+    ledger.close_record(send, "delivered_verified")
+    assert ledger.done_kind(send.action_key, content="see you at five") == (
+        "done_other_content",
+        "limit",
+    )
+    ledger.close()

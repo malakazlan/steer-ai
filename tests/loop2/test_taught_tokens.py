@@ -335,7 +335,8 @@ def _s4_legend() -> str:
 def test_every_step_4_only_claim_result_is_explained_in_the_step_4_prompt() -> None:
     """Rewritten in 4c.4b (packet F2): the runner imports `loop2.claims`, so every strict-tier
     result and the runner's step 4 results ([V2.103] Q14) have a meaning in controller-s4-1's
-    claim legend, while the strict tier's stub marks stay on until 4c.4d."""
+    claim legend; 4c.4d3 (O15) moved the strict tier's stub marks to the 4c.5 live step 4 port
+    builder, so these results are built and no longer pending."""
     from steerai.loop2._stub import PENDING  # noqa: PLC0415
 
     legend = _s4_legend()
@@ -343,7 +344,9 @@ def test_every_step_4_only_claim_result_is_explained_in_the_step_4_prompt() -> N
     unexplained = sorted(t for t in wanted if not re.search(rf"\b{t}\b", legend))
     assert unexplained == [], f"no meaning line in the step 4 prompt: {unexplained}"
     assert STRICT_TIER <= STRICT_ONLY
-    assert {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} <= PENDING
+    strict = {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"}
+    assert not strict & PENDING
+    assert "steerai.loop2.live_world.step4_ports" in PENDING
 
 
 def test_no_step_4_only_claim_result_is_explained_in_the_step_3_prompt() -> None:

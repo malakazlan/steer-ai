@@ -365,7 +365,9 @@ class PageWorld:
         )
         return ActResult(refused, None)
 
-    def watch(self, before: Observed, sent: Dispatch) -> Watched:
+    def watch(self, before: Observed, sent: Dispatch, *, full_hold: bool = False) -> Watched:
+        if full_hold:  # [V2.176]: the watch port's shape; a step 3 page is never held so
+            raise ValueError("a chain page has no full hold")
         after = self.observe()
         report = observe(before, after, acted=sent.runtime_id or None, text=sent.text)
         return Watched(

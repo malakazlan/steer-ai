@@ -123,14 +123,16 @@ def test_the_fakes_answer_unread_unless_scripted(tmp_path: Path) -> None:
     assert ports.read_raw_value(FIELD).raw_empty is True
 
 
-def test_nothing_calls_the_two_reads_yet() -> None:
-    """4c.4d1 adds the ports only: the runner and the claims reach neither (4c.4d2, d3)."""
+def test_only_the_send_verdict_wiring_reaches_the_two_reads() -> None:
+    """4c.4d3: the runner hands the two reads to `send_judge` from `_judge_sent` alone; the
+    claims reach neither."""
     from steerai.loop2 import claims, runner  # noqa: PLC0415 - read as source here
 
-    for module in (runner, claims):
-        source = inspect.getsource(module)
-        assert "read_pattern_facts" not in source
-        assert "read_raw_value" not in source
+    for name in ("read_pattern_facts", "read_raw_value"):
+        assert name not in inspect.getsource(claims)
+        rest = inspect.getsource(runner).replace(inspect.getsource(runner._Run._judge_sent), "")
+        assert name not in rest
+        assert name in inspect.getsource(runner._Run._judge_sent)
 
 
 def test_the_old_ledger_port_is_gone() -> None:

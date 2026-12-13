@@ -7,7 +7,10 @@ QPC times, enums, a nonce and a pid (K15: never a key code, a position or wheel 
 Order (§5.2, per hook): a person's event's time is stored before the delivery count of that
 hook's later probe moves, so a reader that sees the count also sees the time. Each word is a
 single 8-byte store with this thread the only writer (§3.4). The callback reads Steer's
-`ask_depth` word directly and never waits on Steer (K7, rev 2 P2).
+`ask_depth` word directly and never waits on Steer (K7, rev 2 P2). The answer bracket's word
+(`ask_bracket`: count and target process) is read the same way, before each event and at each
+loop, and the SAME classifier rule applies ([V2.193], X13); the event's processes are read at
+this edge only while a bracket is open.
 
 Only counters and clock comparisons run here ([V2.60] Q3): the gaps over the hook timeout
 (§5.5) and the sleep divergence (§5.6). The session and desktop reads run in Steer's watchdog.
@@ -25,11 +28,18 @@ from steerai.session.hook_classifier import (
     LLKHF_UP,
     LLMHF_INJECTED,
     OTHER_STEER_INPUT,
+    TAKEOVER,
     UNASSIGNED_VKS,
     V1_TAG,
     Classifier,
+    WindowReads,
+    read_seen,
+    tick_lag,
 )
 from steerai.session.hook_layout import (
+    BRACKET_NONE,
+    BRACKET_OTHER_STEER,
+    BRACKET_TAKEOVER,
     CONFIG_WORDS,
     ERROR_LAYOUT,
     ERROR_NONE,
@@ -45,9 +55,11 @@ from steerai.session.hook_layout import (
     Words,
     config_size,
     config_words,
+    pack_bracket_input,
     pack_last_user,
     status_size,
     status_words,
+    unpack_ask_bracket,
 )
 
 SLEEP_DIVERGENCE_MS: Final = 50
@@ -76,8 +88,18 @@ EXIT_MAP: Final = 3
 EXIT_FAILED: Final = 4
 """A failure was published in the status words (`state = failed`, an error code)."""
 _STEERS_OWN: Final = frozenset(
-    {"crc", "ask_depth", "kill_ack", "end_self_failures", "probe_tag", *RETIRED_WORDS}
+    {
+        "crc",
+        "ask_depth",
+        "kill_ack",
+        "end_self_failures",
+        "probe_tag",
+        *RETIRED_WORDS,
+        "ask_bracket",
+    }
 )
+_BRACKET_CODE: Final = {None: BRACKET_NONE, TAKEOVER: BRACKET_TAKEOVER,
+                        OTHER_STEER_INPUT: BRACKET_OTHER_STEER}  # fmt: skip
 _IMMUTABLE: Final = tuple(n for n in CONFIG_WORDS if n not in _STEERS_OWN)
 _COUNTS: Final = ("user", "injected_other", "steer", "answer", "other_steer")
 _TICK_WRAP: Final = 0xFFFF_FFFF
@@ -169,10 +191,26 @@ def config_error(config: Words) -> int:
 class HelperCore:
     """One helper's state: the classifier and the words it publishes."""
 
-    def __init__(
-        self, *, config: Words, status: Words, freq: int, started_qpc: int, pid: int
+    def __init__(  # noqa: PLR0913 - the words, the clocks and the edge, keyword-only
+        self,
+        *,
+        config: Words,
+        status: Words,
+        freq: int,
+        started_qpc: int,
+        pid: int,
+        reads: WindowReads | None = None,
     ) -> None:
+        """`reads`: the answer bracket's reads at this edge; None reads nothing, so every key,
+        click and wheel inside a bracket is a takeover (fail closed) until 4c.5d
+        supplies the real ones."""
         self._config = config
+        self._reads = reads
+        self._seen_bracket = 0
+        """The last `ask_bracket` count acted on; odd while a bracket is open."""
+        self._bracket = 0
+        """The count the open (or last) bracket opened with: `bracket_input`'s tag."""
+        self._published_bracket = 0
         self._status = status
         self._freq = freq
         self._pid = pid
@@ -184,6 +222,7 @@ class HelperCore:
             probe_vk=config.get("probe_vk"),
             dead_band_px=config.get("dead_band_px"),
             probe_tags=True,
+            answer_bracket=True,
         )
         self._published_user: float | None = None
         self._seen_probe_tag = 0
@@ -223,8 +262,15 @@ class HelperCore:
         self._lag(event_ms, entry_ms)
         self._sync_ask()
         self._sync_probe()
-        before = self._classifier.proof("keyboard")
-        self._classifier.on_keyboard(flags=flags, extra=extra, now=float(entry_qpc), vk=vk)
+        self._sync_bracket()
+        c = self._classifier
+        before = c.proof("keyboard")
+        seen = (
+            read_seen(self._reads, message=None, pt=(0, 0), lag_ms=tick_lag(event_ms, entry_ms))
+            if c.bracket_open()
+            else None
+        )
+        c.on_keyboard(flags=flags, extra=extra, now=float(entry_qpc), vk=vk, seen=seen)
         return self._publish("keyboard", before)
 
     def mouse(  # noqa: PLR0913 - the event's fields and its timing, keyword-only
@@ -242,10 +288,16 @@ class HelperCore:
         self._lag(event_ms, entry_ms)
         self._sync_ask()
         self._sync_probe()
-        before = self._classifier.proof("mouse")
-        self._classifier.on_mouse(
-            message=message, flags=flags, extra=extra, pt=pt, now=float(entry_qpc)
+        self._sync_bracket()
+        c = self._classifier
+        before = c.proof("mouse")
+        seen = (
+            read_seen(self._reads, message=message, pt=pt, lag_ms=tick_lag(event_ms, entry_ms))
+            if c.bracket_open()
+            else None
         )
+        c.on_mouse(message=message, flags=flags, extra=extra, pt=pt, now=float(entry_qpc),
+                   seen=seen)  # fmt: skip
         return self._publish("mouse", before)
 
     def finished(self, *, entry_qpc: int, exit_qpc: int) -> None:
@@ -298,6 +350,8 @@ class HelperCore:
             if gap * 1000 // self._freq - awake_ms > SLEEP_DIVERGENCE_MS:
                 self._resumed(qpc)
         self._last_loop = (qpc, unbiased_100ns)
+        self._sync_bracket()  # a quiet helper still acknowledges an open within one period
+        self._publish_bracket()
         s.set("heartbeat_qpc", qpc)
         s.set("heartbeat_count", s.get("heartbeat_count") + 1)
 
@@ -321,6 +375,39 @@ class HelperCore:
                 return  # the parent moved on while the ring was read: the next event re-syncs
             self._seen_probe_tag = tag
             self._classifier.sync_probe(tag, ring)
+
+    def _sync_bracket(self) -> None:
+        """X13, [V2.193]: Steer's `ask_bracket` word (count and target process, one store), read
+        directly before each event and at each loop (K7). A change closes the bracket that was
+        open, then applies the latest open not yet applied with the process from the SAME word,
+        and closes it again when the count is even: an open, a close or both with no event in
+        between are all seen. A count that went down, or an open with no process, raises: the
+        callback counts it and Steer loses the monitor."""
+        count, process = unpack_ask_bracket(self._config.get("ask_bracket"))
+        seen = self._seen_bracket
+        if count == seen:
+            return
+        if count < seen:
+            raise ValueError("the ask_bracket count went down")
+        if seen % 2:
+            self._classifier.close_bracket()
+        latest_open = count if count % 2 else count - 1
+        if latest_open > seen:
+            self._classifier.open_bracket(process)
+            self._bracket = latest_open
+            if not count % 2:
+                self._classifier.close_bracket()
+        self._seen_bracket = count
+
+    def _publish_bracket(self) -> None:
+        """`bracket_input`: the open (or last) bracket's count and its strictest class since."""
+        if self._bracket:
+            word = pack_bracket_input(
+                self._bracket, _BRACKET_CODE[self._classifier.input_since_open()]
+            )
+            if word != self._published_bracket:
+                self._status.set("bracket_input", word)
+                self._published_bracket = word
 
     def _resumed(self, qpc: int) -> None:
         """HH-01: the wake input happened while the hooks were blind: counted as the person's."""
@@ -350,6 +437,7 @@ class HelperCore:
             s.set(f"last_user_qpc_{hook}", qpc)
             s.set("last_user", pack_last_user(qpc, kind))
             self._published_user = user
+        self._publish_bracket()
         counts = c.counts()
         for name in _COUNTS:
             s.set(f"count_{name}", counts.get(name, 0))

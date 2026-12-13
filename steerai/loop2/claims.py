@@ -3,9 +3,10 @@ tier, and the strict tier for commit subgoals, bound to the write-ahead record (
 
 The standard tier is built (step 4b) from the step 3 verifier's own helpers and the step 3
 field-owned function ([V2.90] (2)); the strict tier (4c.3) is v1's `Appeared` template evaluated
-by `verify.t1`, unchanged, through an adapter. Its two interfaces keep their `@stub(4)` marks
-although built: lifting them makes `ready(4)` True, which the step 4 plan holds back until the
-step 3 paths it lists are keyed by step (4c.4). The tests are
+by `verify.t1`, unchanged, through an adapter. 4c.4d3 (packet 4c.4d O15, [V2.103] Q9) lifted its
+two `@stub(4)` marks: a send is judged by `send_verdict` from the full hold, and the step 4
+mark that keeps `ready(4)` False is the 4c.5 live step 4 port builder's
+(`live_world.step4_ports`). The tests are
 `tests/loop2/test_invariants_claims.py` and `tests/loop2/test_invariants_strict.py` (packet
 v2-step4-claims §3.1 to §3.3).
 """
@@ -20,7 +21,6 @@ from dataclasses import KW_ONLY, dataclass
 from typing import Final, Literal
 
 from steerai.errors import ErrorCode, SteerError
-from steerai.loop2._stub import stub
 from steerai.loop2.decision import Claim
 from steerai.loop2.owned import OwnedToken, field_owned
 from steerai.loop2.task import Commit, GoalSpan
@@ -345,7 +345,6 @@ def check_content(  # noqa: PLR0913 - the claim, its screens, and keyword-only f
     return Checked(None, ("input_echo",), held if checked.proof is not None else None)
 
 
-@stub(4)
 def check_strict(  # noqa: PLR0913 - as `check_content`
     claim: Claim,
     after: Snapshot,
@@ -889,7 +888,6 @@ def _subtrees(
     )
 
 
-@stub(4)
 def strict_reason(t1_reason: str) -> ClaimToken:
     """A T1 `Appeared` failure reason as the strict tier's reject token: passed through
     unchanged ([V2.17] item 7). A reason outside `T1_REASONS` raises ValueError."""

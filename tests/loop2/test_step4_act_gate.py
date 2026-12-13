@@ -84,7 +84,7 @@ def _released(gate: Gate, root: Path) -> None:
 def test_the_runners_send_takes_the_armed_key_and_it_is_gone_after(tmp_path: Path) -> None:
     gate = _enter(tmp_path)
     outcome = runner.run_task(_task(), gate.full())
-    assert (outcome.status, outcome.reason) == ("blocked", "send_unverified")
+    assert (outcome.status, outcome.reason) == ("blocked", "send_not_confirmed")
     assert _sends(gate.world) == ["press"]
     sent = next(d for d in gate.world.dispatched if d.risk == "R2")
     assert gate.full().act(sent).action.evidence["detail"] == GATE_UNBOUND
@@ -345,7 +345,7 @@ def test_a_real_port_sends_once_after_a_resolve_failure_and_the_gates_retry(
     outcome = runner.run_task(_task(), _real_port(gate, press, gone=1))
     assert [c[0].chord for c in press.calls] == ["enter"]
     assert _sends(gate.world) == ["press", "press"]  # the first call resolved nothing
-    assert (outcome.status, outcome.reason) == ("blocked", "send_unverified")
+    assert (outcome.status, outcome.reason) == ("blocked", "send_not_confirmed")
     gate.ledger.inner.close()
     assert _closed(tmp_path) == ["delivered"]
 

@@ -35,6 +35,7 @@ STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
     "goal_check_error": "not_safe",
     "gate_internal": "not_safe",
     "send_unverified": "not_safe",
+    "send_not_confirmed": "not_safe",
     "gate_pass_limit": "safe_only",
 }
 """The endings only the step 4 path produces: an R2 or R3 target with no name, a limit standing
@@ -47,8 +48,9 @@ step-kind `commit_undeclared` ([V2.118] (9), (10), GR-16), safe only, never reco
 person's no is recognised; no answer in time and keys still held after a yes, twice, are safe
 only; a done send key asked again with other content keeps its own token, recognised; a ledger
 that could not be written, a decision id reused, a goal check that failed with an error that is
-not the model's, a yes that could not be spent, and a delivered send whose verdict is not built
-yet (`send_unverified`, until 4c.4d) are not safe. [V2.141] (5): the gate pass cap
+not the model's, a yes that could not be spent, and a send whose delivery is uncertain or unknown
+(`send_unverified`) are not safe. Packet 4c.4d O4, [V2.171] Q-C: a held send the strict verdict
+did not prove (`send_not_confirmed`) is not safe. [V2.141] (5): the gate pass cap
 (`gate_pass_limit`), safe only."""
 ENDINGS_S4: Final[Mapping[str, EndingClass]] = {
     **{reason: cls for reason, cls in ENDINGS.items() if reason not in STEP3_ONLY},

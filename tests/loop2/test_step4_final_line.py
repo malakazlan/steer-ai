@@ -35,6 +35,7 @@ from steerai.loop2.runner import (
     UnboundWhy,
     run_task,
 )
+from steerai.loop2.send_verdict import VerdictToken
 from steerai.run import EXIT_ERROR
 from steerai.world.effects import Observed
 from tests.loop2.step4_fakes import TASK_ID, gate_for, r2_spy
@@ -67,7 +68,7 @@ VOCABULARY: dict[str, frozenset[str]] = {
     "foreign_drafts": frozenset(get_args(DraftCause)),
     "caution_closes": OUTCOMES,
     "port_details": frozenset(GATED_PORT_DETAILS),
-    "verdict_tokens": frozenset(get_args(ClaimToken)),
+    "verdict_tokens": frozenset(get_args(ClaimToken)) | frozenset(get_args(VerdictToken)),
 }
 """Each tally's closed token set, from where the runner counts it (runner.py `_Step4Counts`
 and the counting sites): the keys a tally can emit. `selectable_cited` is an element's role, a
@@ -521,8 +522,9 @@ def test_digits_are_not_a_key_of_any_other_tally(name: str) -> None:
 
 
 def test_a_latch_refusal_whose_why_was_none_is_an_error_line() -> None:
-    """Finding for 4c.4d3: runner `_step4_refused` counts `str(rated.why)`, and `why` may be
-    None, which would be the key "None". It is not a `RiskWhy`, so the line names the field."""
+    """#562: runner `_step4_refused` counted `str(rated.why)`, and `why` may be None, which was
+    the key "None". Fixed at the producer in 4c.4d3 (no key for a rating with no rule); the line
+    still refuses such a key, naming the field."""
     with pytest.raises(cli.FinalLineError) as raised:
         cli._result(_bare(latched_high=(("None", 1),)), task().budgets, {})
     assert raised.value.field == "latched_high"

@@ -157,8 +157,9 @@ RefusalWord = (
 """#349: a refusal token, by the producers' own Literals ([V2.49]: an enum)."""
 ClaimWord = ClaimCheck | ClaimToken | RunnerClaim | Step4Claim
 """#349: a claim result: the step 3 checks', step 4's tiers', and the runner's (both steps)."""
-ProvenHow = Literal["claim"] | ProofToken
-"""How a subgoal was proven: a claim, or the auto proof's token."""
+ProvenHow = Literal["claim", "send_verdict"] | ProofToken
+"""How a subgoal was proven: a claim, the strict send verdict (step 4, [V2.171] Q-E: code proved
+it, not a claim), or the auto proof's token."""
 
 
 def _words(annotation: object) -> frozenset[str]:
