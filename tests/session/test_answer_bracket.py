@@ -482,22 +482,39 @@ def test_the_bracket_mode_needs_the_v2_probe_tags() -> None:
 # ---- the edge's reads, as data on the event (`read_seen`, `resolve_process`) ---------------
 
 
+_WALK = object()
+"""`Reads.ancestor` unset: the root-owner read walks `ROOTS`."""
+
+
 TARGET_WIN = 0x0001_0A2C
 TARGET_CHILD = 0x0001_0B00
 TARGET_SECOND = 0x0001_0C00
 TARGET_POPUP = 0x0001_0D00
 CONSOLE_WIN = 0x0002_0B3E
+HOSTED = 0x0001_0E00
+"""Content hosted in a child window of the target, created by another process."""
+HELPER_DIALOG = 0x0001_0F00
+"""A dialog owned by the target's window, created by a helper process."""
+HOSTED_PROCESS = 7777
+HELPER_PROCESS = 8888
 OWNERS = {TARGET_WIN: TARGET, TARGET_CHILD: TARGET, TARGET_SECOND: TARGET,
-          TARGET_POPUP: TARGET, CONSOLE_WIN: CONSOLE}  # fmt: skip
+          TARGET_POPUP: TARGET, CONSOLE_WIN: CONSOLE, HOSTED: HOSTED_PROCESS,
+          HELPER_DIALOG: HELPER_PROCESS}  # fmt: skip
+"""The process that CREATED each window (Microsoft Learn, GetWindowThreadProcessId)."""
+ROOTS = {TARGET_CHILD: TARGET_WIN, TARGET_POPUP: TARGET_WIN, HOSTED: TARGET_WIN,
+         HELPER_DIALOG: TARGET_WIN}  # fmt: skip
+"""Each window's root owner (`GetAncestor(GA_ROOTOWNER)`); a window not listed is its own."""
 
 
 class Reads:
-    """A fake edge: a foreground window, a window under every point, and a process map."""
+    """A fake edge: a foreground window, a window under every point, the root-owner walk and a
+    process map. `ancestor` replaces every root-owner read's result (a failed walk)."""
 
     def __init__(self, *, front: int | None = CONSOLE_WIN, under: int | None = CONSOLE_WIN) -> None:
         self.front = front
         self.under = under
         self.raises: str | None = None
+        self.ancestor: object = _WALK
         self.calls: list[str] = []
 
     def foreground(self) -> int | None:
@@ -511,6 +528,14 @@ class Reads:
         if self.raises == "window_at":
             raise OSError(5, "access denied")
         return self.under
+
+    def root_owner(self, window: int) -> int | None:
+        self.calls.append(f"root_owner:{window:#x}")
+        if self.raises == "root_owner":
+            raise OSError(1400, "invalid window handle")
+        if self.ancestor is not _WALK:
+            return self.ancestor  # type: ignore[return-value]  # a failed walk: any value at all
+        return ROOTS.get(window, window)
 
     def process_of(self, window: int) -> int | None:
         self.calls.append(f"process_of:{window:#x}")
@@ -534,7 +559,7 @@ def test_a_bare_move_and_a_missing_reader_read_nothing() -> None:
     assert read_seen(None, message=None, pt=(0, 0), lag_ms=0) is None
 
 
-@pytest.mark.parametrize("where", ["foreground", "window_at", "process_of"])
+@pytest.mark.parametrize("where", ["foreground", "window_at", "root_owner", "process_of"])
 def test_a_read_that_raises_is_unread_never_a_lost_event(where: str) -> None:
     """[V2.193] AB-08: caught at the edge, and unread is a takeover."""
     reads = Reads(front=CONSOLE_WIN, under=CONSOLE_WIN)
@@ -608,3 +633,63 @@ def test_a_bool_or_a_float_is_never_a_window_handle_even_when_a_process_would_an
     assert resolve_process(reads, window) is None
     assert reads.calls == []
     assert resolve_process(reads, 1) == TARGET
+
+
+# ---- [V2.194]: every read is normalised to its root owner before its process is taken -------
+
+
+@pytest.mark.parametrize("window", [HOSTED, HELPER_DIALOG])
+def test_a_window_another_process_created_reads_as_its_root_owners_process(window: int) -> None:
+    """[V2.194]: a child window hosting another process's content, or a dialog a helper process
+    created for the target, belongs to the target by its root owner; its own creating process
+    would miss it."""
+    reads = Reads(front=window, under=window)
+    assert read_seen(reads, message=None, pt=(0, 0), lag_ms=0) == Seen(TARGET, None, 0)
+    assert read_seen(reads, message=WM_LBUTTONDOWN, pt=(3, 3), lag_ms=0) == Seen(None, TARGET, 0)
+    assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(3, 3), lag_ms=0) == Seen(TARGET, TARGET, 0)
+    assert f"process_of:{window:#x}" not in reads.calls, "the process of the root owner only"
+    c = _v2()
+    c.open_bracket(TARGET)
+    _mouse(c, seen=read_seen(reads, message=WM_LBUTTONDOWN, pt=(3, 3), lag_ms=0))
+    assert c.input_since_open() == TAKEOVER
+
+
+def test_a_bound_child_another_process_created_resolves_to_the_hosts_process() -> None:
+    """[V2.194]: the target at the open is normalised too, so a bound child from another process
+    binds the host application, whose top-level window is the foreground for every key."""
+    reads = Reads()
+    assert resolve_process(reads, HOSTED) == TARGET
+    assert reads.calls == [f"root_owner:{HOSTED:#x}", f"process_of:{TARGET_WIN:#x}"]
+
+
+@pytest.mark.parametrize("failed", [None, 0, -1, True, 1.5, "0x10a2c"])
+def test_a_failed_root_owner_read_is_unread_and_no_process_is_asked(failed: object) -> None:
+    """[V2.194]: a failed ancestor read is unread (`GetAncestor` returns NULL on failure, Microsoft
+    Learn); unread never vouches for the person, and the open is refused."""
+    reads = Reads(front=CONSOLE_WIN, under=CONSOLE_WIN)
+    reads.ancestor = failed
+    assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(1, 1), lag_ms=0) == Seen(None, None, 0)
+    assert resolve_process(reads, CONSOLE_WIN) is None
+    assert not any(call.startswith("process_of") for call in reads.calls)
+    c = _v2()
+    c.open_bracket(TARGET)
+    _key(c, A_KEY, seen=read_seen(reads, message=None, pt=(0, 0), lag_ms=0))
+    assert c.input_since_open() == TAKEOVER
+
+
+def test_a_root_owner_beyond_a_handle_is_unread_even_when_a_process_would_answer() -> None:
+    reads = _AnyWindow()
+    reads.ancestor = 1 << 64
+    assert resolve_process(reads, TARGET_WIN) is None
+    assert read_seen(reads, message=None, pt=(0, 0), lag_ms=0) == Seen(None, None, 0)
+    assert not any(call.startswith("process_of") for call in reads.calls)
+    reads.ancestor = (1 << 64) - 1
+    assert resolve_process(reads, TARGET_WIN) == TARGET, "the widest handle is still a handle"
+
+
+@pytest.mark.parametrize("window", [0, -1, 1 << 64])
+def test_a_target_that_is_no_handle_is_refused_before_any_read(window: int) -> None:
+    """[V2.194]: the open walks no ancestors for a value that cannot be a window handle."""
+    reads = _AnyWindow()
+    assert resolve_process(reads, window) is None
+    assert reads.calls == []

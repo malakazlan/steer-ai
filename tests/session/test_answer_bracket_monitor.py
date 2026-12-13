@@ -36,7 +36,14 @@ TARGET_POPUP = 0x0001_0D00
 CONSOLE = 0x0002_0B3E
 TARGET_PROCESS = 4321
 CONSOLE_PROCESS = 999
-OWNERS = {TARGET: TARGET_PROCESS, TARGET_POPUP: TARGET_PROCESS, CONSOLE: CONSOLE_PROCESS}
+HOSTED = 0x0001_0E00
+"""A child window of the target hosting content another process created."""
+HOSTED_PROCESS = 7777
+OWNERS = {TARGET: TARGET_PROCESS, TARGET_POPUP: TARGET_PROCESS, CONSOLE: CONSOLE_PROCESS,
+          HOSTED: HOSTED_PROCESS}  # fmt: skip
+"""The process that created each window."""
+ROOTS = {TARGET_POPUP: TARGET, HOSTED: TARGET}
+"""Each window's root owner; a window not listed is its own ([V2.194])."""
 
 
 class Reads:
@@ -58,6 +65,10 @@ class Reads:
     def window_at(self, x: int, y: int) -> int | None:
         self.calls.append(f"window_at:{x},{y}")
         return self.under
+
+    def root_owner(self, window: int) -> int | None:
+        self.calls.append("root_owner")
+        return ROOTS.get(window, window)
 
     def process_of(self, window: int) -> int | None:
         self.calls.append("process_of")
@@ -143,8 +154,27 @@ def test_the_open_resolves_the_target_to_its_process(monkeypatch: pytest.MonkeyP
     monitor, user32 = _monitor(monkeypatch, reads, clock)
     try:
         monitor.mark_ask_open(TARGET)
-        assert reads.calls == ["process_of"]
+        assert reads.calls == ["root_owner", "process_of"]
         _press(user32)  # the target's own popup is in front: the same application
+        assert monitor.input_since_answer() == "takeover"
+    finally:
+        monitor.close()
+
+
+def test_the_open_and_the_procedure_normalise_to_the_root_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """[V2.194]: a bound child that another process created binds the host's process, so a key
+    while the host's top-level window is in front (the foreground is always top-level) is a key
+    to the target; bound by the child's own process, every such key was missed."""
+    reads, clock = Reads(front=CONSOLE, under=CONSOLE), Clock()
+    monitor, user32 = _monitor(monkeypatch, reads, clock)
+    try:
+        monitor.mark_ask_open(HOSTED)
+        _press(user32)
+        assert monitor.input_since_answer() is None, "a key at the console is the answer"
+        reads.front = TARGET
+        _press(user32)
         assert monitor.input_since_answer() == "takeover"
     finally:
         monitor.close()
@@ -244,7 +274,7 @@ def test_a_click_reads_the_process_under_its_own_point(monkeypatch: pytest.Monke
         _click(user32, WM_MOUSEMOVE)
         assert reads.calls == [], "a bare move reads nothing"
         _click(user32)
-        assert reads.calls == ["window_at:40,60", "process_of"]
+        assert reads.calls == ["window_at:40,60", "root_owner", "process_of"]
         assert monitor.input_since_answer() == "takeover"
     finally:
         monitor.close()

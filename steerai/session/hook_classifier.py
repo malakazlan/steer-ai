@@ -19,20 +19,21 @@ Rules (edge cases TK-01..49, probe `hook-latency-2026-11-04`):
 
 The answer bracket ([V2.181] (2) as amended by [V2.193], [V2.90] (3), [V2.187] AC-04): a v2-only
 mode (`answer_bracket`) for the step 4 ask. THE TARGET IS THE APPLICATION: the bracket is bound to
-the process that owns the target window (resolved by the monitor at the open). While it is open
-these are a takeover: a key while the foreground window's process is the target's; a click whose
-window under the pointer is the target's process's; a wheel when either is; any injected event
-that is not the outstanding probe (a key, click or wheel); an event carrying this run's own tag
-that is not the probe (Steer sends nothing else while an ask is open); and any event whose reads
-are unread (missing, zero or negative, a read that raised, or a callback later than
-`BRACKET_LAG_MS` after the event). A bare move is never a takeover, injected or not; it and any
-other input is the answer. After the close one key-up per key held down at
-the close belongs to the bracket; anything else is input. Takeover input counts from the open,
-and once seen it is never relabelled (the strictest class stays). The reads arrive as data on
-the event (`Seen`, made by `read_seen` at the edge only while a bracket is open); the classifier
-reads nothing itself. To keep the pairing it holds the virtual keys down in the answer, at most
-every key, emptied as each is released and at the next open: the one place a key code is kept,
-never published.
+the process of the target window's root owner (resolved by the monitor at the open). Every window
+read is normalised to its root owner before its process is taken ([V2.194]): the target at the open,
+the foreground window and the window under the pointer; a failed ancestor read is unread. While it
+is open these are a takeover: a key while the foreground window's process is the target's; a click
+whose window under the pointer is the target's process's; a wheel when either is; any injected event
+that is not the outstanding probe (a key, click or wheel); an event carrying this run's own tag that
+is not the probe (Steer sends nothing else while an ask is open); and any event whose reads are
+unread (missing, zero or negative, a read that raised, a failed ancestor read, or a callback later
+than `BRACKET_LAG_MS` after the event). A bare move is never a takeover, injected or not; it and any
+other input is the answer. After the close one key-up per key held down at the close belongs to the
+bracket; anything else is input. Takeover input counts from the open, and once seen it is never
+relabelled (the strictest class stays). The reads arrive as data on the event (`Seen`, made by
+`read_seen` at the edge only while a bracket is open); the classifier reads nothing itself. To keep
+the pairing it holds the virtual keys down in the answer, at most every key, emptied as each is
+released and at the next open: the one place a key code is kept, never published.
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ import secrets
 from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Final, Literal, Protocol
+from typing import Final, Literal, Protocol, TypeGuard
 
 LLKHF_INJECTED: Final = 0x10
 LLKHF_UP: Final = 0x80
@@ -87,12 +88,14 @@ _TICK_HALF: Final = 0x8000_0000
 
 
 class WindowReads(Protocol):
-    """The edge's reads for the answer bracket ([V2.193]). The monitor resolves the target window
-    to its process at the open; the hook callback reads the foreground window and the window under
-    the pointer, each to its process, only while a bracket is open. None (or a raise, caught by
-    `read_seen`) is unread, which the bracket treats as the target (fail closed). What a
-    low-level hook callback may read, and what it costs, is to verify at the ask-bracket probe;
-    the real reads come with 4c.5d."""
+    """The edge's reads for the answer bracket ([V2.193], [V2.194]). The monitor resolves the
+    target window at the open; the hook callback reads the foreground window and the window under
+    the pointer only while a bracket is open. Each window is first normalised to its root owner
+    (`root_owner`), and only then is its process taken (`process_of`): a window's process is the
+    process that created it, and a child or owned window can be created by another process than
+    its top-level window. None (or a raise, caught by `read_seen`) is unread, which the bracket
+    treats as the target (fail closed). What a low-level hook callback may read, and what it
+    costs, is to verify at the ask-bracket probe; the real reads come with 4c.5d."""
 
     def foreground(self) -> int | None:
         """The foreground window's handle."""
@@ -102,8 +105,13 @@ class WindowReads(Protocol):
         """The window under a screen point."""
         ...
 
+    def root_owner(self, window: int) -> int | None:
+        """The root owner of `window`: the ancestor walk through parents and owners
+        (`GetAncestor(GA_ROOTOWNER)`, which returns NULL on failure); None or 0 is a failed read."""
+        ...
+
     def process_of(self, window: int) -> int | None:
-        """The id of the process that owns `window`."""
+        """The id of the process that created `window`; asked only of a root owner."""
         ...
 
 
@@ -130,22 +138,32 @@ def valid_id(value: object) -> bool:
     return type(value) is int and value > 0
 
 
+def _handle(value: object) -> TypeGuard[int]:
+    """A window handle: a positive integer that fits one 8-byte word (never a bool)."""
+    return type(value) is int and 0 < value <= MAX_HANDLE
+
+
 def _process(reads: WindowReads, read: Callable[[], int | None]) -> int | None:
-    """One window read and its process; anything that raises or is not a positive id is None."""
+    """One window read, normalised to its root owner, and that root owner's process ([V2.194]);
+    anything that raises or is not a positive id at any step is None."""
     try:
         window = read()
         if type(window) is not int or window <= 0:
             return None
-        process = reads.process_of(window)
+        root = reads.root_owner(window)
+        if not _handle(root):  # a failed ancestor read is unread
+            return None
+        process = reads.process_of(root)
     except Exception:  # noqa: BLE001 - [V2.193] AB-08: a raising read is unread, never a lost event
         return None
     return process if valid_id(process) else None
 
 
 def resolve_process(reads: WindowReads | None, window: object) -> int | None:
-    """[V2.193]: the process that owns the target window, read once at the open; None when it
-    cannot be read (no reader, not a window handle, a raise), and the open is then refused."""
-    if reads is None or type(window) is not int or not 0 < window <= MAX_HANDLE:
+    """[V2.193], [V2.194]: the process of the target window's root owner, read once at the open;
+    None when it cannot be read (no reader, not a window handle, a failed ancestor read, a raise),
+    and the open is then refused."""
+    if reads is None or not _handle(window):
         return None
     process = _process(reads, lambda: window)
     return process if process is not None and process <= MAX_PROCESS else None
@@ -154,9 +172,10 @@ def resolve_process(reads: WindowReads | None, window: object) -> int | None:
 def read_seen(
     reads: WindowReads | None, *, message: int | None, pt: tuple[int, int], lag_ms: int | None
 ) -> Seen | None:
-    """The `Seen` an event carries into an open bracket ([V2.193]): for a key (`message` None) the
-    foreground's process; for a click the process under `pt`; for a wheel both; a bare move reads
-    nothing. No reader: None (every key, click and wheel is then unread)."""
+    """The `Seen` an event carries into an open bracket ([V2.193], [V2.194]): for a key (`message`
+    None) the process of the foreground's root owner; for a click that of the root owner of the
+    window under `pt`; for a wheel both; a bare move reads nothing. No reader: None (every key,
+    click and wheel is then unread)."""
     if reads is None:
         return None
     if message == WM_MOUSEMOVE:
