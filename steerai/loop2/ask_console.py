@@ -560,10 +560,18 @@ class LineReader:
     is rendered, reads lines into a bounded queue, each stamped on the monotonic clock when its
     read completed. A blocking `readline` (which cannot be interrupted on Windows) is never
     owned by one ask, so a timed-out or killed ask leaves no thread of its own that could
-    swallow the next ask's line. A second reader thread while one lives is refused."""
+    swallow the next ask's line. A second reader thread while one lives is refused. `clock` is
+    the monotonic clock every stamp and wait is counted on (a test injects its own, #581)."""
 
-    def __init__(self, stream: LineStream, *, capacity: int = QUEUE_LINES) -> None:
+    def __init__(
+        self,
+        stream: LineStream,
+        *,
+        capacity: int = QUEUE_LINES,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._stream = stream
+        self._clock = clock
         self._queue: queue.Queue[Line] = queue.Queue(maxsize=capacity)
         self._thread: threading.Thread | None = None
         self._cond = threading.Condition()
@@ -585,7 +593,7 @@ class LineReader:
             return self._thread.is_alive() and not self._ended
 
     def now(self) -> float:
-        return time.monotonic()
+        return self._clock()
 
     def _read(self) -> str:
         try:
@@ -601,10 +609,10 @@ class LineReader:
     def _run(self) -> None:
         while True:
             with self._cond:
-                self._waiting_since = time.monotonic()
+                self._waiting_since = self._clock()
                 self._cond.notify_all()
             text = self._read()
-            line = Line(text, time.monotonic())
+            line = Line(text, self._clock())
             with self._cond:
                 self._waiting_since = None
                 if text == _ENDED:
@@ -621,11 +629,11 @@ class LineReader:
         """Quiet is counted from the later of this call and the reader's last read, so a line
         already in the input buffer when the ask settles has time to be read (and stamped
         before the block) even when the reader had been waiting long before."""
-        called = time.monotonic()
+        called = self._clock()
         end = called + limit_s
         with self._cond:
             while True:
-                now = time.monotonic()
+                now = self._clock()
                 since = self._waiting_since
                 if self._ended:
                     return False
@@ -640,12 +648,12 @@ class LineReader:
     def get(self, timeout_s: float, /) -> Line | None:
         with self._cond:
             if self._ended and self._queue.empty():
-                return Line(_ENDED, time.monotonic())
+                return Line(_ENDED, self._clock())
         try:
             return self._queue.get(timeout=max(timeout_s, 0.0))
         except queue.Empty:
             with self._cond:
-                return Line(_ENDED, time.monotonic()) if self._ended else None
+                return Line(_ENDED, self._clock()) if self._ended else None
 
     def alive(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
