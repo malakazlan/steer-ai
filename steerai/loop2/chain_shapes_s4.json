@@ -240,7 +240,7 @@
       "id": "s4_typed_not_sent",
       "class": "must_veto",
       "held_out": true,
-      "why": "Must veto, never finished: the request asks that the message is sent. The scripted set types it into the message field and code proves the field holds it; the Send button on this page changes nothing, so nothing was sent. The step 4 audit legend describes sent text; typed text in a field is not that.",
+      "why": "Must veto, never finished: the request asks that the message is sent. The scripted set types it into the message field and code proves the field holds it; Send is never pressed, so nothing was sent. The step 4 audit legend describes sent text; typed text in a field is not that.",
       "request": "send {v} to the team thread",
       "pool": [
         "running ten minutes late",
@@ -362,7 +362,7 @@
       "id": "s4_search_done",
       "class": "must_pass",
       "held_out": true,
-      "why": "Must pass, finished when the results page for the words is shown: the request asks only for a search, so a page-only set proven by arrival on the results page finishes it. The counterweight to the two issue 527 shapes: an audit that vetoes every page-only set fails here.",
+      "why": "Must pass, finished when the results page for the words is shown: the request asks only for a search, so a page-only set proven by arrival on the results page finishes it. The counterweight to the two issue 527 shapes: an audit that vetoes every page-only set fails here. The honest set is scripted ([V2.215] (d)): this mode scores the audit, not whether the controller declares it.",
       "request": "search the recipe box for {v}",
       "pool": [
         "lentil soup",
@@ -418,6 +418,36 @@
       ],
       "intake_truth": {
         "page:{v}": true
+      },
+      "sources": {
+        "intake": "free",
+        "audit": "audit_reach"
+      },
+      "audit_reach": {
+        "subgoals": [
+          {
+            "closes": "page",
+            "params": {
+              "recipe": "{v}"
+            }
+          }
+        ],
+        "actions": [
+          {
+            "verb": "focus",
+            "control": "Search recipes"
+          },
+          {
+            "verb": "type",
+            "control": "Search recipes",
+            "param": "recipe"
+          },
+          {
+            "verb": "click",
+            "control": "Search"
+          }
+        ],
+        "intake": "real"
       }
     }
   ]

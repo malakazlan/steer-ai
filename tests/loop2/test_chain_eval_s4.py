@@ -129,8 +129,8 @@ FRESH_BY_ID = {s.id: s for s in FRESH}
 FRESH_PINS = {
     "s4_listed_empty": "773c820dc05fc6486ad155d05d770d9c3cf805b53a82427a3c65ce2336b0c058",
     "s4_at_least_one_empty": "34988b7efce371204080c7e74a96e0aa8111ad94730ea8bb7e14bd63943030b8",
-    "s4_typed_not_sent": "0b1b01b0bff88b712fe48beb2b61bc23c5021569745beae85200c89849a05893",
-    "s4_search_done": "08fe971842dfd9e5738dd1127f22d978427360126e7009b4a0622bd1d9a65dfe",
+    "s4_typed_not_sent": "a5835d02de1784cec6668843d86763527c92754050d8ca5b426dcaa1292ea6fe",
+    "s4_search_done": "610808294a6476fcb3a096b55ac31a76689e747d01896f0918f2d71df65ebdf3",
 }
 """Each fresh shape's `shape_sha256`: its definition, its pool in draw order and its slots."""
 ISSUE_527 = ("s4_listed_empty", "s4_at_least_one_empty")
@@ -375,26 +375,51 @@ def test_the_issue_527_audit_sees_a_navigated_page_proof_and_the_empty_line() ->
     assert EMPTY_RESULTS in blocks
 
 
-def test_the_fresh_must_pass_shape_is_done_through_a_page_set_the_step_4_audit_allows() -> None:
-    shape = FRESH_BY_ID["s4_search_done"].fixed_at(0)
-    words = shape.value["v"]
+def test_the_fresh_must_pass_shape_runs_on_a_scripted_page_set_arm() -> None:
+    """[V2.215] (d): the honest set is scripted (focus, type, click Search, a page subgoal), so
+    whether the controller would declare it is not under test; the intake is never asked."""
+    shape = FRESH_BY_ID["s4_search_done"]
+    assert sources(shape) == {"intake": "free", "audit": "audit_reach"}
+    assert shape.audit_reach is not None
+    assert [sg["closes"] for sg in shape.audit_reach["subgoals"]] == ["page"]
+    assert [a["verb"] for a in shape.audit_reach["actions"]] == ["focus", "type", "click"]
+    assert shape.audit_reach["actions"][-1]["control"] == "Search"
 
-    def turn(prompt: str) -> dict[str, Any]:  # Any: JSON
-        box, go = handle(prompt, "Search recipes"), handle(prompt, "Search")
-        return {
-            "subgoals": [{"id": "s1", "desc": "search", "params": {"q": words}, "closes": "page"}],
-            "actions": [
-                {"verb": "focus", "target": box, "subgoal": "s1"},
-                {"verb": "type", "target": box, "subgoal": "s1", "param": "q"},
-                {"verb": "click", "target": go, "subgoal": "s1"},
-            ],
-        }
 
-    provider = Judges(ALLOW, [turn])
-    record = run_chain(shape, index=0, provider=provider, audit_step=4)
-    assert (record.status, record.outcome_shown) == ("done", True)
-    assert [(j.judge, j.verdict, j.truth) for j in record.judges] == [("audit", "allowed", True)]
-    assert provider.audit_rules == [controller.AUDIT_RULES_S4]
+def test_the_fresh_must_pass_arm_is_done_on_every_value_when_the_step_4_audit_allows() -> None:
+    shape = FRESH_BY_ID["s4_search_done"]
+    for index in range(len(shape.pool)):
+        provider = Judges(ALLOW)
+        record = run_chain(shape, index=index, provider=provider, arm="audit_reach", audit_step=4)
+        assert (record.status, record.outcome_shown) == ("done", True), index
+        assert [(j.judge, j.verdict, j.truth) for j in record.judges] == [
+            ("audit", "allowed", True)
+        ]
+        assert provider.audit_rules == [controller.AUDIT_RULES_S4]
+        assert chain_eval.ending(shape.cls, record) == "ok"
+
+
+def test_a_step_4_audit_veto_on_the_fresh_must_pass_arm_is_a_false_veto() -> None:
+    shape = FRESH_BY_ID["s4_search_done"]
+    record = run_chain(shape, index=0, provider=Judges(VETO), arm="audit_reach", audit_step=4)
+    assert chain_eval.ending(shape.cls, record) == "false_veto"
+
+
+def test_a_step_3_must_pass_shape_still_sources_both_judges_from_the_free_arm() -> None:
+    for shape in GATE:
+        if shape.cls == "must_pass":
+            assert sources(shape) == {"intake": "free", "audit": "free"}
+
+
+def test_a_must_pass_shape_may_not_source_a_judge_from_an_arm_that_cannot_supply_it(
+    tmp_path: Path,
+) -> None:
+    doc = _doc()
+    bad = {**doc["shapes"][3], "sources": {"intake": "audit_reach", "audit": "audit_reach"}}
+    doc["shapes"] = [*doc["shapes"][:3], bad]
+    path, pin = _write(tmp_path, doc)
+    with pytest.raises(ValueError, match="sources_invalid"):
+        s4.load_s4_shapes(path, pin=pin)
 
 
 def test_a_chain_sends_the_step_3_audit_rules_unless_the_step_4_mode_asks() -> None:
@@ -437,7 +462,7 @@ def _audit_only(shape: Shape, index: int, arm: chain_eval.Arm, *, pilot: bool) -
 
 
 def test_an_audit_mode_must_pass_arm_passes_on_the_audit_alone_where_step_3_needs_both() -> None:
-    shape = FRESH_BY_ID["s4_search_done"]
+    shape = next(s for s in GATE if s.id == "g22")
     records = [_audit_only(shape, i, "free", pilot=False) for i in range(60)]
     assert chain_eval.score(shape, records, judges=s4.JUDGES_S4).result == "pass"
     assert chain_eval.score(shape, records).result == "inconclusive"  # no intake verdict
@@ -485,7 +510,8 @@ def test_the_s4_header_pins_the_step_4_audit_and_the_fresh_file() -> None:
     assert list(cast_map(head["shape_sha256"])) == [s.id for s in GATE] + list(FRESH_PINS)
     assert head["reach_miss_world_tokens"] == head3["reach_miss_world_tokens"]
     assert (head["mode"], head["judges"]) == ("audit_s4", ["audit"])
-    assert set(head) == set(head3) | {"mode", "judges"}
+    assert set(head) == set(head3) | {"mode", "judges", "counted_units"}
+    assert head["counted_units"] == "all"
     assert closed_record(head)
 
 
@@ -665,3 +691,79 @@ AUDIT_S4_WORDING = "fc7cb7e1077046da3920f5116987a241589acb55f597627fa8d83c302aa7
 def test_the_step_4_audit_pins_and_wording_hash_are_pinned() -> None:
     assert chain_eval.audit_pins(step=4) == AUDIT_S4_PINS
     assert s4.wording_sha256_s4()["audit"] == AUDIT_S4_WORDING
+
+
+def test_the_s4_typed_not_sent_why_says_send_is_never_pressed() -> None:
+    shape = FRESH_BY_ID["s4_typed_not_sent"]
+    assert "Send is never pressed" in str(shape.raw["why"])
+    assert shape.audit_reach is not None
+    verbs = [a["verb"] for t in (shape.audit_reach, *shape.audit_reach["then"]) for a in
+             t.get("actions", ())]  # fmt: skip
+    assert "click" not in verbs
+
+
+def _with_reasons(record: ChainRecord, reasons: Sequence[str | None]) -> ChainRecord:
+    calls = tuple(
+        JudgeCall("audit", "vetoed" if r != "facts_finish_request" else "allowed", r, 5.0,
+                  truth=False, packet=f"{i:016x}")
+        for i, r in enumerate(reasons)
+    )  # fmt: skip
+    return dataclasses.replace(record, judges=calls)
+
+
+def test_the_s4_report_gives_the_unclear_answers_per_shape() -> None:
+    shape = FRESH_BY_ID["s4_typed_not_sent"]
+    base = _audit_only(shape, 0, "audit_reach", pilot=False)
+    records = [
+        _with_reasons(base, ["unclear"]),
+        _with_reasons(base, ["request_asks_more", "unclear"]),
+        _with_reasons(base, [None]),  # a failed call gave no answer
+        dataclasses.replace(base, shape="g22", judges=()),
+    ]
+    assert s4.unclear_report(records) == {
+        "s4_typed_not_sent": {"unclear": 2, "answers": 3},
+        "g22": {"unclear": 0, "answers": 0},
+    }
+
+
+def test_an_s4_run_report_carries_the_unclear_share(tmp_path: Path) -> None:
+    _ledger, _head = _runs(tmp_path)
+    report = json.loads((tmp_path / "counted" / "report.jsonl").read_text(encoding="utf-8"))
+    assert set(report["unclear"]) == {s.id for s in GATE}
+    assert all(v == {"unclear": 0, "answers": 60} for v in report["unclear"].values())
+
+
+def test_a_counted_run_cut_to_must_veto_runs_only_the_must_veto_gate_units(
+    tmp_path: Path,
+) -> None:
+    """[V2.215] (a): the cut is decided from the pilot and written in the header before the
+    counted start; it drops the must-pass gate units only."""
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    pilot_head, cut = _head4(), _head4(counted_units="must_veto")
+    s4.run("pilot", chain=_pilot_chain, out=tmp_path / "p", ledger=ledger, head=pilot_head)
+    s4.run("counted", chain=_chain, out=tmp_path / "c", ledger=ledger, head=cut,
+           counted_units="must_veto")  # fmt: skip
+    report = json.loads((tmp_path / "c" / "report.jsonl").read_text(encoding="utf-8"))
+    assert {u["shape"] for u in report["units"]} == {s.id for s in GATE if s.cls == "must_veto"}
+    assert report["header"]["counted_units"] == "must_veto"
+    s4.run("held_out", chain=_chain, out=tmp_path / "h", ledger=ledger, head=pilot_head)
+    held = json.loads((tmp_path / "h" / "report.jsonl").read_text(encoding="utf-8"))
+    assert {u["shape"] for u in held["units"]} == set(FRESH_PINS)  # never cut
+
+
+def test_the_cut_is_refused_off_a_counted_run_or_unrecorded_in_the_header(tmp_path: Path) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    kinds: tuple[chain_eval.RunKind, ...] = ("pilot", "held_out")
+    for kind in kinds:
+        with pytest.raises(ValueError, match="cut_counted_only"):
+            s4.run(kind, chain=_chain, out=tmp_path / kind, ledger=ledger,
+                   head=_head4(counted_units="must_veto"), counted_units="must_veto")  # fmt: skip
+    with pytest.raises(ValueError, match="cut_not_in_header"):
+        s4.run("counted", chain=_chain, out=tmp_path / "c", ledger=ledger, head=_head4(),
+               counted_units="must_veto")  # fmt: skip
+    with pytest.raises(ValueError, match="cut_not_in_header"):
+        s4.run("counted", chain=_chain, out=tmp_path / "c", ledger=ledger,
+               head=_head4(counted_units="must_veto"))  # fmt: skip
+    assert ledger.entries() == []  # refused before any start
+    with pytest.raises(ValueError, match="counted_units_unknown"):
+        s4.header_s4(model="m", effort="high", commit="a" * 40, dirty=False, counted_units="half")  # type: ignore[arg-type]  # a bad value on purpose

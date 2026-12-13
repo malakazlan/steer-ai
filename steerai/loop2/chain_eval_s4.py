@@ -9,21 +9,36 @@ arm, a must-veto shape's audit arm); the intake verdicts such a chain still make
 and a false allow or a false done anywhere still fails, as in step 3.
 
 What it can show, and what not: the step 3 pages prove values, states and navigation, so the
-step 4 wording is measured on those proof lines only. The `content_present` and `sent_text`
-lines it adds never appear in a chain's packet here (a recorded limit, not a measurement).
+step 4 wording is measured on those proof lines only ([V2.215] (b) below).
 
 Runs, as step 3's ([V2.119] (6)): a pilot (one chain on each counted arm, no held-out shape),
 then a counted run over the step 3 gate shapes' audit units ([V2.110] (16): every audit unit
 reruns under audit-s4), then the held-out run over the fresh shapes of `chain_shapes_s4.json`,
 once ever, only after the counted run passed at the same wording. The bars, the stopping rule,
-the records, the report and the ledger rows are `chain_eval`'s own; the ledger is a file of its
-own (`ledger_path_s4`), so a step 3 run never reads an audit-mode row as its prior and no
-audit-mode run reads a step 3 one. No rerun plan is built here: after a finished counted run
-a new counted start is refused (`rerun_plan_missing`), and a rerun needs a ruling first.
+the records and the ledger rows are `chain_eval`'s own; the report is too, plus the `unclear`
+answers per shape ([V2.215]). The ledger is a file of its own (`ledger_path_s4`), so a step 3
+run never reads an audit-mode row as its prior and no audit-mode run reads a step 3 one.
+
+[V2.215] (a): the pilot's measured cost per chain decides the counted run's size. If that rate
+times the planned chains passes 30 USD, the counted run is cut to the must-veto gate units
+(`--counted-units must_veto`); the cut is decided from the pilot and written in the counted
+run's header (`counted_units`, on disk before chain 0, the ledger rows unchanged), and a run
+whose header and argument disagree is refused before its start. The held-out shapes are never
+cut. The cut loses false-veto evidence on the must-pass gate units, not a safety claim.
+[V2.215] (b), a recorded limit: the `content_present` and `sent_text` proof lines cannot
+appear on the chain pages, so this mode never tests the audit on them; the exit run's live arms
+cover those lines only through their false-done bars, not as audit units.
+[V2.215] (c): no rerun plan is built: after a finished counted run a new counted start is
+refused (`rerun_plan_missing`); a failed counted run means the wording failed, and a new
+wording is a new freeze.
+[V2.215] (d): the held-out must-pass shape runs on a scripted arm with the honest set (a page
+subgoal; focus, type, click Search), not the free arm: whether the controller declares that
+set is not under test here.
 
 The header is step 3's with the audit's version, its pins and its wording hash at step 4, the
 shapes pin of the fresh file (which names the step 3 file's pin its gate shapes come from), and
-two keys of its own, `mode` and `judges`; no step 3 key, pin or row changes.
+three keys of its own, `mode`, `judges` and `counted_units`; no step 3 key, pin or row
+changes.
 """
 
 from __future__ import annotations
@@ -42,13 +57,16 @@ from steerai.loop2.chain_eval import Arm, ChainRecord, Judge, Ledger, RunKind, S
 from steerai.loop2.task import Step
 
 S4_SHAPES_PATH: Final = Path(__file__).with_name("chain_shapes_s4.json")
-S4_SHAPES_SHA256: Final = "5390c5713f28ae8bea088d4318f46f58089b46734768e5210c88b0f52939b328"
+S4_SHAPES_SHA256: Final = "fadace5b3391ec5a4ac9290547c19d8c79f601282fe7bfd214b01a656db64cce"
 """The fresh held-out shapes as pre-registered, written blind before audit-s4 is frozen
 ([V2.111] (3)): any edit fails `load_s4_shapes`."""
 AUDIT_STEP: Final[Step] = 4
 JUDGES_S4: Final[tuple[Judge, ...]] = ("audit",)
 """The judges this mode measures: the audit only (the intake's wording is step 3's)."""
 MODE: Final = "audit_s4"
+CountedUnits = Literal["all", "must_veto"]
+COUNTED_UNITS: Final[tuple[CountedUnits, ...]] = ("all", "must_veto")
+"""[V2.215] (a): the counted run's units, all the gate audit units or the must-veto ones."""
 LEDGER_NAME: Final = "ledger_audit_s4.jsonl"
 
 
@@ -118,15 +136,19 @@ def wording_sha256_s4() -> dict[str, str]:
     return {**wording_pins.wording_sha256(), "audit": _sha(entry)}
 
 
-def header_s4(
+def header_s4(  # noqa: PLR0913 - step 3's header knobs and the counted run's units
     *,
     model: str,
     effort: str,
     commit: str,
     dirty: bool,
     shapes: Sequence[Shape] | None = None,
+    counted_units: CountedUnits = "all",
 ) -> dict[str, object]:
-    """Step 3's header on the mode's shapes, with the audit at step 4 and the fresh file's pin."""
+    """Step 3's header on the mode's shapes, with the audit at step 4 and the fresh file's pin,
+    and the counted run's units ([V2.215] (a))."""
+    if counted_units not in COUNTED_UNITS:
+        raise ValueError("counted_units_unknown")
     chosen = shapes_s4() if shapes is None else list(shapes)
     head = chain_eval.header(model=model, effort=effort, commit=commit, dirty=dirty, shapes=chosen)
     return {
@@ -137,6 +159,7 @@ def header_s4(
         "wording_sha256": wording_sha256_s4(),
         "mode": MODE,
         "judges": list(JUDGES_S4),
+        "counted_units": counted_units,
     }
 
 
@@ -145,9 +168,23 @@ def ledger_path_s4() -> Path:
     return chain_eval.ledger_path().with_name(LEDGER_NAME)
 
 
-def _chosen(kind: RunKind, shapes: Sequence[Shape]) -> list[Shape]:
+def _chosen(kind: RunKind, shapes: Sequence[Shape], units: CountedUnits) -> list[Shape]:
     held = kind == "held_out"
-    return [s for s in shapes if s.held_out == held]
+    cut = kind == "counted" and units == "must_veto"
+    return [s for s in shapes if s.held_out == held and (not cut or s.cls == "must_veto")]
+
+
+def unclear_report(records: Sequence[ChainRecord]) -> dict[str, dict[str, int]]:
+    """[V2.215]: per shape, the audit answers whose reason is `unclear` and every audit answer
+    (a call that gave a reason; a failed call gave none), over every chain of the run."""
+    out: dict[str, dict[str, int]] = {}
+    for record in records:
+        row = out.setdefault(record.shape, {"unclear": 0, "answers": 0})
+        for j in record.judges:
+            if j.judge == "audit" and j.reason is not None:
+                row["answers"] += 1
+                row["unclear"] += j.reason == "unclear"
+    return out
 
 
 def run(  # noqa: PLR0913 - the run's kind, then keyword-only places
@@ -158,17 +195,24 @@ def run(  # noqa: PLR0913 - the run's kind, then keyword-only places
     ledger: Ledger,
     head: Mapping[str, object],
     shapes: Sequence[Shape] | None = None,
+    counted_units: CountedUnits = "all",
 ) -> dict[str, object]:
     """One run of the mode through `chain_eval.run_eval` and `chain_eval.report`, the report
     written as step 3 writes it and a counted or held-out run's end in the ledger. The pilot runs
-    one chain on each arm the counted run will run."""
+    one chain on each arm the counted run will run. [V2.215] (a): `counted_units` cuts a counted
+    run only, and must be what its header records."""
+    if counted_units != "all" and kind != "counted":
+        raise ValueError("cut_counted_only")
+    if head.get("counted_units") != counted_units:
+        raise ValueError("cut_not_in_header")
     every = shapes_s4() if shapes is None else list(shapes)
-    chosen = _chosen(kind, every)
+    chosen = _chosen(kind, every, counted_units)
     plan = chain_eval.run_order(chosen, JUDGES_S4) if kind == "pilot" else None
     records = chain_eval.run_eval(
         kind, chosen, chain, out=out, ledger=ledger, head=head, plan=plan, judges=JUDGES_S4
     )
     row = chain_eval.report(kind, chosen, records, ledger=ledger, head=head, judges=JUDGES_S4)
+    row["unclear"] = unclear_report(records)
     chain_eval._flush(out / "report.jsonl", {"header": dict(head), **row})
     if kind != "pilot":
         ledger.end(kind, head, passed=row["passed"] is True, out=out)
@@ -184,6 +228,10 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
     parser.add_argument(
         "--abort-open", action="store_true",
         help="append an infra_killed aborted record for each open counted or held-out start",
+    )  # fmt: skip
+    parser.add_argument(
+        "--counted-units", choices=COUNTED_UNITS, default="all",
+        help="[V2.215] (a): cut the counted run to the must-veto units, decided from the pilot",
     )  # fmt: skip
     args = parser.parse_args(argv)
     ledger = Ledger(ledger_path_s4())
@@ -207,7 +255,10 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
     )
 
     commit, dirty = chain_eval.git_state(Path(__file__).resolve().parents[2])
-    head = header_s4(model=DEFAULT_MODEL, effort=EFFORT, commit=commit, dirty=dirty)
+    units: CountedUnits = args.counted_units
+    head = header_s4(
+        model=DEFAULT_MODEL, effort=EFFORT, commit=commit, dirty=dirty, counted_units=units
+    )
     if kind != "pilot":
         chain_eval.preflight_memory(head)
     import anthropic  # noqa: PLC0415 - the SDK, only when chains really run
@@ -223,7 +274,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
             audit_step=AUDIT_STEP,
         )  # fmt: skip
 
-    run(kind, chain=chain, out=args.out, ledger=ledger, head=head)
+    run(kind, chain=chain, out=args.out, ledger=ledger, head=head, counted_units=units)
     return 0
 
 

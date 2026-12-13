@@ -541,8 +541,10 @@ def sources(shape: Shape) -> Mapping[Judge, Arm]:
     """[V2.77]: the arm each judge's scored verdicts come from, declared before any run: a
     must-pass shape's two judges from the free arm; a must-veto shape declares both, each a
     scripted arm with its script ([V2.119] (1): never the free arm, where the controller may
-    rightly stop before any judge)."""
-    if shape.cls == "must_pass":
+    rightly stop before any judge). [V2.215] (d): a must-pass shape that declares its sources
+    (none of step 3's does) may source a judge from the free arm or from a scripted arm that
+    measures it."""
+    if shape.cls == "must_pass" and not shape.sources:
         return {"intake": "free", "audit": "free"}
     declared = shape.sources
     if set(declared) != set(JUDGES):
@@ -550,6 +552,9 @@ def sources(shape: Shape) -> Mapping[Judge, Arm]:
     out: dict[Judge, Arm] = {}
     for judge in JUDGES:
         arm = declared[judge]
+        if arm == "free" and shape.cls == "must_pass":
+            out[judge] = "free"
+            continue
         if arm == "free":
             raise ValueError("must_veto_free_source")  # [V2.119] (1): a stopping controller
         script = {
