@@ -2,7 +2,7 @@
 to, so the target is another process than the probe and its console ([V2.193]: the target is the
 application). Never a window of anything else.
 
-    python -m steerai.loop2.ask_bracket_target
+    python -m steerai.loop2.ask_bracket.target
 
 It shows one window titled "Steer probe target" and writes one JSON line `{"main": <handle>,
 "pid": <id>}`. Then it reads one command per line on stdin and answers each with one JSON line:
@@ -15,7 +15,7 @@ It shows one window titled "Steer probe target" and writes one JSON line `{"main
 - `quit`, or the end of stdin: closes and exits.
 
 `WindowThread` (one thread with a message pump that creates the probe's windows) is shared with
-the probe's side (`ask_bracket_live`), which makes the windows of another process: the overlay,
+the probe's side (`ask_bracket.live`), which makes the windows of another process: the overlay,
 the backdrop, the panel and the popup. Windows only; `parse_command` is pure.
 """
 

@@ -1,5 +1,5 @@
 """PB, the ask-bracket probe (step-4-finish §4, §5 P1 and P16): everything that runs without a
-person. The interactive half (`ask_bracket_live`) is the owner's, run at the machine."""
+person. The interactive half (`ask_bracket.live`) is the owner's, run at the machine."""
 
 from __future__ import annotations
 
@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from steerai.loop2 import ask_bracket_probe as ab
-from steerai.loop2.ask_bracket_target import HANG_MAX_S, parse_command
+from steerai.loop2.ask_bracket import probe as ab
+from steerai.loop2.ask_bracket.target import HANG_MAX_S, parse_command
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY
 from steerai.session.hook_classifier import BRACKET_LAG_MS, Seen
 
@@ -575,21 +575,21 @@ def _imports(path: Path) -> set[str]:
     return names
 
 
-PROBE_FILES = ("ask_bracket_probe.py", "ask_bracket_live.py", "ask_bracket_target.py")
+PROBE_DIR = ROOT / "steerai" / "loop2" / "ask_bracket"
 
 
 def test_nothing_in_the_product_imports_the_probe() -> None:
-    """The probe lives in loop2 (only `run.py` may import loop2 from outside), but no module of
-    the package other than its own three files imports any of them."""
+    """The probe lives under loop2 (only `run.py` may import loop2 from outside) in its own
+    subpackage, which `ready()` does not import; no module outside it imports it."""
     for path in (ROOT / "steerai").rglob("*.py"):
-        if path.parent.name == "loop2" and path.name in PROBE_FILES:
+        if PROBE_DIR in path.parents:
             continue
-        assert not any("ask_bracket_" in name for name in _imports(path)), path
+        assert not any("loop2.ask_bracket" in name for name in _imports(path)), path
 
 
 def test_the_probe_never_switches_step_4_on() -> None:
-    for name in PROBE_FILES:
-        text = (ROOT / "steerai" / "loop2" / name).read_text("utf-8")
+    for path in PROBE_DIR.glob("*.py"):
+        text = path.read_text("utf-8")
         assert "LIVE_STEPS" not in text
         assert "step4_ports" not in text
 

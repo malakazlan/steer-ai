@@ -1,5 +1,5 @@
 """PB's interactive checks (Windows; the owner runs them at the machine through
-`python -m steerai.loop2.ask_bracket_probe`). Never run in CI or by an agent.
+`python -m steerai.loop2.ask_bracket.probe`). Never run in CI or by an agent.
 
 What it measures is the product's own code at the edge: `AskConsole` (the real console ask, with
 its reader and code rules), the answer bracket of `hook_classifier.Classifier`, `read_seen` over
@@ -9,7 +9,7 @@ each event is fed to the classifier exactly as `helper_core` feeds it, and timed
 (`tick_lag`), the cost of `read_seen` inside the callback, and which event first made a trial's
 input a takeover.
 
-It touches only what it made: its target application (`ask_bracket_target`, a child process) and
+It touches only what it made: its target application (`ask_bracket.target`, a child process) and
 its own windows (overlay, backdrop, panel, popup). It reads the foreground window and the window
 under the pointer only as the product's hook does, and keeps only closed tokens of what it read.
 It sends no input. Key codes are held in memory to tell auto-repeat from a first press and are
@@ -34,8 +34,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, TextIO
 
-from steerai.loop2 import ask_bracket_probe as ab
-from steerai.loop2.ask_bracket_target import (
+from steerai.loop2.ask_bracket import probe as ab
+from steerai.loop2.ask_bracket.target import (
     WS_BORDER,
     WS_CHILD,
     WS_EX_LAYERED,
@@ -335,11 +335,11 @@ class Edge:  # pragma: no cover - live, Windows only
 
 
 class TargetApp:  # pragma: no cover - live, Windows only
-    """The probe's own target application (`ask_bracket_target`) as a child process."""
+    """The probe's own target application (`ask_bracket.target`) as a child process."""
 
     def __init__(self) -> None:
         self._proc = subprocess.Popen(
-            [sys.executable, "-m", "steerai.loop2.ask_bracket_target"],
+            [sys.executable, "-m", "steerai.loop2.ask_bracket.target"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
         )  # fmt: skip
         self._lines: queue.Queue[str] = queue.Queue()

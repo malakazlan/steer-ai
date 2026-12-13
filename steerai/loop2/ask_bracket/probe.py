@@ -2,8 +2,8 @@
 [V2.193], [V2.194], [V2.198] Q4, [V2.210], [V2.211]): one resumable command the OWNER runs at the
 machine, and one report.
 
-    uv run python -m steerai.loop2.ask_bracket_probe --dir <folder> --usual-host conhost
-    uv run python -m steerai.loop2.ask_bracket_probe --dir <folder> --usual-host conhost --plan
+    uv run python -m steerai.loop2.ask_bracket.probe --dir <folder> --usual-host conhost
+    uv run python -m steerai.loop2.ask_bracket.probe --dir <folder> --usual-host conhost --plan
 
 Before each check it prints what the probe does, what the owner does (one plain line), the
 expected minutes and the memory it needs, and refuses below 3 GB free. A check the owner skips,
@@ -18,8 +18,8 @@ passes `sanitize` before it is kept: numbers, booleans and closed tokens only, s
 title, typed text or path of the machine reaches either file. Where §5 rules no bar the verdict
 is "no bar ruled" and the row is listed under `no_bar_ruled` for the lead.
 
-This module is pure: the interactive checks are in `ask_bracket_live` (Windows, the owner's), the
-probe's own target application in `ask_bracket_target`. Nothing in the product imports any of
+This module is pure: the interactive checks are in `ask_bracket.live` (Windows, the owner's), the
+probe's own target application in `ask_bracket.target`. Nothing in the product imports any of
 them, and they never switch step 4 on.
 """
 
@@ -751,9 +751,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         lines = plan_lines(CHECKS, state, usual_host=args.usual_host, floor_mb=args.min_free_mb)
         sys.stdout.write("\n".join(lines) + "\n")
         return 0
-    from steerai.loop2 import ask_bracket_live  # noqa: PLC0415 - Windows only, the owner's
+    from steerai.loop2.ask_bracket import live  # noqa: PLC0415 - Windows only, the owner's
 
-    return ask_bracket_live.run(
+    return live.run(
         args.dir, usual_host=args.usual_host, floor_mb=args.min_free_mb, env=dict(os.environ)
     )
 
