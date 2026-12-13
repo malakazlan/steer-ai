@@ -1926,7 +1926,10 @@ def test_the_v2_platform_starts_a_per_hook_monitor(monkeypatch: pytest.MonkeyPat
         def start(self) -> None:
             built.append({"started": True})
 
+    from steerai.session import window_reads  # noqa: PLC0415 - this test only
+
     monkeypatch.setattr(monitor_module, "HookMonitor", Recorded)
+    monkeypatch.setattr(window_reads, "load_user32", object)  # no user32 off Windows
     WindowsPlatform().start_monitor("ctrl+alt+k", lambda: 0.0, 0x1234_5678, 1.05)
     assert built[0]["per_hook"] is True
     assert built[0]["probe_deadline_s"] == 1.05
