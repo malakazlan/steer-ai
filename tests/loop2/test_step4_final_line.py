@@ -473,6 +473,37 @@ def test_a_line_that_does_not_fit_ends_in_one_closed_error_line(
     assert "qzledgerrootqz" not in seen
 
 
+@pytest.mark.parametrize("after_task_error", [False, True], ids=["returned", "steer_error"])
+def test_any_other_fault_in_building_the_line_ends_in_the_internal_error_line(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, after_task_error: bool
+) -> None:
+    """#563: a fault other than `FinalLineError` while building a step 3 line still writes the
+    last-defence line, with no text from the exception and a non-zero exit."""
+
+    def broken(_costs: object) -> dict[str, object]:
+        raise RuntimeError(LEAK)
+
+    monkeypatch.setattr(cli, "read_cost_summary", broken)
+    if after_task_error:
+
+        def report(_self: object) -> dict[str, object]:
+            raise SteerError(ErrorCode.PERCEPTION_DEGRADED, "wrong_thread")
+
+        monkeypatch.setattr(LiveWorld, "report", report)
+    run = Run(tmp_path)
+    assert run("--task-id", "t-fault") == EXIT_ERROR
+    assert run.result() == {
+        "task_id": "t-fault",
+        "status": "error",
+        "code": None,
+        "detail": "internal_error",
+    }
+    assert "RuntimeError" in run.stderr.getvalue()
+    seen = run.stdout.getvalue() + run.stderr.getvalue()
+    assert "Traceback" not in seen
+    assert LEAK not in seen
+
+
 def test_the_fault_names_a_closed_field_never_the_value() -> None:
     with pytest.raises(cli.FinalLineError) as raised:
         cli._result(_bare(text_left_in_field=LEAK), task().budgets, {})

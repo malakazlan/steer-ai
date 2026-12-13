@@ -559,6 +559,8 @@ def _run_and_emit(  # noqa: PLR0911, PLR0913 - the run's parts; one return per e
             )
         except FinalLineError as fault:
             return _final_line_invalid(fault, out=out, options=options, ledger_root=ledger_root)
+        except Exception as fault:  # noqa: BLE001 - #563: any build fault still ends in a line
+            return _line_not_built(fault, out=out, options=options)
         result.update(
             status="stopped", reason=f"port_{exc.code.value}"[:64], error=exc.message, world=None
         )
@@ -573,6 +575,8 @@ def _run_and_emit(  # noqa: PLR0911, PLR0913 - the run's parts; one return per e
         result = _result(outcome, task.budgets, report, ledger_root=ledger_root)
     except FinalLineError as fault:
         return _final_line_invalid(fault, out=out, options=options, ledger_root=ledger_root)
+    except Exception as fault:  # noqa: BLE001 - #563: any build fault still ends in a line
+        return _line_not_built(fault, out=out, options=options)
     if interrupts:  # #361 P2: Ctrl+C during the join; the outcome is still the task's own
         out.note("interrupted: Ctrl+C arrived while the task ran; the kill hot key is the stop")
         out.emit({**result, "interrupted": True}, options)
@@ -589,6 +593,14 @@ def _final_line_invalid(
     out.note(f"error: the final line did not fit its table at {fault.field}")
     payload = {"status": "error", "code": None, "detail": DETAIL_FINAL_LINE_INVALID}
     out.emit({**payload, "field": fault.field, "ledger_root": ledger_root}, options)
+    return EXIT_ERROR
+
+
+def _line_not_built(fault: Exception, *, out: _Out, options: V2Options) -> int:
+    """#563: the last-defence line for any other fault while building the final line: the
+    fault's class name only, never its text or traceback (either can quote what was read)."""
+    out.note(f"error: the final line could not be built ({type(fault).__name__})")
+    out.emit({"status": "error", "code": None, "detail": "internal_error"}, options)
     return EXIT_ERROR
 
 
