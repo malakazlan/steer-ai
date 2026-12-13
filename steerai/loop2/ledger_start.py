@@ -6,9 +6,11 @@ a test built the run with its own (`LedgerStart.root`; no flag, no variable and 
 it). [V2.195]: the profile's folder is the known-folder read WITH the default-path flag
 (`steerai.platform.known_folder`), and the default root exists only when three reads name the
 same physical folder: that read, the same call with no flag, and the LOCALAPPDATA variable when
-it is set (unset is no disagreement; set but empty or relative is). Any disagreement, or a failed
-read, refuses `ledger_root_unset`: the process's environment, or a redirection of the folder,
-differs from the profile's default, and step 4 does not start there. That the flagged read
+it is set (unset is no disagreement; set but empty or relative is). Reads that disagree, a read
+that comes back empty, or a comparison of them that cannot be made refuse `ledger_root_unset`:
+the process's environment, or a redirection of the folder, differs from the profile's default,
+and step 4 does not start there. An OSError raised by any of the three reads is
+`wal_unavailable` ([V2.209] (4)). That the flagged read
 ignores the environment is measured (the call with no flag follows USERPROFILE), not
 documented: see `known_folder`. The reads sit behind `READS` so the tests fake them. The codec
 is the ledger's default, DPAPI: nothing here can choose another (G1). The marker for the final
@@ -19,9 +21,10 @@ resolution included, is `wal_unavailable` with its context dropped ([V2.191] (2)
 A start that cannot go is a `LedgerStartError`, a blocked start whose message is its closed
 token: `unsettled_action` with the refusal's verb (a closed set: replay checks it); the
 ledger's own `WalError` token (its detail can quote an OS error naming the file, so only the
-token is kept); `ledger_root_unset` when the reads of the default root disagree or fail. The
-refusal's role is not written ([V2.191] (3)): a final line carries no role, though the ledger
-closes it at its source (wal.py `_written`, #565); the operator's listing shows it.
+token is kept); `ledger_root_unset` when the reads of the default root disagree or come back
+empty. The refusal's role is not written ([V2.191] (3)): a final line carries no role; the
+ledger refuses a role outside the closed set where it is written and replays one as `unlisted`
+([V2.209] (1)); the operator's listing shows the role.
 """
 
 from __future__ import annotations

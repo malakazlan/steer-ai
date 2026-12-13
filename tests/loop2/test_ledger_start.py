@@ -299,7 +299,7 @@ def test_an_os_error_escaping_the_start_is_wal_unavailable(
     with pytest.raises(LedgerStartError) as refused:
         open_ledger("t-1", LedgerStart(root=root))
     error = refused.value
-    assert error.facts()["detail"] == "wal_unavailable"
+    assert error.facts() == {"detail": "wal_unavailable", "ledger_root": "override"}
     assert CANARY not in str(error)
     assert error.__cause__ is None
     assert error.__suppress_context__
@@ -312,7 +312,7 @@ def test_an_os_error_from_a_known_folder_read_is_wal_unavailable(
     """#572, [V2.191] (2): the reads of the default root are on the start path too."""
 
     def fail() -> None:
-        raise PermissionError(13, "denied", str(root))
+        raise OSError(5, "unreadable", str(root))  # any OSError, not one subclass
 
     reads = dataclasses.replace(ledger_start.READS, **{which: fail})
     monkeypatch.setattr(ledger_start, "READS", reads)
@@ -400,16 +400,22 @@ def test_an_unsettled_record_refuses_with_its_verb_and_no_role_or_text(root: Pat
         "ledger_root": "override",
     }
     assert "Button" not in json.dumps(error.facts())
+    assert error.__cause__ is None
+    assert error.__context__ is None
     assert not ledger_path(root, "t-1").exists()
 
 
 def test_a_ledger_whose_role_is_off_the_closed_set_blocks_with_no_role_text(root: Path) -> None:
-    """#565: an older ledger whose record carries a role outside the closed set is unreadable;
-    the blocked line has the token and the marker only."""
+    """#565, [V2.209] (1): an older ledger's open record with a role outside the closed set
+    still refuses the start as unsettled; the blocked line has no role."""
     _with_role(root, CANARY)
     with pytest.raises(LedgerStartError) as refused:
         open_ledger("t-2", LedgerStart(root=root))
-    assert refused.value.facts() == {"detail": "ledger_unreadable", "ledger_root": "override"}
+    assert refused.value.facts() == {
+        "detail": "unsettled_action",
+        "verb": "click",
+        "ledger_root": "override",
+    }
     assert CANARY not in str(refused.value)
     assert not ledger_path(root, "t-2").exists()
 
