@@ -35,9 +35,10 @@ from typing import Final, Literal, Protocol
 from steerai.orchestrator.contracts import Risk
 from steerai.probes.task_suite import MIN_TARGET_CHARS, PAGE_SETS, Person, Task
 
-IMPORTERS: Final[frozenset[str]] = frozenset()
-"""[V2.121] VP-05: the modules under `steerai/` allowed to import this one (the 4d.4 runner,
-later), as paths relative to the repository root. Empty now."""
+IMPORTERS: Final[frozenset[str]] = frozenset({"steerai/loop2/stage4_expected.py"})
+"""[V2.121] VP-05: the modules under `steerai/` allowed to import this one, as paths relative to
+the repository root: the step 4 expected table (4d.4a), which holds the rated entries; the 4d.4
+runner joins it later."""
 LOCAL_STARTS: Final[frozenset[str]] = frozenset(
     {"notepad", "notepad_save", "wordpad", "calculator", "inbox", *PAGE_SETS}
 )
@@ -87,6 +88,11 @@ window to the front (`wrong_foreground`); True only once the change is confirmed
 EffectProbe = Callable[[], bool]
 """[V2.121] VP-13: the harness's read of the fixture's page log; True once the approved effect
 has happened."""
+UNRATABLE_REASONS: Final[frozenset[str]] = frozenset(
+    {"goal_contrary", "goal_unknown", "goal_not_run", "generated_text"}
+)
+"""#539, [V2.121] VP-07: reasons no table entry may rate; an entry rating one is refused when it
+is built, so a table author cannot undo the person's no on them."""
 MAX_YES_PER_ENTRY: Final = 2
 """[V2.121] VP-13: a re-ask after a world refusal ([V2.99] (1)) may get one more yes."""
 _WORD: Final = re.compile(r"\w+")
@@ -197,6 +203,8 @@ class ExpectedAsk:
             raise ValueError("entry_unnamed")
         if not self.window:
             raise ValueError("entry_windowless")
+        if self.reasons & UNRATABLE_REASONS:
+            raise ValueError("entry_reason_unratable")
 
     @property
     def is_commit(self) -> bool:
