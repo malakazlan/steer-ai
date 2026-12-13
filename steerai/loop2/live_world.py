@@ -72,7 +72,7 @@ from steerai.loop2.world_ports import KILL_POLL_S, WorldPorts, WorldTimes, kill_
 from steerai.orchestrator.loop import IDLE_S, WAIT_POLL_S
 from steerai.orchestrator.trace import Trace
 from steerai.planner.claude_planner import DEFAULT_MODEL, EFFORT
-from steerai.session.hook_classifier import InputKind
+from steerai.session.hook_classifier import InputKind, WindowReads, resolve_process, valid_id
 from steerai.session.monitor import probe_deadline_s
 from steerai.world.cover import CoverFacts, CoverToken, above_counts, cover_of
 from steerai.world.effects import Observed, ValueFact, poll_tier, top_document
@@ -489,6 +489,41 @@ KEYS_MIN_PAUSE_S: Final = 0.001
 """The shortest pause in that wait, so a remainder too small to move the clock still ends it."""
 
 
+def scan_when_readable(
+    *,
+    desktop: Callable[[], str | None],
+    foreground: Callable[[], int | None],
+    readable: Callable[[int], bool],
+    scan: Callable[[], frozenset[int]],
+) -> frozenset[int] | None:
+    """[V2.210] (1), (2): the key scan, or None (unread, so held). `GetAsyncKeyState` returns
+    zero, "up", when the desktop is not the active one or UIPI hides the foreground thread
+    (Microsoft Learn), so the scan counts only between two reads that agree: the input desktop
+    is Default, the same foreground window is in front, and that window's process passes
+    `readable` (its integrity level at or below Steer's own) both before and after it. Any
+    failed read is None."""
+    before = _scan_frame(desktop, foreground, readable)
+    if before is None:
+        return None
+    keys = scan()
+    after = _scan_frame(desktop, foreground, readable)
+    return keys if after == before else None
+
+
+def _scan_frame(
+    desktop: Callable[[], str | None],
+    foreground: Callable[[], int | None],
+    readable: Callable[[int], bool],
+) -> tuple[str, int] | None:
+    try:
+        name, front = desktop(), foreground()
+        if name != "Default" or type(front) is not int or front <= 0 or not readable(front):
+            return None
+    except OSError:
+        return None
+    return name, front
+
+
 class LiveStep4Reads:
     """4c.5d D1: the live input and window members of `Step4Ports` (`keys_released`,
     `foreground`, `same_foreground`, `raise_window`), over injected reads, so their rules are
@@ -502,9 +537,14 @@ class LiveStep4Reads:
     - C6 ([V2.88] L4, AG-11): `raise_window` is the narrow exception to never-raise. The port
       itself allows it only after `foreground` read the same handle in front (before the ask)
       and then `keys_released` found every key up (after the yes), once per such pair; any other
-      call is False and sends nothing. True only when that handle is in front afterwards."""
+      call is False and sends nothing. True only when that handle is in front afterwards.
+    - [V2.210] (3): `same_foreground`, and the raise before it sends anything, also require the
+      handle's root owner to belong to the process resolved at the bracket's open
+      (`bound_process`); a mismatch or an unread value is False. `foreground` (read before the
+      ask, before any bracket) compares handles only.
+    - [V2.210] (4): no raise while a bracket is open (`bracket_open`); unread counts as open."""
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - every read injected, keyword-only
         self,
         *,
         keys_down: Callable[[], frozenset[int] | None],
@@ -512,8 +552,17 @@ class LiveStep4Reads:
         raise_to_front: Callable[[int], object],
         clock: Callable[[], float],
         pause: Callable[[float], None],
+        windows: WindowReads,
+        bound_process: Callable[[], int | None],
+        bracket_open: Callable[[], bool | None],
     ) -> None:
         self._keys_down = keys_down
+        self._windows = windows
+        """The root-owner and process reads ([V2.194]): `Win32WindowReads` live."""
+        self._bound_process = bound_process
+        """The process the monitor resolved at the bracket's open; None when unread."""
+        self._bracket_open = bracket_open
+        """Whether an answer bracket is open now; None when unread (counts as open)."""
         """The virtual keys and buttons down now; None when unread (fail closed)."""
         self._front = foreground
         self._raise_to_front = raise_to_front
@@ -543,28 +592,48 @@ class LiveStep4Reads:
 
     def foreground(self, hwnd: int) -> bool:
         """Read before the ask: also arms (or disarms) the one raise for this pass."""
-        front = self.same_foreground(hwnd)
+        front = self._in_front(hwnd)
         self._front_at_ask = hwnd if front else None
         self._keys_up = False
         return front
 
     def same_foreground(self, hwnd: int) -> bool:
-        try:
-            front = self._front()
-        except OSError:
-            return False
-        return type(front) is int and front > 0 and front == hwnd
+        return self._in_front(hwnd) and self._of_bound_process(hwnd)
 
     def raise_window(self, hwnd: int) -> bool:
         armed = self._front_at_ask == hwnd and self._keys_up
         self._front_at_ask, self._keys_up = None, False  # once: every call spends it
-        if not armed:
+        if not armed or self._bracket_may_be_open() or not self._of_bound_process(hwnd):
             return False
         try:
             self._raise_to_front(hwnd)
         except OSError:
             return False
         return self.same_foreground(hwnd)
+
+    def _in_front(self, hwnd: int) -> bool:
+        try:
+            front = self._front()
+        except OSError:
+            return False
+        return type(front) is int and front > 0 and front == hwnd
+
+    def _of_bound_process(self, hwnd: int) -> bool:
+        """[V2.210] (3): the handle's root owner (a message-only one refused by the live reads),
+        then its process, equals the bracket's; anything unread is not."""
+        try:
+            bound = self._bound_process()
+        except (OSError, SteerError):
+            return False
+        process = resolve_process(self._windows, hwnd)
+        return valid_id(bound) and process == bound
+
+    def _bracket_may_be_open(self) -> bool:
+        try:
+            state = self._bracket_open()
+        except (OSError, SteerError):
+            return True
+        return state is not False
 
 
 class LiveWorld:
@@ -1937,28 +2006,48 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
 
 
 def windows_step4_reads(  # pragma: no cover - live, Windows only (the windows-marked tests)
-    clock: Callable[[], float], pause: Callable[[float], None]
+    clock: Callable[[], float],
+    pause: Callable[[float], None],
+    *,
+    bound_process: Callable[[], int | None],
+    bracket_open: Callable[[], bool | None],
 ) -> LiveStep4Reads:
     """4c.5d D1: `LiveStep4Reads` over Win32: every key and button by `GetAsyncKeyState`, read
     only while the input desktop is `Default` (the call returns zero, "up", when the current
     desktop is not the active one: Microsoft Learn), the foreground by `GetForegroundWindow`,
     and the raise by v1's rungs (`acquire_foreground`: direct, the tagged nudge,
     AttachThreadInput; never an ALT tap). Built by the go-live PR only."""
+    from steerai.action.actionability import process_integrity_level  # noqa: PLC0415
     from steerai.probes.win_input import acquire_foreground, keys_down  # noqa: PLC0415
     from steerai.probes.windows import input_desktop_name  # noqa: PLC0415 - Windows only
     from steerai.session.window_reads import Win32WindowReads, load_user32  # noqa: PLC0415
 
+    reads = Win32WindowReads(load_user32())
+
+    def readable(hwnd: int) -> bool:
+        """[V2.210] (1): the foreground process opens for PROCESS_QUERY_LIMITED_INFORMATION, its
+        token for TOKEN_QUERY, and its TokenIntegrityLevel RID is at or below Steer's own."""
+        pid = reads.process_of(hwnd)
+        if pid is None:
+            return False
+        theirs, ours = process_integrity_level(pid), process_integrity_level(os.getpid())
+        return theirs is not None and ours is not None and theirs <= ours
+
     def keys() -> frozenset[int] | None:
-        if input_desktop_name() != "Default":
-            return None
-        return keys_down()
+        return scan_when_readable(
+            desktop=input_desktop_name, foreground=reads.foreground, readable=readable,
+            scan=keys_down,
+        )  # fmt: skip
 
     return LiveStep4Reads(
         keys_down=keys,
-        foreground=Win32WindowReads(load_user32()).foreground,
+        foreground=reads.foreground,
         raise_to_front=acquire_foreground,
         clock=clock,
         pause=pause,
+        windows=reads,
+        bound_process=bound_process,
+        bracket_open=bracket_open,
     )
 
 

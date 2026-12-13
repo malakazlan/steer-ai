@@ -29,6 +29,26 @@ from steerai.session.hook_classifier import (
 BOUND = 0x0001_0A2C
 OTHER = 0x0002_0B3E
 RUN_TAG = 0x1234_5678
+TARGET_PROCESS = 4321
+
+
+class _OwnWindows:
+    """Every window is its own root owner and the bound application's ([V2.210] (3) has its
+    own tests in `test_d1_review.py`)."""
+
+    def foreground(self) -> int | None:
+        return None
+
+    def window_at(self, x: int, y: int) -> int | None:
+        del x, y
+        return None
+
+    def root_owner(self, window: int) -> int | None:
+        return window
+
+    def process_of(self, window: int) -> int | None:
+        del window
+        return TARGET_PROCESS
 
 
 class Clock:
@@ -66,6 +86,9 @@ def _reads(
             raise_to_front=raise_to_front,
             clock=clock,
             pause=clock.pause,
+            windows=_OwnWindows(),
+            bound_process=lambda: TARGET_PROCESS,
+            bracket_open=lambda: False,
         ),
         clock,
     )
@@ -232,6 +255,18 @@ def test_a_new_front_read_needs_its_own_keys_read() -> None:
     assert reads.foreground(BOUND)
     assert not reads.raise_window(BOUND)
     assert raised == []
+
+
+def test_a_second_keys_read_after_the_raise_never_arms_a_second_raise() -> None:
+    """The tester's T06: the once line spends the front read as well as the keys read."""
+    raised: list[int] = []
+    reads, _ = _reads(raised=raised)
+    assert reads.foreground(BOUND)
+    assert reads.keys_released(0.5)
+    assert reads.raise_window(BOUND)
+    assert reads.keys_released(0.5)
+    assert not reads.raise_window(BOUND)
+    assert raised == [BOUND]
 
 
 def test_a_new_pass_rearms_one_raise() -> None:
