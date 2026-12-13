@@ -20,6 +20,9 @@ LIVE_MODULES = frozenset(
 MARKS = frozenset({"windows", "live", "probe"})
 FAKED: frozenset[str] = frozenset(
     {
+        # D2: `WindowsPlatform.goal_provider` with the SDK client faked; it makes no Windows call
+        "loop2/test_live_world_step4_reads.py::"
+        "test_the_live_goal_provider_uses_the_goal_timeout_and_one_retry",
         # #459: stage 1's own 3d run with every live edge faked (no Chrome, no child, no input)
         "loop2/test_chrome_lost.py::"
         "test_the_3d_run_voids_when_chrome_goes_away_before_the_log_is_read",
