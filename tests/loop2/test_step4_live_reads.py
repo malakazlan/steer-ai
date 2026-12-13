@@ -223,6 +223,17 @@ def test_no_raise_of_another_handle_than_the_one_read_in_front() -> None:
     assert not reads.raise_window(BOUND)  # the attempt spent it
 
 
+def test_a_new_front_read_needs_its_own_keys_read() -> None:
+    """A pass whose raise never came (the gate refused) leaves nothing armed for the next one:
+    its front read needs every key up again after it."""
+    raised: list[int] = []
+    reads, _clock = _reads(raised=raised)
+    _armed(reads)
+    assert reads.foreground(BOUND)
+    assert not reads.raise_window(BOUND)
+    assert raised == []
+
+
 def test_a_new_pass_rearms_one_raise() -> None:
     raised: list[int] = []
     reads, _clock = _reads(raised=raised)

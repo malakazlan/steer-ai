@@ -153,9 +153,11 @@ def test_an_unread_last_input_refuses_the_gated_press() -> None:
     def unread() -> float:
         raise OSError("monitor gone")
 
-    guard._last_input = unread
-    port.act(_enter())
+    guard._last_input = unread  # the guard's injected read, failing late
+    result = port.act(_enter())
     assert inner.chords == []
+    assert result.action.code is ErrorCode.GATE_BLOCKED
+    assert result.action.evidence == {"detail": "idle_unread"}
 
 
 def test_the_gate_mode_ends_with_the_gated_act() -> None:
