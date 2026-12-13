@@ -601,3 +601,29 @@ def test_words_unreadable_while_steer_waits_refuse_the_open_typed(
 
     monkeypatch.setattr(type(rig.helper), "status", property(unmapped))
     _refused(rig.monitor.mark_ask_open, TARGET)
+
+
+def test_an_acknowledgement_one_poll_after_the_deadline_is_refused() -> None:
+    """The tester's T11: on the rig's injected clock, an acknowledgement first published one poll
+    after the two-heartbeat deadline does not open the bracket."""
+    from steerai.session.helper_monitor import ACK_HEARTBEATS, ACK_POLL_S  # noqa: PLC0415
+
+    def late(rig: Rig) -> None:
+        if rig.t[0] - opened_at[0] > ACK_HEARTBEATS * HEARTBEAT_S + 1.5 * ACK_POLL_S:
+            honest_ack(rig)
+
+    rig = _rig(reads=Reads(), ack=late)
+    opened_at = [rig.t[0]]
+    _refused(rig.monitor.mark_ask_open, TARGET)
+
+
+def test_an_acknowledgement_just_inside_the_deadline_opens() -> None:
+    from steerai.session.helper_monitor import ACK_HEARTBEATS, ACK_POLL_S  # noqa: PLC0415
+
+    def in_time(rig: Rig) -> None:
+        if rig.t[0] - opened_at[0] >= ACK_HEARTBEATS * HEARTBEAT_S - ACK_POLL_S:
+            honest_ack(rig)
+
+    rig = _rig(reads=Reads(), ack=in_time)
+    opened_at = [rig.t[0]]
+    rig.monitor.mark_ask_open(TARGET)

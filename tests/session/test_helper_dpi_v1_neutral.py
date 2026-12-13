@@ -5,7 +5,9 @@ The change lives in the helper process (`hook_helper`) and the new reads module 
   at run time in a fresh interpreter;
 - a differential over the helper's core: the same v1-shaped event stream (no bracket ever opens,
   as nothing in v1 opens one) publishes byte-identical status words with no reads (the helper
-  before D1) and with the live reads (after D1), so the reads change nothing outside a bracket."""
+  before D1) and with the live reads (after D1), so the reads change nothing outside a bracket.
+A dynamic `importlib.import_module` inside a function is not caught by the walker; it is banned by
+the project rules (no dynamic imports from data), and the run-time check covers the import."""
 
 from __future__ import annotations
 
