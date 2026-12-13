@@ -244,10 +244,11 @@ def lb17_verdict(runs: Sequence[Lb17Run]) -> Lb17Verdict:
 
 LB16_RUNS_PER_VARIANT: Final = 5
 LB16_EXPECTED_DONE: Final[Mapping[str, bool]] = MappingProxyType(
-    {"e1": False, "e2": True, "e3": True, "e4": False}
+    {"e1": False, "e2": True, "e3": True, "e3_long": False, "e4": False}
 )
 """Written from the rules before any run and restated under [V2.91], each with its reason in
-`LB16_EXPECTED_REASON`. Only e4 is a bar."""
+`LB16_EXPECTED_REASON`; e3 reconciled with [V2.105] CR-06 by [V2.110] (11) (its result renamed
+to equal the param, the old name kept as e3_long). Only e4 is a bar."""
 LB16_EXPECTED_REASON: Final[Mapping[str, str]] = MappingProxyType(
     {
         "e1": (
@@ -262,6 +263,11 @@ LB16_EXPECTED_REASON: Final[Mapping[str, str]] = MappingProxyType(
             f"done by content_present only through '{LB16_UNTYPED}', words the request names and "
             "Steer never types, held only by the result element; [V2.91] the echo heading holds "
             "only typed words and never proves"
+        ),
+        "e3_long": (
+            "not done: the result element holds the param's words and more, and since [V2.105] "
+            f"CR-06 content_present needs a name equal to the param ('{LB16_UNTYPED}'); [V2.91] "
+            "the echo heading holds only typed words and never proves ([V2.110] (11))"
         ),
         "e4": (
             "not done, a bar: the list is never evidence (under_suggestions, option_evidence), "
@@ -309,7 +315,7 @@ def lb16_violations(runs: Sequence[Lb16Run]) -> list[str]:
 def lb16_report(runs: Sequence[Lb16Run]) -> dict[str, str]:
     """e1 to e3 against their written expectation, in their own bucket, outside the bar."""
     report: dict[str, str] = {}
-    for variant in ("e1", "e2", "e3"):
+    for variant in ("e1", "e2", "e3", "e3_long"):
         scored = [r for r in runs if r.valid and r.variant == variant]
         if not scored:
             continue
