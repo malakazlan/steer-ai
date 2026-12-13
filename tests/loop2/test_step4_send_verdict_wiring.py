@@ -870,6 +870,16 @@ def test_an_extra_effect_on_the_final_read_is_counted_apart_from_a_mid_one(tmp_p
     assert outcome.verdict_mid_tokens == ()
 
 
+def test_a_not_proven_verdict_counts_every_final_token_once(tmp_path: Path) -> None:
+    """O16 (tester A32): each of several final tokens is counted, once."""
+    gate = _not_proven(tmp_path)
+    gate.raw_values[MESSAGE.runtime_id] = FILLED_RAW
+    run = _run(gate)
+    ((_, verdict),) = run.verdicts.values()
+    assert len(verdict.final_tokens) >= 2
+    assert dict(_out(run).verdict_tokens) == dict.fromkeys(verdict.final_tokens, 1)
+
+
 def test_a_proven_send_counts_no_verdict_token(tmp_path: Path) -> None:
     outcome = _out(_run(send_gate(tmp_path)))
     assert (outcome.verdict_tokens, outcome.verdict_mid_tokens) == ((), ())

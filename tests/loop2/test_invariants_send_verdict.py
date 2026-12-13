@@ -19,6 +19,7 @@ from steerai.loop2 import send_verdict as verdict_module
 from steerai.loop2._stub import PENDING
 from steerai.loop2.claims import EVIDENCE_ROLES, ClaimToken, CommitRecord, Sent, composer_digest
 from steerai.loop2.loop import PatternRead, RawValueRead
+from steerai.loop2.send_judge import judge_send
 from steerai.loop2.send_verdict import (
     INTERACTIVE,
     SendVerdict,
@@ -1319,6 +1320,92 @@ def test_a_guard_below_the_watchs_own_guard_is_a_wiring_fault() -> None:
             guard_ms=GUARD_MS - 1000,
             acted=SEND,
         )
+
+
+def test_a_guard_one_below_the_watchs_own_guard_is_a_wiring_fault() -> None:
+    """SV-06 at its boundary (tester A14): `MIN_GUARD_MS - 1` raises, `MIN_GUARD_MS` judges."""
+    hold = hold_on(AFTER)
+    kw = {"sent": SENT, "span": SPAN, "scope_document": (7, 1), "raw": EMPTIED, "acted": SEND}
+    patterns = identified(clear((7, 31)), AFTER)
+    with pytest.raises(ValueError, match="guard"):
+        send_verdict(RECORD, hold, patterns=patterns, guard_ms=GUARD_MS - 1, **kw)  # type: ignore[arg-type]  # the verdict's own keywords
+    assert send_verdict(RECORD, hold, patterns=patterns, guard_ms=GUARD_MS, **kw).proven  # type: ignore[arg-type]  # the verdict's own keywords
+
+
+def test_an_unread_raw_value_never_exempts_the_composer() -> None:
+    """[V2.172] (1) (tester A23): only a raw-empty value read lets the composer's placeholder
+    through; unread, the placeholder back on the final read is an extra effect."""
+    result = judge(hold_on(AFTER), raw=RawValueRead(None, None))
+    assert "extra_effect" in result.tokens
+    assert "extra_effect" not in judge(hold_on(AFTER)).tokens
+
+
+def test_a_value_read_whose_name_differs_only_once_folded_is_unread() -> None:
+    """[V2.196] (3) (tester A11): the identity check compares the raw name exactly, as the
+    snapshot holds it; a name equal only after folding is another read."""
+    folded = dataclasses.replace(EMPTIED, name="MESSAGE\u200b")
+    assert "composer_unreadable" in judge(hold_on(AFTER), raw=folded).tokens
+
+
+def test_a_token_seen_on_two_mid_reads_or_twice_on_the_final_is_filed_once() -> None:
+    """[V2.196] (3) (tester A19, A20): each origin lists a token once."""
+    banner = build(page(BUBBLE, BANNER, hint=HINT_BACK), taken_at=1.0)
+    again = dataclasses.replace(banner, taken_at=2.0)
+    hold = hold_on(AFTER, ("poll", poll_tier(banner), 1000), ("poll", poll_tier(again), 2000))
+    assert judge(hold).mid_tokens == ("extra_effect",)
+    other = dataclasses.replace(AFTER, hwnd=0x20)
+    final = judge(held(("full", full(other), GUARD_MS)))
+    assert final.final_tokens.count("window_changed") == 1
+
+
+def test_a_verdict_with_no_scope_document_is_filed_final() -> None:
+    """(tester A30): `no_scope` is the final read's."""
+    paned = build([(*r[:1], "Pane", *r[2:]) if r[1] == "Document" else r for r in page(BUBBLE)])
+    hold = held(("full", full(dataclasses.replace(paned, taken_at=5.0)), GUARD_MS))
+    result = send_verdict(
+        RECORD,
+        hold,
+        sent=SENT,
+        span=SPAN,
+        scope_document=None,
+        patterns={},
+        raw=EMPTIED,
+        guard_ms=GUARD_MS,
+        acted=SEND,
+    )
+    assert (result.tokens, result.final_tokens, result.mid_tokens) == (("no_scope",),) * 2 + ((),)
+
+
+def _secure(final: Snapshot, how: str) -> Snapshot:
+    if how == "flag":
+        elements = [dataclasses.replace(e, secure=e.runtime_id == FIELD) for e in final.elements]
+        return dataclasses.replace(final, elements=elements)
+    field = next(e for e in final.elements if e.runtime_id == FIELD)
+    return dataclasses.replace(final, unread_secure=frozenset({field.id}))
+
+
+@pytest.mark.parametrize("how", ["flag", "unread_secure"])
+def test_the_judge_never_reads_the_value_of_a_secure_field(how: str) -> None:
+    """[V2.172] (2) (tester A12): no value read is ever made on a secure field, or on one whose
+    secure flag was not read; the verdict then has the composer unread."""
+
+    def never(_element: Element) -> RawValueRead:
+        raise AssertionError("a value read on a secure field")
+
+    hold = hold_on(_secure(AFTER, how))
+    judged = judge_send(
+        RECORD,
+        hold,
+        sent=SENT,
+        span=SPAN,
+        acted=SEND,
+        scope_document=(7, 1),
+        read_raw_value=never,
+        read_pattern_facts=lambda _element: None,
+        interrupted=lambda: None,
+    )
+    assert judged.raw == RawValueRead(None, None)
+    assert "composer_unreadable" in judged.verdict.tokens
 
 
 # ---- [V2.188] SV-07, SV-08: the exemption is by id, role and folded name ----------------------
