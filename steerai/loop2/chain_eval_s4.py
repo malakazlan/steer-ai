@@ -170,7 +170,7 @@ def ledger_path_s4() -> Path:
 
 def _chosen(kind: RunKind, shapes: Sequence[Shape], units: CountedUnits) -> list[Shape]:
     held = kind == "held_out"
-    cut = kind == "counted" and units == "must_veto"
+    cut = units == "must_veto"  # `run` refuses a cut on any run but a counted one
     return [s for s in shapes if s.held_out == held and (not cut or s.cls == "must_veto")]
 
 
