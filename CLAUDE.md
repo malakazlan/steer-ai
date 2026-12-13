@@ -79,10 +79,18 @@ see "Folders").
 
 ## Project review agents (run in parallel)
 
-Three project skills in `.claude/skills/` with matching agents in `.claude/agents/`. For a new
-component or a change to the safety gate's core, dispatch them together on the feature packet and
-act only on their contracts. A small self-contained fix gets one principal pass plus CI; push
-non-blocking findings to issues instead of more review rounds; progress is measured by phases.
+Three project skills in `.claude/skills/` with matching agents in `.claude/agents/`. The working
+method is `docs/design/WORKFLOW.md`; progress is tracked in `docs/ROADMAP.md`, updated at every
+merge, paid run and plan change.
+
+- **Design first.** Each step has one design file in `docs/design/phases/`, reviewed once by the
+  principal before any code. It changes only when a measurement contradicts it.
+- **Safety path** (the gate, consent and asks, send and commit proof, the ledger): one review round
+  with all three agents in parallel, one fix batch, then the principal reads only the fix.
+- **Everything else:** one principal read of the diff plus CI. No hunter; a tester only when a
+  speed or cost number is claimed.
+- No second hunt and no second tester sign-off. What is left after the fix batch and does not
+  block goes to an issue, listed under its step in the roadmap.
 
 | Agent | Skill | Produces |
 |---|---|---|
@@ -90,8 +98,8 @@ non-blocking findings to issues instead of more review rounds; progress is measu
 | `edge-case-hunter` | `edge-case-hunting` | severity-sorted edge-case table with ids, triggers, expected behaviour, test type |
 | `tester` | `verifying-by-testing` | status report with red-first evidence, five-run repeat, measured budgets, verbatim gate output |
 
-Order when sequential: hunter → tester → principal. In parallel: all three on the packet, then the
-principal re-reviews with the other two reports attached. A REVISE verdict blocks the PR.
+A REVISE verdict blocks the PR until its numbered blocking changes are built; the principal then
+reads the fix only.
 
 ## Folders
 
