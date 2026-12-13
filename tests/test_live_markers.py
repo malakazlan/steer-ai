@@ -76,6 +76,10 @@ FAKED: frozenset[str] = frozenset(
         # constructed but never started (no hook installed, no input)
         "loop2/test_live_world_bracket.py::"
         "test_the_v2_platform_builds_its_monitor_in_the_bracket_mode_on_the_worlds_clock",
+        # 4c.5d D1: v1's raise rungs and the key read over a fake user32 and a captured send (no
+        # SendInput, no window raised, no key read)
+        "loop2/test_step4_live_reads.py::test_every_injected_event_in_the_raise_path_is_tagged",
+        "loop2/test_step4_live_reads.py::test_the_key_read_takes_the_high_bit_of_every_code",
         "session/test_answer_bracket_monitor.py::"
         "test_a_monitor_whose_hook_thread_is_not_running_refuses_a_bracket_typed",
         # [V2.193]: a HookMonitor refused at construction (no thread, no hook, no input)

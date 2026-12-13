@@ -324,6 +324,7 @@ class Classifier:
             return
         if proof is not None:
             self._steer(now, "keyboard", proof=proof)
+            self._own_after_close(extra)
             return
         if extra == V1_TAG:
             self._other_steer(now)
@@ -358,6 +359,8 @@ class Classifier:
             self._steer(now, "mouse", proof=proof)
             if message == WM_MOUSEMOVE:
                 self._reference = (x, y)
+            else:
+                self._own_after_close(extra)
             return
         if extra == V1_TAG:
             self._other_steer(now)
@@ -377,7 +380,7 @@ class Classifier:
         if moved:
             # the reference moves only with a counted move, so a slow drift still adds up
             self._reference = (x, y)
-            self._person(now, injected=False)
+            self._person(now, injected=False, since=False)  # [V2.210] (2): a bare move
         else:
             self._count("user")
 
@@ -611,14 +614,24 @@ class Classifier:
         self._last_kind = TAKEOVER
         self._since = TAKEOVER
 
-    def _person(self, now: float, *, injected: bool) -> None:
+    def _person(self, now: float, *, injected: bool, since: bool = True) -> None:
+        """`since`: the event counts as input since the answer ([V2.210] (2)); a bare move is
+        the person's last input (the idle rule) but never counted there."""
         if self._ask_depth > 0:
             self._count("answer")
             return
         self._count("injected_other" if injected else "user")
         self._last_user = now
         self._last_kind = TAKEOVER
-        if self._opened:
+        if self._opened and since:
+            self._since = TAKEOVER
+
+    def _own_after_close(self, extra: int) -> None:
+        """[V2.210] (2): after an answer bracket, an event carrying this run's tag that is not a
+        bare move (the caller passes no move) is counted: Steer sends nothing else between the
+        close and the raise. A probe's own event carries its own tag (never the run's), so it is
+        not."""
+        if self._opened and extra == self._extra_info:
             self._since = TAKEOVER
 
     def _other_steer(self, now: float) -> None:

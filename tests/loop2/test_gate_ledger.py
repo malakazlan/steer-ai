@@ -263,7 +263,12 @@ def test_a_failed_void_in_the_gate_dispatches_nothing_and_the_end_stands(
     script.request = request
     gate = GateRecordLedger(ledger, FACTS, _keys(ledger))
 
-    def takeover_then_break() -> InputClass:
+    reads: list[int] = []
+
+    def takeover_then_break() -> InputClass | None:
+        reads.append(1)
+        if len(reads) == 1:
+            return None  # [V2.210] (2): the read before the raise is clean
         _broken_writes(monkeypatch)  # the void right after this read fails
         return "takeover"
 
