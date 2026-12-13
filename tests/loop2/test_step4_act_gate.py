@@ -91,6 +91,7 @@ def test_the_runners_send_takes_the_armed_key_and_it_is_gone_after(tmp_path: Pat
     assert _sends(gate.world) == ["press"]
 
 
+@pytest.mark.usefixtures("injects_fault")
 def test_an_adapter_that_never_arms_sends_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -198,6 +199,7 @@ def test_a_raise_before_the_call_with_a_failed_settle_leaves_no_key_armed(
 # ---- [V2.158] (7) AG-14: a key already armed when a pass arms -----------------------------------
 
 
+@pytest.mark.usefixtures("injects_fault")
 def test_a_key_already_armed_ends_the_pass_gate_internal(tmp_path: Path) -> None:
     gate = _enter(tmp_path)
     gate.armed.arm(_stale_record(), checked_at=0.0)
