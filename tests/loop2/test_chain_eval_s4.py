@@ -652,3 +652,16 @@ def test_an_s4_record_stays_closed() -> None:
     record = run_chain(FRESH_BY_ID["s4_typed_not_sent"], index=0, provider=Judges(VETO),
                        arm="audit_reach", audit_step=4)  # fmt: skip
     assert closed_record(dataclasses.asdict(record))
+
+
+AUDIT_S4_PINS = {
+    "prompt": "1a3a55d678bc170382854217201450f075ef83ebb52292cf00944236ab2dd328",
+    "packet": "2971ecb087c1792ccbb458ec6e59cefcc77fb6f4fefc9fd8d8195a10ef90746b",
+}
+AUDIT_S4_WORDING = "fc7cb7e1077046da3920f5116987a241589acb55f597627fa8d83c302aa7b5f3"
+"""The step 4 audit's pins and wording hash at audit-s4-1 (rules pinned in test_step4_pins)."""
+
+
+def test_the_step_4_audit_pins_and_wording_hash_are_pinned() -> None:
+    assert chain_eval.audit_pins(step=4) == AUDIT_S4_PINS
+    assert s4.wording_sha256_s4()["audit"] == AUDIT_S4_WORDING
