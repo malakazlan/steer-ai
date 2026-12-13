@@ -901,16 +901,17 @@ AUDIT_S4_SUBSTITUTIONS: Final[Substitutions] = (
         "into or owned by one, and no param word is one the agent typed, acted on or "
         "submitted.\n"
         "- sent_text:appeared (proven=send_verdict): after the person said yes and the text "
-        "was sent, code watched the page for five seconds and saw the text appear as new "
-        "plain text beside earlier messages, nothing else on the page appear or change, and "
-        "the field left empty. It shows the text appeared on the page, not that anyone "
+        "was sent, code watched the page until the end of its hold and saw the text appear as "
+        "new plain text where earlier messages were, no other named element appear or change, "
+        "and the field left empty; it shows the text appeared on the page, not that anyone "
         "received it.\n",
     ),
 )
 """The audit rules' step 4 substitutions (audit-s4-1, step 4b): the meaning of the
 content_present proof line; it names no element ([V2.91] (c): page text never enters the
 audit). 4c.4d3 ([V2.172] (5), still audit-s4-1: nothing ran on it): the strict send verdict's
-line."""
+line, worded by [V2.196] (1): no number (the hold's length is provisional) and nothing the rule
+does not see (unnamed and vanished elements)."""
 AUDIT_RULES_S4: Final = _s4_rules(AUDIT_RULES, AUDIT_S4_SUBSTITUTIONS)
 
 
