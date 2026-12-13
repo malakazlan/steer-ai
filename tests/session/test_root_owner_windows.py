@@ -25,6 +25,7 @@ import threading
 import time
 from collections.abc import Iterator
 from ctypes import wintypes
+from functools import cache
 from typing import Any
 
 import pytest
@@ -65,6 +66,7 @@ for w in (owned, child):
 """Another process: a child window of the host and a popup owned by it, both created there."""
 
 
+@cache
 def _user32() -> Any:  # Any: a ctypes DLL's functions are attributes typed at runtime
     u = ctypes.WinDLL("user32", use_last_error=True)
     u.CreateWindowExW.argtypes = (
@@ -96,33 +98,31 @@ def _user32() -> Any:  # Any: a ctypes DLL's functions are attributes typed at r
     return u
 
 
-U = _user32()
-
-
 def _window(style: int, parent: int | None = None) -> int:
-    hwnd = U.CreateWindowExW(WS_EX_NOPARENTNOTIFY, "STATIC", "", style, 0, 0, 10, 10, parent,
-                             None, None, None)  # fmt: skip
+    hwnd = _user32().CreateWindowExW(
+        WS_EX_NOPARENTNOTIFY, "STATIC", "", style, 0, 0, 10, 10, parent, None, None, None
+    )
     assert hwnd, f"CreateWindowExW failed: {ctypes.get_last_error()}"
     return int(hwnd)
 
 
 def _root_owner(hwnd: int) -> int:
-    return int(U.GetAncestor(hwnd, GA_ROOTOWNER) or 0)
+    return int(_user32().GetAncestor(hwnd, GA_ROOTOWNER) or 0)
 
 
 def _pid(hwnd: int) -> tuple[int, int]:
     """(thread id returned, process id written into a variable preset to `SENTINEL`)."""
     pid = wintypes.DWORD(SENTINEL)
-    thread = int(U.GetWindowThreadProcessId(hwnd, ctypes.byref(pid)))
+    thread = int(_user32().GetWindowThreadProcessId(hwnd, ctypes.byref(pid)))
     return thread, int(pid.value)
 
 
 def _pump() -> None:
     """Our windows' thread answers messages sent across the attached queues while we wait."""
     msg = wintypes.MSG()
-    while U.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
-        U.TranslateMessage(ctypes.byref(msg))
-        U.DispatchMessageW(ctypes.byref(msg))
+    while _user32().PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
+        _user32().TranslateMessage(ctypes.byref(msg))
+        _user32().DispatchMessageW(ctypes.byref(msg))
 
 
 class _RealReads:
@@ -153,7 +153,7 @@ def host() -> Iterator[int]:
     try:
         yield hwnd
     finally:
-        U.DestroyWindow(hwnd)
+        _user32().DestroyWindow(hwnd)
 
 
 @pytest.fixture
@@ -206,8 +206,8 @@ def test_a_child_and_an_owned_popup_of_ours_have_our_window_as_root_owner(host: 
         assert _root_owner(child) == host
         assert _root_owner(owned) == host
     finally:
-        U.DestroyWindow(owned)
-        U.DestroyWindow(child)
+        _user32().DestroyWindow(owned)
+        _user32().DestroyWindow(child)
 
 
 def test_windows_another_process_created_read_as_it_but_root_to_our_window(
@@ -238,11 +238,11 @@ def test_a_failed_ancestor_read_is_null_and_a_failed_process_read_leaves_its_var
     """Microsoft Learn: GetAncestor returns NULL on failure and for the desktop window;
     GetWindowThreadProcessId returns 0 for an invalid handle and leaves the variable unchanged.
     Measured here as well, and the pure rule reads the NULL as unread."""
-    assert not U.IsWindow(NOT_A_WINDOW)
+    assert not _user32().IsWindow(NOT_A_WINDOW)
     ctypes.set_last_error(0)
     assert _root_owner(NOT_A_WINDOW) == 0
     assert ctypes.get_last_error() == ERROR_INVALID_WINDOW_HANDLE
-    assert _root_owner(int(U.GetDesktopWindow())) == 0
+    assert _root_owner(int(_user32().GetDesktopWindow())) == 0
     assert _pid(NOT_A_WINDOW) == (0, SENTINEL)
     reads = _RealReads(front=NOT_A_WINDOW, under=NOT_A_WINDOW)
     assert resolve_process(reads, NOT_A_WINDOW) is None
