@@ -1,6 +1,6 @@
 """B10, C4, X13 (packet 4c.5): the world's monitors carry the step 4 ask's answer bracket. The
 v2 platform builds the in-process monitor in the bracket mode, on the world's own clock (the one
-`Ports.clock` is), with no window reads until the ask-bracket probe; both monitors satisfy the
+`Ports.clock` is), with the live window reads (4c.5d D1); both monitors satisfy the
 world's `Monitor` protocol; and no world code opens a bracket yet."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import pytest
 
 from steerai.loop2 import live_world
 from steerai.loop2.live_world import Monitor, WindowsPlatform
+from steerai.session import window_reads
 from steerai.session.helper_monitor import HelperMonitor
 from steerai.session.monitor import HookMonitor
 
@@ -36,11 +37,15 @@ def test_the_v2_platform_builds_its_monitor_in_the_bracket_mode_on_the_worlds_cl
     def clock() -> float:
         return 0.0
 
+    user32 = object()
     monkeypatch.setattr(monitor_module, "HookMonitor", Recorded)
+    monkeypatch.setattr(window_reads, "load_user32", lambda: user32)
     WindowsPlatform().start_monitor("ctrl+alt+k", clock, 0x1234_5678, 1.05)
     assert built[0]["monotonic"] is clock, "C4: the stamps are on the clock the world passes"
     assert built[0]["answer_bracket"] is True
-    assert "window_reads" not in built[0], "the real reads come with the ask-bracket probe"
+    reads = built[0]["window_reads"]
+    assert isinstance(reads, window_reads.Win32WindowReads), "4c.5d D1: the live reads"
+    assert reads._u32 is user32
 
 
 @pytest.mark.parametrize("monitor", [HookMonitor, HelperMonitor])

@@ -508,7 +508,7 @@ def _void_fails(gate: Gate, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_failed_void_on_a_takeover_keeps_the_takeover(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    gate = _enter(tmp_path, inputs=["takeover"])
+    gate = _enter(tmp_path, inputs=[None, "takeover"])  # [V2.210] (2): clean before the raise
     _void_fails(gate, monkeypatch)
     outcome = _go(gate)
     assert _end(outcome) == ("stopped", "takeover")
@@ -910,7 +910,7 @@ def test_a_skipped_result_on_the_gated_path_is_not_delivered(tmp_path: Path) -> 
 
 
 def test_an_interruption_after_the_write_ahead_voids_the_written_record(tmp_path: Path) -> None:
-    gate = _enter(tmp_path, inputs=[PortInterrupted("killed", sent=False)])
+    gate = _enter(tmp_path, inputs=[None, PortInterrupted("killed", sent=False)])  # [V2.210]
     outcome = _go(gate)
     assert _end(outcome) == ("stopped", "killed")
     assert _sends(gate.world) == []
@@ -1212,3 +1212,15 @@ def test_an_ask_port_that_answers_a_bare_or_short_yes_dispatches_nothing(
     assert _end(outcome) == ("paused", "unanswered")
     gate.ledger.inner.close()
     assert on_disk(tmp_path) == []
+
+
+def test_an_interruption_at_the_read_before_the_raise_writes_nothing(tmp_path: Path) -> None:
+    """[V2.210] (2): the read before the raise comes before the write-ahead: a kill there ends the
+    task with nothing written and nothing sent."""
+    gate = _enter(tmp_path, inputs=[PortInterrupted("killed", sent=False)])
+    outcome = _go(gate)
+    assert _end(outcome) == ("stopped", "killed")
+    assert _sends(gate.world) == []
+    gate.ledger.inner.close()
+    assert _closed(tmp_path) == []
+    assert isinstance(_restart(tmp_path), V2Ledger)

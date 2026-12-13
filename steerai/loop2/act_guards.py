@@ -106,6 +106,9 @@ class InputGuard:
         self._idle_read_at: float | None = None
         """HH-09: on the gap clock, when the idle rule last passed: the act port's check
         (`idle_checked`) or the guard's own re-read. None: never, so the next send re-reads."""
+        self._gate: Callable[[float], bool] | None = None
+        """C3, [V2.180] Q4: inside a gated act (`gated`), whether the person's last input came at
+        or after the gate's last check (`GateKeys.input_after_check`); None: ungated."""
 
     # ---- the act port's arming -----------------------------------------------------------------
 
@@ -121,6 +124,19 @@ class InputGuard:
             yield
         finally:
             self._armed = None
+
+    def gated(self, after: Callable[[float], bool]) -> AbstractContextManager[None]:
+        """C3, [V2.163], [V2.180] Q4: inside this block (one R2 or R3 act at step 4) every send
+        judges input since the gate's last check (`after`), never the rolling `IDLE_S` window."""
+        return self._gated(after)
+
+    @contextmanager
+    def _gated(self, after: Callable[[float], bool]) -> Iterator[None]:
+        self._gate = after
+        try:
+            yield
+        finally:
+            self._gate = None
 
     # ---- the checks ------------------------------------------------------------------------------
 
@@ -155,9 +171,24 @@ class InputGuard:
             self._idle_read_at = read_at
         raise RefusalError(ErrorCode.GATE_PENDING_USER, self._takeover_token())
 
+    def _since_check(self) -> None:
+        """Before every send: ungated (step 3, and R0/R1 at step 4) the unchanged rolling rule
+        (`_fresh_idle`); gated, any input at or after the gate's last check refuses, and so does
+        a last input that cannot be read (deterministic: no window, no re-read timing)."""
+        after = self._gate
+        if after is None:
+            self._fresh_idle()
+            return
+        try:
+            last = self._last_input()
+        except Exception as exc:  # HM-15: an unread rule refuses, never raises
+            raise RefusalError(ErrorCode.GATE_BLOCKED, "idle_unread") from exc
+        if after(last):
+            raise RefusalError(ErrorCode.GATE_PENDING_USER, self._takeover_token())
+
     def _keyboard(self) -> None:
         self._switch()
-        self._fresh_idle()
+        self._since_check()
         if self._armed is None:
             raise RefusalError(ErrorCode.GATE_BLOCKED, "not_armed")
         if self._last_input() > self._act_started:
@@ -179,19 +210,19 @@ class InputGuard:
         refused as v1's own acquire refuses (an OSError: v1's `foreground_refused`), with
         nothing sent."""
         self._switch()
-        self._fresh_idle()
+        self._since_check()
         if self._inner.foreground_hwnd() != hwnd:
             raise OSError("not_in_front")
         return "already"
 
     def move_cursor(self, x: int, y: int) -> None:
         self._switch()
-        self._fresh_idle()
+        self._since_check()
         self._inner.move_cursor(x, y)
 
     def click_at(self, x: int, y: int) -> None:
         self._switch()
-        self._fresh_idle()
+        self._since_check()
         self._inner.click_at(x, y)
         self._last_click = self._clock()
 
@@ -337,6 +368,10 @@ class GuardDesk:
         """#383 blocker 2: the act port's idle check passed; the guard times its re-read from
         here."""
         self._guard.idle_checked()
+
+    def gated(self, after: Callable[[float], bool]) -> AbstractContextManager[None]:
+        """C3: the guard judges input since the gate's last check for this block."""
+        return self._guard.gated(after)
 
 
 class ToggleGuard(UiaBindings):

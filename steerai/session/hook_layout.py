@@ -118,6 +118,9 @@ ERROR_MAP: Final = 5
 ERROR_INTERNAL: Final = 6
 """Any other exception in a start step or the loop: the helper has no stderr, so this code is its
 only report (the accepted standard-handles deviation)."""
+ERROR_DPI: Final = 7
+"""4c.5d D1, [V2.193] AB-14: the helper could not be made Per-Monitor-V2 DPI aware before its
+hooks (the window under a hook's per-monitor-aware point would be misread): nothing is hooked."""
 
 KIND_TAKEOVER: Final = 0
 KIND_OTHER_STEER: Final = 1

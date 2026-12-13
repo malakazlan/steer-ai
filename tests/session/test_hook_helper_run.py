@@ -24,9 +24,10 @@ from steerai.session.helper_core import (
     parse_helper_argv,
     write_config,
 )
-from steerai.session.hook_classifier import LLKHF_INJECTED, LLKHF_UP
+from steerai.session.hook_classifier import LLKHF_INJECTED, LLKHF_UP, WindowReads
 from steerai.session.hook_helper import HelperStepError, run_helper
 from steerai.session.hook_layout import (
+    ERROR_DPI,
     ERROR_HOOKS,
     ERROR_HOTKEY,
     ERROR_INTERNAL,
@@ -49,6 +50,25 @@ HANDLES = HelperHandles(config=11, status=12, quit=13, wake=14, parent=15)
 RUN_TAG = 0x1234_5678
 PT = 0x3333_0001
 PROBE = 0x0E
+
+
+class _NoWindows:
+    """`WindowReads` that read nothing (every read unread)."""
+
+    def foreground(self) -> int | None:
+        return None
+
+    def window_at(self, x: int, y: int) -> int | None:
+        del x, y
+        return None
+
+    def root_owner(self, window: int) -> int | None:
+        del window
+        return None
+
+    def process_of(self, window: int) -> int | None:
+        del window
+        return None
 
 
 def _argv() -> list[str]:
@@ -74,6 +94,7 @@ class FakePlatform:
     terminated: list[int] = field(default_factory=list)
     end_results: list[bool] = field(default_factory=list)
     """What each `TerminateProcess` returns, in order; True once these run out."""
+    reads: WindowReads = field(default_factory=_NoWindows)
 
     def __post_init__(self) -> None:
         write_config(
@@ -126,6 +147,13 @@ class FakePlatform:
     def set_ws_floor(self) -> bool:
         self.calls.append("ws_floor")
         return True
+
+    def dpi_aware(self) -> None:
+        self._step("dpi_aware")
+
+    def window_reads(self) -> WindowReads:
+        self.calls.append("window_reads")
+        return self.reads
 
     def settle_gc(self) -> None:
         self.calls.append("gc")
@@ -204,6 +232,7 @@ def test_ready_is_published_and_steer_woken_before_the_loop() -> None:
     ("step", "code"),
     [
         ("map_config", ERROR_MAP),
+        ("dpi_aware", ERROR_DPI),
         ("install_hooks", ERROR_HOOKS),
         ("register_hotkey", ERROR_HOTKEY),
         ("wait", ERROR_LOOP),
@@ -358,3 +387,50 @@ def test_the_windows_end_of_steer_reports_terminate_process_result() -> None:
     platform._k32 = SimpleNamespace(TerminateProcess=lambda *_: results.pop(0))
     assert platform.terminate_parent(7) is False
     assert platform.terminate_parent(7) is True
+
+
+# ---- 4c.5d D1: Per-Monitor-V2 before the hooks, and the live reads at the edge ------------------
+
+
+def test_the_helper_is_per_monitor_v2_before_its_hot_key_and_hooks() -> None:
+    """[V2.193] AB-14: the window under a hook's per-monitor-aware point is read right only by a
+    Per-Monitor-V2 process, so the context is set before any window, hot key or hook."""
+    p = FakePlatform()
+    assert run_helper(_argv(), p) == EXIT_OK
+    assert p.calls.index("dpi_aware") < p.calls.index("register_hotkey")
+    assert p.calls.index("dpi_aware") < p.calls.index("install_hooks")
+
+
+def test_a_helper_that_cannot_be_per_monitor_v2_hooks_nothing() -> None:
+    p = FakePlatform(fail="dpi_aware")
+    assert run_helper(_argv(), p) == EXIT_FAILED
+    assert (_status(p).get("state"), _status(p).get("error")) == (STATE_FAILED, ERROR_DPI)
+    assert "register_hotkey" not in p.calls
+    assert "install_hooks" not in p.calls
+    assert p.calls[-1] == "release"
+
+
+def test_the_helpers_core_reads_the_platforms_windows_in_a_bracket() -> None:
+    """The core gets the platform's reads: inside an open bracket a key reads the foreground."""
+    from steerai.session.hook_layout import pack_ask_bracket  # noqa: PLC0415 - this test only
+
+    class Spy(_NoWindows):
+        def __init__(self) -> None:
+            self.asked: list[str] = []
+
+        def foreground(self) -> int | None:
+            self.asked.append("foreground")
+            return None
+
+    p = FakePlatform(waits=["input", "quit"], reads=Spy())
+    config_words(memoryview(p.config_buf)).set("ask_bracket", pack_ask_bracket(1, 4321))
+    original = p.pump
+
+    def pump() -> Iterator[str]:
+        assert p.keyboard is not None
+        p.keyboard(flags=0, extra=0, vk=0x41, event_ms=p.tick())
+        yield from original()
+
+    p.pump = pump  # type: ignore[method-assign]  # a person's key during the pump
+    assert run_helper(_argv(), p) == EXIT_OK
+    assert p.reads.asked == ["foreground"]  # type: ignore[attr-defined]  # the Spy
