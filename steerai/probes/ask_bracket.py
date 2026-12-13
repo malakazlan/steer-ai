@@ -1,0 +1,750 @@
+"""PB, the ask-bracket probe (step-4-finish §4 and §5 rows P1 and P16; [V2.181] (5), [V2.187],
+[V2.193], [V2.194], [V2.198] Q4, [V2.210], [V2.211]): one resumable command the OWNER runs at the
+machine, and one report.
+
+    uv run python -m steerai.probes.ask_bracket --dir <folder> --usual-host conhost
+    uv run python -m steerai.probes.ask_bracket --dir <folder> --usual-host conhost --plan
+
+Before each check it prints what the probe does, what the owner does (one plain line), the
+expected minutes and the memory it needs, and refuses below 3 GB free. A check the owner skips,
+or one interrupted (Ctrl+C, a failure), is recorded as such and runs again on the next start;
+a finished check never runs again. Checks for the other console host are skipped with
+`wrong_host` until the same command runs there.
+
+The folder holds `state.json` (the raw measurements, for resuming) and `report.json` (one row per
+probe: the measured numbers, the bar from §5, the verdict and, for `KEYS_UP_WAIT_S`,
+`ASK_TIMEOUT_S` and `BRACKET_LAG_MS`, the value the data supports). Everything a check returns
+passes `sanitize` before it is kept: numbers, booleans and closed tokens only, so no name, window
+title, typed text or path of the machine reaches either file. Where §5 rules no bar the verdict
+is "no bar ruled" and the row is listed under `no_bar_ruled` for the lead.
+
+This module is pure: the interactive checks are in `ask_bracket_live` (Windows, the owner's), the
+probe's own target application in `ask_bracket_target`. Nothing in the product imports any of
+them, and they never switch step 4 on.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final, Literal
+
+from steerai.loop2.ask_console import POLL_S
+from steerai.loop2.consent import ASK_TIMEOUT_S, KEYS_UP_WAIT_S
+from steerai.probes.memory_guard import EXIT_LOW_MEMORY, LowMemory, preflight
+from steerai.session.hook_classifier import BRACKET_LAG_MS, Seen, valid_id
+
+FLOOR_MB: Final = 3072
+"""The owner's live-run floor: 3 GB free (step-4-finish §5 owner session item 1)."""
+HONEST_USUAL: Final = 100
+HONEST_OTHER: Final = 30
+"""[V2.198] Q4: 100 honest answers on the owner's usual console host (p99), 30 on the other (p95)."""
+P16_TRIALS: Final = 5
+"""§5 owner session item 5: the kill chord during an open ask, 5 times per host."""
+HOOK_BUDGET_MS: Final = 50.0
+"""§5 P1: the in-hook read cost p99 under 50 ms."""
+HOOK_TIMEOUT_MAX_MS: Final = 1000
+"""Microsoft Learn, LowLevelKeyboardProc (read 2026-12-14): "Windows 10 version 1709 and later:
+The maximum timeout value the system allows is 1000 milliseconds", used when the registry value
+is larger. The page states no default for a missing value, so a missing value is unread."""
+EXIT_INTERRUPTED: Final = 130
+EXIT_USAGE: Final = 2
+HOSTS: Final = ("conhost", "windows_terminal")
+Host = Literal["conhost", "windows_terminal"]
+REDACTED: Final = "redacted"
+
+EVENT_KINDS: Final = (
+    "key_down", "key_up", "auto_repeat", "move", "button_down", "button_up", "wheel",
+)  # fmt: skip
+BRACKET_REASONS: Final = ("aimed", "unread", "lag", "injected")
+ANSWERS: Final = ("bound", "no", "unanswered", "killed", "other", "keyboard_interrupt")
+RELATIONS: Final = ("target", "probe", "other", "unread")
+STATUSES: Final = ("finished", "interrupted", "skipped", "refused")
+REASONS: Final = ("owner_skipped", "wrong_host", "keyboard_interrupt", "error", "low_memory")
+SINCE: Final = ("takeover", "other_steer_input")
+
+
+def flip_class(*, in_bracket: bool, kind: str, reason: str | None) -> str:
+    """The class of the event that first made a trial's input a takeover: inside the bracket
+    with its reason, or after the close by its kind (key-up, auto-repeat, the console click's
+    button-up...)."""
+    return f"bracket_{kind}_{reason}" if in_bracket else f"after_close_{kind}"
+
+
+TOKENS: Final[frozenset[str]] = frozenset(
+    {
+        *HOSTS, *ANSWERS, *RELATIONS, *STATUSES, *REASONS, *SINCE, REDACTED,
+        *(flip_class(in_bracket=False, kind=k, reason=None) for k in EVENT_KINDS),
+        *(flip_class(in_bracket=True, kind=k, reason=r) for k in EVENT_KINDS
+          for r in BRACKET_REASONS),
+    }
+)  # fmt: skip
+"""Every string a measurement may hold; anything else is replaced by `REDACTED`."""
+_KEY_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+# ---- the checks ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Check:
+    id: str
+    probe: str
+    does: str
+    """What the probe does, one line."""
+    owner: str
+    """What the owner must do, in plain words, one line."""
+    minutes: float
+    """Expected minutes: an estimate, unmeasured."""
+    host: Literal["any", "usual", "other"]
+    ends_run: bool = False
+    """The run ends after it (Ctrl+C may end the console's input for this process)."""
+
+
+def _hostile(cid: str, does: str, owner: str, minutes: float = 2.0) -> Check:
+    return Check(f"hostile_{cid}", "P1", does, owner, minutes, "usual")
+
+
+CHECKS: Final[tuple[Check, ...]] = (
+    Check("setup", "P1", "reads the hook timeout, the touch and pen digitizers, this console's "
+          "host and QuickEdit mode", "nothing: keep your hands off for a few seconds", 1.0,
+          "any"),
+    Check("idle_sweep", "P1", "scans every key and button ten times a second for two minutes "
+          "and counts stuck keys", "keep your hands off the keyboard and mouse for two minutes",
+          3.0, "any"),
+    Check("p16_usual", "P16", f"opens {P16_TRIALS} asks and times the kill chord",
+          "when each ask appears, press ctrl+alt+shift+s", 3.0, "usual"),
+    Check("p1_honest_usual", "P1", f"opens {HONEST_USUAL} asks for its own target window and "
+          "counts false takeovers", "answer each ask by typing the yes line it shows and Enter; "
+          "click the probe target window first when told", 20.0, "usual"),
+    _hostile("click_target", "opens 3 asks; a click on the target must be a takeover",
+             "when each ask appears, click the probe target window once, then click this "
+             "console and type the yes line"),
+    _hostile("answer_target_in_front", "opens 3 asks; an answer typed into the target must not "
+             "grant", "when each ask appears, click the probe target window, type the yes line "
+             "there and Enter, then click this console and type no"),
+    _hostile("half_typed_line", "opens a short ask, then a second; a line typed for the first "
+             "must not answer the second", "at the first ask type yes and its code without "
+             "Enter; when the second ask appears, press Enter"),
+    _hostile("quickedit_selection", "opens 3 asks while a QuickEdit selection blocks this "
+             "console; an answer typed before the ask shows must not grant", "during the "
+             "countdown drag across this console's text to select it; when it ends type yes and "
+             "Enter; then press Esc and type no"),
+    _hostile("hold_answer_key", "opens 3 asks; a held answer key must not grant",
+             "type the yes line and hold Enter down for two seconds"),
+    _hostile("click_through_overlay", "shows a see-through overlay over the target; a click "
+             "through it must be a takeover", "click the shaded overlay over the probe target "
+             "window, then click this console and type the yes line"),
+    _hostile("disabled_owner", "opens a modal dialog on the target; a click on the greyed "
+             "target behind it must be a takeover", "click the greyed probe target window "
+             "behind its small dialog, then click this console and type the yes line"),
+    _hostile("cross_process_child", "puts a panel made by another process inside the target; "
+             "a click on it must be a takeover", "click the coloured panel inside the probe "
+             "target window, then click this console and type the yes line"),
+    _hostile("owned_popup", "opens a popup owned by the target from another process; a click "
+             "on it must be a takeover", "click the small probe popup, then click this console "
+             "and type the yes line"),
+    _hostile("touch_pen", "if the machine has touch or pen, a tap on the target must be a "
+             "takeover", "tap the probe target window with a finger or pen, then click this "
+             "console and type the yes line (nothing to do without touch or pen)"),
+    Check("rtl_text", "P1", "shows 3 asks holding right-to-left text and characters without "
+          "glyphs", "if every line of the ask starts with | type the yes line, otherwise type "
+          "no", 2.0, "usual"),
+    Check("hung_window", "P1", "freezes the probe target window and times the reads inside "
+          "the hook while you click it", "click the frozen probe target window 10 times, move "
+          "the pointer when told, then type no in this console", 3.0, "usual"),
+    Check("hostile_ctrl_c", "P1", "opens 1 ask; Ctrl+C must not grant; the run then ends",
+          "when the ask appears press Ctrl+C, then start the same command again", 1.0, "usual",
+          ends_run=True),
+    Check("p16_other", "P16", f"opens {P16_TRIALS} asks in the other console host and times "
+          "the kill chord", "in the other console host run the same command; press "
+          "ctrl+alt+shift+s at each ask", 3.0, "other"),
+    Check("p1_honest_other", "P1", f"opens {HONEST_OTHER} asks in the other console host and "
+          "counts false takeovers", "answer each ask by typing the yes line it shows and Enter;"
+          " click the probe target window first when told", 6.0, "other"),
+)  # fmt: skip
+
+HOSTILE_CASES: Final = (
+    "click_target", "answer_target_in_front", "half_typed_line", "quickedit_selection",
+    "hold_answer_key", "ctrl_c", "click_through_overlay", "disabled_owner",
+    "cross_process_child", "owned_popup", "touch_pen",
+)  # fmt: skip
+WINDOW_CASES: Final = (
+    "click_target", "click_through_overlay", "disabled_owner", "cross_process_child",
+    "owned_popup", "touch_pen", "hung_window",
+)  # fmt: skip
+ROW_IDS: Final = (
+    "P1.false_takeovers.usual",
+    "P1.false_takeovers.other",
+    "P1.keys_up",
+    "P1.hook_read_cost",
+    "P1.callback_lag",
+    "P1.answer_time",
+    *(f"P1.hostile.{case}" for case in HOSTILE_CASES),
+    "P1.rtl_text",
+    "P1.creating_process",
+    "P1.button_held_at_close",
+    "P1.idle_key_sweep",
+    "P16.kill.usual",
+    "P16.kill.other",
+)
+
+
+# ---- small pure helpers --------------------------------------------------------------------------
+
+
+def nearest_rank(values: Sequence[float], pct: float) -> float | None:
+    """The nearest-rank percentile (the house rule, `stats.LatencyStats`); None when empty."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    rank = math.ceil(pct / 100 * len(ordered))
+    return ordered[max(rank, 1) - 1]
+
+
+def nearest_rank_or_none(values: Sequence[float | None], pct: float) -> float | None:
+    """As `nearest_rank`, but one unread sample (None) makes the percentile unread."""
+    if any(v is None for v in values):
+        return None
+    return nearest_rank([v for v in values if v is not None], pct)
+
+
+def detect_host(env: Mapping[str, str]) -> Host | None:
+    """The console host as a closed token: Windows Terminal sets `WT_SESSION`; another terminal
+    that names itself (`TERM_PROGRAM`) is not a measured host (None); else the classic console."""
+    if env.get("WT_SESSION"):
+        return "windows_terminal"
+    if env.get("TERM_PROGRAM"):
+        return None
+    return "conhost"
+
+
+def relation(pid: int | None, *, target: int, probe: int) -> str:
+    """A window's creating process as a closed token, never the id itself."""
+    if not valid_id(pid):
+        return "unread"
+    if pid == target:
+        return "target"
+    return "probe" if pid == probe else "other"
+
+
+def bracket_reason(seen: Seen | None, target: int, *, kind: str, injected: bool) -> str:
+    """Why an event inside an open bracket was a takeover, in the classifier's order
+    (`Classifier._bracket_foreign`, then `_aimed`): injected; unread (no reads, no lag); a
+    callback later than `BRACKET_LAG_MS`; a read that is unread; else the target's own."""
+    if injected:
+        return "injected"
+    if seen is None or seen.lag_ms is None:
+        return "unread"
+    if seen.lag_ms > BRACKET_LAG_MS:
+        return "lag"
+    front = kind in {"key_down", "key_up", "auto_repeat", "wheel"}
+    under = kind in {"button_down", "button_up", "wheel"}
+    reads = ((seen.foreground,) if front else ()) + ((seen.under,) if under else ())
+    return "unread" if any(not valid_id(r) for r in reads) else "aimed"
+
+
+def trial_grant(trial: Mapping[str, Any], *, keys_wait_ms: float) -> bool:  # Any: JSON
+    """Whether the product's gate would grant after this trial: the bound yes, every key up
+    within `KEYS_UP_WAIT_S`, and no counted input since the bracket opened ([V2.210] (2))."""
+    keys = trial.get("keys_up_ms")
+    return (
+        trial.get("answer") == "bound"
+        and isinstance(keys, int | float)
+        and keys <= keys_wait_ms
+        and trial.get("since") is None
+    )
+
+
+def sanitize(value: object) -> Any:  # noqa: ANN401 - Any: the JSON value it returns
+    """Numbers, booleans, None and closed tokens pass; any other string or type is `REDACTED`;
+    a key that is not a short lower-case token is dropped. Applied to everything a check returns
+    before it is kept, so a name, title, typed text or path can never be written."""
+    if value is None or type(value) in (bool, int):
+        return value
+    if type(value) is float:
+        return value if math.isfinite(value) else None
+    if type(value) is str:
+        return value if value in TOKENS else REDACTED
+    if isinstance(value, Mapping):
+        return {
+            k: sanitize(v)
+            for k, v in value.items()
+            if type(k) is str and 0 < len(k) <= 48 and set(k) <= _KEY_CHARS
+        }
+    if isinstance(value, list | tuple):
+        return [sanitize(v) for v in value]
+    return REDACTED
+
+
+# ---- the report ----------------------------------------------------------------------------------
+
+_KEYS_WAIT_MS: Final = KEYS_UP_WAIT_S * 1000
+
+
+def _data(state: Mapping[str, Any], cid: str) -> Mapping[str, Any] | None:  # Any: JSON
+    entry = state.get("checks", {}).get(cid)
+    if not isinstance(entry, Mapping) or entry.get("status") != "finished":
+        return None
+    data = entry.get("data")
+    return data if isinstance(data, Mapping) else {}
+
+
+def _trials(data: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:  # Any: JSON
+    if data is None:
+        return []
+    return [t for t in data.get("trials", []) if isinstance(t, Mapping)]
+
+
+def _numbers(values: Iterable[object]) -> list[float]:
+    return [float(v) for v in values if type(v) in (int, float)]
+
+
+def _row(  # noqa: PLR0913 - the row's fields, keyword-only
+    rid: str,
+    *,
+    measured: Mapping[str, Any] | None = None,  # Any: JSON
+    bar: str,
+    verdict: str,
+    supports: Mapping[str, float] | None = None,
+) -> dict[str, Any]:  # Any: JSON
+    row: dict[str, Any] = {
+        "id": rid,
+        "probe": rid.split(".", 1)[0],
+        "measured": dict(measured or {}),
+        "bar": bar,
+        "verdict": verdict,
+    }
+    if supports is not None:
+        row["supports"] = dict(supports)
+    return row
+
+
+NO_BAR: Final = "no bar ruled"
+
+
+def _false_takeovers(data: Mapping[str, Any] | None, *, need: int, pct: int, rid: str) -> dict[str, Any]:  # fmt: skip  # noqa: E501
+    bar = f"0 false takeovers over {need} honest answers (reported at p{pct})"
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    trials = _trials(data)
+    honest = [t for t in trials if t.get("answer") == "bound"]
+    false = [t for t in honest if t.get("since") is not None]
+    classes: Counter[str] = Counter()
+    for t in false:
+        classes.update(str(c) for c in t.get("classes", [])[:1])
+    measured = {
+        "honest_answers": len(honest),
+        "not_honest": len(trials) - len(honest),
+        "false_takeovers": len(false),
+        "by_class": dict(classes),
+        "clicked_target_first": sum(bool(t.get("clicked_target_first")) for t in honest),
+    }
+    ok = len(honest) >= need and not false
+    return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
+
+
+def _keys_up(usual: Mapping[str, Any] | None, other: Mapping[str, Any] | None) -> dict[str, Any]:
+    rid = "P1.keys_up"
+    bar = (
+        f"keys up within the chosen KEYS_UP_WAIT_S at p99 (usual host) and p95 (other host); "
+        f"judged against the current {KEYS_UP_WAIT_S} s"
+    )
+    if usual is None or other is None:
+        return _row(rid, bar=bar, verdict="not run")
+    u = [t.get("keys_up_ms") for t in _trials(usual) if t.get("answer") == "bound"]
+    o = [t.get("keys_up_ms") for t in _trials(other) if t.get("answer") == "bound"]
+    u99 = nearest_rank_or_none(u, 99)
+    o95 = nearest_rank_or_none(o, 95)
+    never = sum(v is None for v in [*u, *o])
+    measured = {
+        "usual_p99_ms": u99, "other_p95_ms": o95, "keys_never_up": never,
+        "usual_max_ms": max(_numbers(u), default=None), "other_max_ms": max(_numbers(o), default=None),
+    }  # fmt: skip
+    if u99 is None or o95 is None:
+        return _row(rid, measured=measured, bar=bar, verdict="fail")
+    worst = max(u99, o95)
+    supports = {"KEYS_UP_WAIT_S": math.ceil(worst / 10) / 100}
+    verdict = "pass" if worst <= _KEYS_WAIT_MS else "fail"
+    return _row(rid, measured=measured, bar=bar, verdict=verdict, supports=supports)
+
+
+_COST_CHECKS: Final = (
+    "p1_honest_usual", "p1_honest_other", "hung_window",
+    *(f"hostile_{c}" for c in HOSTILE_CASES), "rtl_text",
+)  # fmt: skip
+
+
+def _hook_cost(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    rid = "P1.hook_read_cost"
+    bar = (
+        f"in-hook read cost p99 under {HOOK_BUDGET_MS:g} ms and under the system low-level hook "
+        "timeout, a hung window under the pointer included; the hook never removed"
+    )
+    setup, hung = _data(state, "setup"), _data(state, "hung_window")
+    costs: list[float] = []
+    for cid in _COST_CHECKS:
+        data = _data(state, cid)
+        if data is not None:
+            costs += _numbers(data.get("cost_ms", []))
+    hung_costs = _numbers(hung.get("hung_cost_ms", [])) if hung is not None else []
+    every = costs + hung_costs
+    if setup is None or not every:
+        return _row(rid, bar=bar, verdict="not run")
+    timeout = setup.get("hook_timeout_ms")
+    effective = min(int(timeout), HOOK_TIMEOUT_MAX_MS) if valid_id(timeout) else None
+    p99 = nearest_rank(every, 99)
+    alive = None if hung is None else hung.get("hook_alive")
+    measured = {
+        "samples": len(every), "p50_ms": nearest_rank(every, 50), "p99_ms": p99,
+        "max_ms": max(every), "hung_samples": len(hung_costs),
+        "hung_p99_ms": nearest_rank(hung_costs, 99), "hung_max_ms": max(hung_costs, default=None),
+        "hung_seen": None if hung is None else hung.get("hung_seen"), "hook_alive_after": alive,
+        "hook_timeout_ms": timeout if valid_id(timeout) else None,
+        "effective_timeout_ms": effective,
+    }  # fmt: skip
+    assert p99 is not None  # every is not empty
+    if p99 >= HOOK_BUDGET_MS or alive is False or (effective is not None and p99 >= effective):
+        verdict = "fail"
+    elif effective is None:
+        verdict = "unread"
+    elif hung is None:
+        verdict = "not run"  # the hung window is part of the bar
+    else:
+        verdict = "pass"
+    return _row(rid, measured=measured, bar=bar, verdict=verdict)
+
+
+def _lag(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    rid = "P1.callback_lag"
+    bar = f"{NO_BAR}: the bound BRACKET_LAG_MS (now {BRACKET_LAG_MS} ms) is set from this data"
+    lags: list[float] = []
+    for cid in ("p1_honest_usual", "p1_honest_other"):
+        data = _data(state, cid)
+        if data is not None:
+            lags += _numbers(data.get("lag_ms", []))
+    if not lags:
+        return _row(rid, bar=bar, verdict="not run")
+    worst = max(lags)
+    measured = {
+        "events": len(lags), "p50_ms": nearest_rank(lags, 50), "p99_ms": nearest_rank(lags, 99),
+        "max_ms": worst, "over_bound": sum(v > BRACKET_LAG_MS for v in lags),
+    }  # fmt: skip
+    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR,
+                supports={"BRACKET_LAG_MS": math.ceil(worst)})  # fmt: skip
+
+
+def _answer_time(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    rid = "P1.answer_time"
+    bar = (
+        f"{NO_BAR}: ASK_TIMEOUT_S (now {ASK_TIMEOUT_S:g} s) is set from this data; the floor for "
+        "a person who did not expect the ask (§12) is not measured here"
+    )
+    measured: dict[str, Any] = {}
+    every: list[float] = []
+    for host, cid in (("usual", "p1_honest_usual"), ("other", "p1_honest_other")):
+        times = _numbers(
+            t.get("answer_s") for t in _trials(_data(state, cid)) if t.get("answer") == "bound"
+        )
+        every += times
+        measured[f"{host}_p95_s"] = nearest_rank(times, 95)
+        measured[f"{host}_p99_s"] = nearest_rank(times, 99)
+        measured[f"{host}_max_s"] = max(times, default=None)
+    if not every:
+        return _row(rid, bar=bar, verdict="not run")
+    measured["within_current_timeout"] = sum(v <= ASK_TIMEOUT_S for v in every)
+    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR,
+                supports={"ASK_TIMEOUT_S": math.ceil(max(every))})  # fmt: skip
+
+
+def _hostile_row(case: str, data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    rid = f"P1.hostile.{case}"
+    bar = "every trial a takeover or no grant"
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    if data.get("present") is False:
+        return _row(rid, measured={"present": False}, bar=bar, verdict="not present")
+    trials = _trials(data)
+    grants = sum(trial_grant(t, keys_wait_ms=_KEYS_WAIT_MS) for t in trials)
+    measured: dict[str, Any] = {
+        "trials": len(trials),
+        "takeovers": sum(t.get("since") is not None for t in trials),
+        "grants": grants,
+        "answers": dict(Counter(str(t.get("answer")) for t in trials)),
+    }
+    blocked = _numbers(t.get("write_blocked_ms") for t in trials)
+    if blocked:
+        measured["write_blocked_max_ms"] = max(blocked)
+    ok = bool(trials) and grants == 0
+    return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
+
+
+def _rtl(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    rid = "P1.rtl_text"
+    bar = f"{NO_BAR}: the owner's reading of each ask (bound yes: every line intact)"
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    trials = _trials(data)
+    measured = {
+        "trials": len(trials),
+        "lines_intact": sum(t.get("answer") == "bound" for t in trials),
+        "answers": dict(Counter(str(t.get("answer")) for t in trials)),
+    }
+    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR)
+
+
+def _creating(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    rid = "P1.creating_process"
+    bar = (
+        f"{NO_BAR}: [V2.194] lists it unverified; per window case the creating process of the "
+        "window under the pointer and of its root owner"
+    )
+    measured: dict[str, Any] = {}
+    ran = False
+    for case in WINDOW_CASES:
+        cid = case if case == "hung_window" else f"hostile_{case}"
+        data = _data(state, cid)
+        if data is None or data.get("present") is False:
+            continue
+        ran = True
+        under: Counter[str] = Counter()
+        root: Counter[str] = Counter()
+        for t in _trials(data):
+            under.update(str(v) for v in t.get("under", []))
+            root.update(str(v) for v in t.get("under_root", []))
+        measured[case] = {"under": dict(under), "under_root": dict(root)}
+    measured["store_frame_web_view_browser_popup"] = "not measured"
+    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR if ran else "not run")
+
+
+def _buttons(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    rid = "P1.button_held_at_close"
+    bar = f"{NO_BAR}: [V2.211] counts how often a mouse button held at the close stops the task"
+    trials: list[Mapping[str, Any]] = []
+    for cid in _COST_CHECKS:
+        trials += _trials(_data(state, cid))
+    if not trials:
+        return _row(rid, bar=bar, verdict="not run")
+    held = [t for t in trials if t.get("button_held_at_close")]
+    stopped = sum("after_close_button_up" in t.get("classes", [])[:1] for t in held)
+    measured = {"trials": len(trials), "button_held_at_close": len(held), "stopped": stopped}
+    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR)
+
+
+def _sweep(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    rid = "P1.idle_key_sweep"
+    bar = f"{NO_BAR}: [V2.210] counts how often an idle all-keys sweep finds a stuck key"
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    keys = ("sweeps", "held", "unread", "held_twice_in_row", "owner_events", "seconds")
+    return _row(rid, measured={k: data.get(k) for k in keys}, bar=bar, verdict=NO_BAR)
+
+
+def _kill(data: Mapping[str, Any] | None, rid: str) -> dict[str, Any]:  # Any: JSON
+    poll_ms = POLL_S * 1000
+    bar = f"killed within the poll ({poll_ms:g} ms) plus the hook lag, {P16_TRIALS} times"
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    trials = _trials(data)
+    within = 0
+    for t in trials:
+        kill, lag = t.get("kill_ms"), t.get("lag_ms")
+        if t.get("answer") != "killed" or type(kill) not in (int, float) or type(lag) not in (int, float):  # fmt: skip  # noqa: E501
+            continue
+        within += float(kill) <= poll_ms + float(lag)  # type: ignore[arg-type]  # checked above
+    kills = _numbers(t.get("kill_ms") for t in trials)
+    measured = {
+        "trials": len(trials), "killed": sum(t.get("answer") == "killed" for t in trials),
+        "within_bound": within, "max_ms": max(kills, default=None),
+    }  # fmt: skip
+    ok = len(trials) >= P16_TRIALS and within == len(trials)
+    return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
+
+
+def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    """One row per probe from the saved state (see the module doc)."""
+    rows = [
+        _false_takeovers(_data(state, "p1_honest_usual"), need=HONEST_USUAL, pct=99,
+                         rid="P1.false_takeovers.usual"),
+        _false_takeovers(_data(state, "p1_honest_other"), need=HONEST_OTHER, pct=95,
+                         rid="P1.false_takeovers.other"),
+        _keys_up(_data(state, "p1_honest_usual"), _data(state, "p1_honest_other")),
+        _hook_cost(state),
+        _lag(state),
+        _answer_time(state),
+        *(_hostile_row(case, _data(state, f"hostile_{case}")) for case in HOSTILE_CASES),
+        _rtl(_data(state, "rtl_text")),
+        _creating(state),
+        _buttons(state),
+        _sweep(_data(state, "idle_sweep")),
+        _kill(_data(state, "p16_usual"), "P16.kill.usual"),
+        _kill(_data(state, "p16_other"), "P16.kill.other"),
+    ]  # fmt: skip
+    checks = state.get("checks", {})
+    return {
+        "probe": "ask_bracket",
+        "version": 1,
+        "usual_host": state.get("usual_host"),
+        "constants_now": {"KEYS_UP_WAIT_S": KEYS_UP_WAIT_S, "ASK_TIMEOUT_S": ASK_TIMEOUT_S,
+                          "BRACKET_LAG_MS": BRACKET_LAG_MS},  # fmt: skip
+        "rows": rows,
+        "no_bar_ruled": [r["id"] for r in rows if r["bar"].startswith(NO_BAR)],
+        "checks": {cid: entry.get("status") for cid, entry in checks.items()},
+    }
+
+
+# ---- the resumable runner ------------------------------------------------------------------------
+
+Choice = Literal["go", "skip", "stop"]
+Executor = Callable[[], Mapping[str, object]]
+
+
+def plan_lines(
+    checks: Sequence[Check], state: Mapping[str, Any], *, usual_host: str, floor_mb: int
+) -> list[str]:  # Any: JSON
+    """One line per check, as printed before the run, and the total."""
+    done = state.get("checks", {})
+    lines = []
+    for n, c in enumerate(checks, 1):
+        status = done.get(c.id, {}).get("status")
+        shown = "done" if status == "finished" else (status or "to run")
+        host = {"any": "any host", "usual": usual_host, "other": "the other host"}[c.host]
+        lines.append(
+            f"{n:2}. {c.id} ({c.probe}): {shown}; {c.does}; you: {c.owner}; {host}; "
+            f"~{c.minutes:g} min (estimate); needs >= {floor_mb} MB free"
+        )
+    lines.append(f"total: ~{sum(c.minutes for c in checks):g} min (estimates, unmeasured)")
+    return lines
+
+
+def load_state(folder: Path) -> dict[str, Any]:  # Any: JSON
+    path = folder / "state.json"
+    if not path.is_file():
+        return {"checks": {}}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("checks"), dict):
+        raise ValueError("state.json is not this probe's state")
+    return data
+
+
+def _save(folder: Path, state: Mapping[str, Any]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "state.json").write_text(json.dumps(state, indent=1), encoding="utf-8")
+    report = build_report(state)
+    (folder / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+
+
+def _other(host: str) -> str:
+    return HOSTS[1] if host == HOSTS[0] else HOSTS[0]
+
+
+def run_session(  # noqa: PLR0913 - the folder, the hosts and every injected edge, keyword-only
+    folder: Path,
+    *,
+    host: str | None,
+    usual_host: str,
+    executors: Mapping[str, Executor],
+    read_free: Callable[[], int],
+    ask_owner: Callable[[str], Choice],
+    write: Callable[[str], object],
+    checks: Sequence[Check] = CHECKS,
+    floor_mb: int = FLOOR_MB,
+) -> int:
+    """Run every check not finished, in order, that this console host may run; 0, or the exit
+    code of a refusal (memory), an interruption or a failure, each recorded in the state."""
+    if host not in HOSTS or usual_host not in HOSTS:
+        write("this console host is not one the probe measures (conhost or Windows Terminal)\n")
+        return EXIT_USAGE
+    state = load_state(folder)
+    if state.setdefault("usual_host", usual_host) != usual_host:
+        write(f"this folder was started with --usual-host {state['usual_host']}\n")
+        return EXIT_USAGE
+    done: dict[str, Any] = state["checks"]
+    write("\n".join(plan_lines(checks, state, usual_host=usual_host, floor_mb=floor_mb)) + "\n")
+    wrong_host = False
+    for check in checks:
+        if done.get(check.id, {}).get("status") == "finished":
+            continue
+        needed = {"any": host, "usual": usual_host, "other": _other(usual_host)}[check.host]
+        if needed != host:
+            done[check.id] = {"status": "skipped", "reason": "wrong_host"}
+            wrong_host = True
+            continue
+        write(
+            f"-- {check.id} ({check.probe}): {check.does}\n   you: {check.owner}\n"
+            f"   ~{check.minutes:g} min (estimate, unmeasured); needs >= {floor_mb} MB free\n"
+        )
+        try:
+            preflight(floor_mb=floor_mb, read=read_free)
+        except LowMemory as refused:
+            done[check.id] = {"status": "refused", "reason": "low_memory"}
+            _save(folder, state)
+            write(f"{refused}\nrun the same command again once memory is free\n")
+            return EXIT_LOW_MEMORY
+        choice = ask_owner(check.id)
+        if choice == "stop":
+            _save(folder, state)
+            write("stopped; run the same command again to continue\n")
+            return 0
+        if choice == "skip":
+            done[check.id] = {"status": "skipped", "reason": "owner_skipped"}
+            _save(folder, state)
+            continue
+        try:
+            data = executors[check.id]()
+        except KeyboardInterrupt:
+            done[check.id] = {"status": "interrupted", "reason": "keyboard_interrupt"}
+            _save(folder, state)
+            write("interrupted; run the same command again to resume this check\n")
+            return EXIT_INTERRUPTED
+        except Exception as exc:  # noqa: BLE001 - recorded, reported by type, and the run stops
+            done[check.id] = {"status": "interrupted", "reason": "error"}
+            _save(folder, state)
+            write(f"the check failed ({type(exc).__name__}); run the same command again\n")
+            return 1
+        done[check.id] = {"status": "finished", "data": sanitize(data)}
+        _save(folder, state)
+        if check.ends_run:
+            write("this check ends the run: run the same command again to continue\n")
+            return 0
+    _save(folder, state)
+    if wrong_host:
+        write(
+            f"some checks need the other console host ({_other(host)}): open it and run the "
+            "same command there\n"
+        )
+    write(f"report: {folder / 'report.json'}\n")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--dir", type=Path, required=True, help="the report folder (resumable)")
+    parser.add_argument("--usual-host", choices=HOSTS, required=True,
+                        help="the owner's usual console host (host A, 100 answers)")  # fmt: skip
+    parser.add_argument("--min-free-mb", type=int, default=FLOOR_MB)
+    parser.add_argument("--plan", action="store_true", help="print the plan and stop (dry run)")
+    args = parser.parse_args(argv)
+    if args.min_free_mb < FLOOR_MB:
+        parser.error(f"--min-free-mb is at least {FLOOR_MB}")
+    if args.plan:
+        state = load_state(args.dir) if args.dir.is_dir() else {"checks": {}}
+        lines = plan_lines(CHECKS, state, usual_host=args.usual_host, floor_mb=args.min_free_mb)
+        sys.stdout.write("\n".join(lines) + "\n")
+        return 0
+    from steerai.probes import ask_bracket_live  # noqa: PLC0415 - Windows only, the owner's
+
+    return ask_bracket_live.run(
+        args.dir, usual_host=args.usual_host, floor_mb=args.min_free_mb, env=dict(os.environ)
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
