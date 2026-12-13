@@ -560,6 +560,22 @@ def test_an_unstable_mid_poll_that_leaves_out_a_transient_toast_is_not_proven() 
     assert result.mid_tokens == ("mid_read_incomplete",)
 
 
+def test_a_mid_full_read_with_an_unread_fact_is_incomplete() -> None:
+    """[V2.205] (DW-01): an unread fact the final read would refuse (here the address)."""
+    mid = full(build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0), url=None)
+    result = judge(hold_on(AFTER, ("full", mid, 1500)))
+    assert "mid_read_incomplete" in result.mid_tokens
+
+
+def test_an_unstable_final_read_is_unstable_never_mid_read_incomplete() -> None:
+    """[V2.205] (DW-01): the final read is judged by its own rules (`unstable`), so
+    `mid_read_incomplete` comes from mid-hold reads only."""
+    shaky = build(page(BUBBLE, hint=HINT_BACK), taken_at=5.0, stable=False)
+    result = judge(held(("full", full(shaky), GUARD_MS)))
+    assert "unstable" in result.tokens
+    assert "mid_read_incomplete" not in result.tokens
+
+
 def test_a_complete_mid_poll_is_not_incomplete() -> None:
     mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
     assert judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000))).proven
