@@ -1387,6 +1387,7 @@ class _ProcessInfo(ctypes.Structure):
 
 PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: Final = 0x00020016
 EXTENDED_STARTUPINFO_PRESENT: Final = 0x00080000
+STARTF_USESTDHANDLES: Final = 0x00000100
 
 
 class PseudoConsole:  # pragma: no cover - Windows only, P15
@@ -1443,6 +1444,9 @@ class PseudoConsole:  # pragma: no cover - Windows only, P15
         info = _StartupInfoEx()
         info.cb = ctypes.sizeof(_StartupInfoEx)
         info.lpAttributeList = ctypes.cast(self._attrs, ctypes.c_void_p)
+        info.dwFlags = STARTF_USESTDHANDLES  # null handles: the child's std handles are the
+        # pseudo-console's, never this process's own (redirected) ones (measured: without it a
+        # child of a piped parent wrote to the parent's pipe)
         self._pi = _ProcessInfo()
         line = ctypes.create_unicode_buffer(subprocess.list2cmdline(list(argv)))
         if not k.CreateProcessW(
