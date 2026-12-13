@@ -55,7 +55,12 @@ written in-process on the branch where the dispatch was never called, closes a r
 **One rule set ([V2.92]; WAL-11).** Every live write runs `_apply`, the function replay runs on
 each line, against a copy of the state, before the line is written: what the live path accepts
 replay accepts, and what replay refuses the live path refuses (`record_refused`). One record in
-flight per task; one record closed once.
+flight per task; one record closed once. A record's role is closed ([V2.191] (3), #565): a
+control type's programmatic name or the snapshot's numeric fallback (`record.closed_role`); any
+other text is refused where it is written and makes a replayed file `ledger_unreadable`, and
+neither message quotes it. A ledger written before the role was closed replays unchanged when
+its roles are in the set; one with a role outside it refuses every start under its root until
+the operator retires it.
 
 **The dispatch ([V2.98] A, B).** The check sequence lives once, in the gate (#515); the ledger
 keeps the writes and the closes as a pure function (`record.close_dispatch`). A void means the
@@ -69,6 +74,12 @@ provably sent nothing. Only the thread that started the ledger writes ([V2.92] W
 unsettled record as an `operator` event, under the lock (refused while the run's process holds
 it), with the OS user name and the time. A finding sets the record's part of its key's state
 and is never evidence for a subgoal.
+
+**Recorded limits of the same user's own machine ([V2.192]).** LS-03: a ledger holding an
+unsettled send that anything other than Steer deletes or moves is not noticed; the scan reads
+what is present. #572: `_check_root` judges the root's spelling only, so a local path that is,
+or passes through, a symbolic link or junction to a network share is not refused as remote;
+making one needs the same user's own hand on the profile folder, the case LS-03 accepts.
 """
 
 from __future__ import annotations
@@ -109,6 +120,7 @@ from steerai.loop2.record import (
     Kind,
     StartRefusal,
     V2Record,
+    closed_role,
     commits_by_key,
     done_kind,
     finding_outcome,
@@ -392,6 +404,9 @@ def _written(event: dict[str, Any], state: _State, before: Snapshot | None) -> V
     key, verb, kind = _text(event["key"]), _text(event["verb"]), event["kind"]
     if not _SHA256.fullmatch(key) or verb not in _VERBS or kind not in KINDS:
         raise ValueError("a record's key, verb or kind is malformed")
+    role = _text(event["role"])
+    if not closed_role(role):  # [V2.191] (3), #565; the message never quotes the role
+        raise ValueError("a record's role is not a control type")
     digest = event["digest"]
     if digest is not None and not _SHA256.fullmatch(_text(digest)):
         raise ValueError("a record's content digest is malformed")
@@ -400,7 +415,7 @@ def _written(event: dict[str, Any], state: _State, before: Snapshot | None) -> V
         subgoal=_text(event["subgoal"]),
         decision_id=_text(event["decision"]),
         verb=verb,
-        role=_text(event["role"]),
+        role=role,
         phase="written",
         before=before if before is not None else snapshot_from_json(json.dumps(event["before"])),
         kind=kind,

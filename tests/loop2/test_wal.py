@@ -1257,3 +1257,105 @@ def test_a_write_from_another_thread_is_refused(ledger: V2Ledger, write: str) ->
     worker.join(timeout=30)
     assert [getattr(e, "token", None) for e in caught] == ["wrong_thread"]
     assert ledger.path.stat().st_size == size
+
+
+# ---- the role is closed: a control type or its numeric id ([V2.191] (3), #565) ----------------
+
+ROLE_CANARY = "qzrolecanaryqz"
+ROLE_REFUSED = "a record's role is not a control type"
+"""The whole reason either refusal gives: it never quotes the role."""
+CLOSED_ROLES = ["Button", "Edit", "TreeItem", "Window", "0", "7", "50000", "-1", "-2147483648"]
+"""A control type's programmatic name, or the snapshot's fallback for an id with no name,
+`str(type_id)` (uia_snapshot `_walk_cached`): a canonical decimal integer."""
+OPEN_ROLES = [
+    ROLE_CANARY,
+    "button",
+    "BUTTON",
+    "Button ",
+    " Button",
+    "push button",
+    "-0",
+    "+5",
+    "007",
+    "1.0",
+    "5e4",
+    "50000\n",
+    "\u0663",
+    "\uff15",
+    "5\u0663",
+    "x" * 128,
+]
+"""Off the set: free text, another spelling, an ARIA or localized role, a number not in the
+form `str` gives an int, a non-ASCII digit."""
+
+
+def _write_role(ledger: V2Ledger, role: str, decision: GateDecision | None = None) -> V2Record:
+    key = ledger.key_for(act("click", target=SEND.id), SEND, text=None)
+    return ledger.write_ahead(
+        action_key=key,
+        subgoal="s1",
+        verb="click",
+        role=role,
+        before=snapshot(PAGE),
+        decision=decision if decision is not None else _yes(key),
+        kind="commit",
+        content=None,
+    )
+
+
+@pytest.mark.parametrize("role", CLOSED_ROLES)
+def test_a_closed_role_is_written_and_replays(tmp_path: Path, role: str) -> None:
+    ledger = _open(tmp_path)
+    ledger.close_record(ledger.mark_acting(_write_role(ledger, role)), "unknown")
+    ledger.close()
+    assert [r.role for r in unsettled(tmp_path, "t-1", codec=FAKE)] == [role]
+
+
+@pytest.mark.parametrize("role", OPEN_ROLES)
+def test_a_role_off_the_closed_set_is_refused_where_it_is_written(
+    ledger: V2Ledger, role: str
+) -> None:
+    key = ledger.key_for(act("click", target=SEND.id), SEND, text=None)
+    yes = _yes(key)
+    size = ledger.path.stat().st_size
+    with pytest.raises(WalError, match=f": record_refused: {ROLE_REFUSED}$") as refused:
+        _write_role(ledger, role, yes)
+    assert ROLE_CANARY not in str(refused.value)
+    assert not yes.consumed
+    assert ledger.path.stat().st_size == size
+    assert _write_role(ledger, "Button").phase == "written"
+
+
+def _with_role(root: Path, role: str) -> None:
+    """A ledger on disk whose one open record carries `role`, as a writer before #565 could
+    leave it: the record written with a closed role, then its line rewritten."""
+    ledger = _open(root)
+    _write(ledger)
+    ledger.close()
+    path = ledger_path(root, "t-1")
+    head = path.read_bytes().split(b"\n")[0]
+    raw = _decoded(path)[1]
+    path.write_bytes(head + b"\n" + _event(**{**raw, "role": role}))
+
+
+@pytest.mark.parametrize("role", OPEN_ROLES)
+def test_a_ledger_whose_role_is_off_the_closed_set_is_unreadable(tmp_path: Path, role: str) -> None:
+    _with_role(tmp_path, role)
+    for task_id in ("t-1", "t-2"):
+        unreadable = f": ledger_unreadable: the v2 ledger fails closed: {ROLE_REFUSED}$"
+        with pytest.raises(WalError, match=unreadable) as refused:
+            start(tmp_path, task_id, codec=FAKE)
+        assert ROLE_CANARY not in str(refused.value)
+    with pytest.raises(WalError, match="ledger_unreadable"):
+        unsettled(tmp_path, codec=FAKE)
+
+
+@pytest.mark.parametrize("role", CLOSED_ROLES)
+def test_a_ledger_written_before_the_role_was_closed_replays_when_its_role_is_in_the_set(
+    tmp_path: Path, role: str
+) -> None:
+    """The format is unchanged: a line rewritten with a closed role is the line an older
+    writer left, and it replays (here an open record that refuses the start, naming it)."""
+    _with_role(tmp_path, role)
+    refusal = StartRefusal(token=UNSETTLED, verb="click", role=role)
+    assert start(tmp_path, "t-2", codec=FAKE) == refusal
