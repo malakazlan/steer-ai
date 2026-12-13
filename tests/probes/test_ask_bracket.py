@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from steerai.probes import ask_bracket as ab
+from steerai.probes.ask_bracket_target import HANG_MAX_S, parse_command
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY
 from steerai.session.hook_classifier import BRACKET_LAG_MS, Seen
 
@@ -57,8 +58,9 @@ def test_every_check_says_one_plain_line_for_the_owner() -> None:
     ids = [c.id for c in ab.CHECKS]
     assert len(ids) == len(set(ids))
     for check in ab.CHECKS:
-        assert check.owner and "\n" not in check.owner
-        assert check.does and "\n" not in check.does
+        assert check.owner
+        assert check.does
+        assert "\n" not in check.owner + check.does
         assert check.minutes > 0
         assert check.host in {"any", "usual", "other"}
 
@@ -109,8 +111,8 @@ def test_a_canary_string_never_survives_the_sanitiser() -> None:
 
 def test_numbers_and_booleans_pass_and_other_types_do_not() -> None:
     clean = ab.sanitize({"a": 1, "b": 2.5, "c": True, "d": None, "e": b"x", "f": object()})
-    assert clean["a"] == 1 and clean["b"] == 2.5 and clean["c"] is True and clean["d"] is None
-    assert clean["e"] == ab.REDACTED and clean["f"] == ab.REDACTED
+    assert [clean[k] for k in "abcd"] == [1, 2.5, True, None]
+    assert clean["e"] == clean["f"] == ab.REDACTED
 
 
 # ---- the trial rules -----------------------------------------------------------------------------
@@ -150,19 +152,18 @@ def test_the_class_of_a_takeover_names_where_it_came_from() -> None:
 
 
 def test_the_bracket_reason_follows_the_classifier_order() -> None:
-    target = 77
     late = Seen(foreground=5, under=5, lag_ms=BRACKET_LAG_MS + 1)
-    assert ab.bracket_reason(None, target, kind="key_down", injected=False) == "unread"
-    assert ab.bracket_reason(late, target, kind="key_down", injected=False) == "lag"
-    assert ab.bracket_reason(Seen(foreground=77, lag_ms=1), target, kind="key_down",
+    assert ab.bracket_reason(None, kind="key_down", injected=False) == "unread"
+    assert ab.bracket_reason(late, kind="key_down", injected=False) == "lag"
+    assert ab.bracket_reason(Seen(foreground=77, lag_ms=1), kind="key_down",
                              injected=False) == "aimed"  # fmt: skip
-    assert ab.bracket_reason(Seen(foreground=None, lag_ms=1), target, kind="key_down",
+    assert ab.bracket_reason(Seen(foreground=None, lag_ms=1), kind="key_down",
                              injected=False) == "unread"  # fmt: skip
-    assert ab.bracket_reason(Seen(under=77, lag_ms=1), target, kind="button_down",
+    assert ab.bracket_reason(Seen(under=77, lag_ms=1), kind="button_down",
                              injected=False) == "aimed"  # fmt: skip
-    assert ab.bracket_reason(Seen(foreground=77, under=3, lag_ms=1), target, kind="wheel",
+    assert ab.bracket_reason(Seen(foreground=77, under=3, lag_ms=1), kind="wheel",
                              injected=False) == "aimed"  # fmt: skip
-    assert ab.bracket_reason(Seen(lag_ms=1), target, kind="key_down", injected=True) == "injected"
+    assert ab.bracket_reason(Seen(lag_ms=1), kind="key_down", injected=True) == "injected"
 
 
 def test_a_window_relation_is_a_closed_token() -> None:
@@ -389,7 +390,7 @@ def _run(
     host: str = "conhost",
     usual: str = "conhost",
     free: Callable[[], int] = lambda: 8000,
-    owner: Callable[[str], str] = lambda _id: "go",
+    owner: Callable[[str], ab.Choice] = lambda _id: "go",
 ) -> tuple[int, list[str]]:
     out: list[str] = []
     code = ab.run_session(
@@ -426,7 +427,8 @@ def test_before_each_check_it_prints_what_the_owner_must_do(tmp_path: Path) -> N
     text = "".join(out)
     assert "-- two (P1): asks" in text
     assert "you: answer" in text
-    assert "~2 min" in text and "needs >= 3072 MB free" in text
+    assert "~2 min" in text
+    assert "needs >= 3072 MB free" in text
 
 
 def test_a_second_run_never_redoes_a_finished_check(tmp_path: Path) -> None:
@@ -548,7 +550,8 @@ def test_the_dry_run_prints_the_plan_and_touches_nothing(
     folder = tmp_path / "pb"
     assert ab.main(["--dir", str(folder), "--usual-host", "conhost", "--plan"]) == 0
     text = capsys.readouterr().out
-    assert "p1_honest_usual" in text and "total: ~" in text
+    assert "p1_honest_usual" in text
+    assert "total: ~" in text
     assert not folder.exists()
 
 
@@ -592,8 +595,6 @@ def test_the_probe_never_switches_step_4_on() -> None:
 
 
 def test_the_target_accepts_only_its_closed_commands() -> None:
-    from steerai.probes.ask_bracket_target import HANG_MAX_S, parse_command
-
     assert parse_command("modal\n") == ("modal", 0)
     assert parse_command("unmodal") == ("unmodal", 0)
     assert parse_command("quit") == ("quit", 0)

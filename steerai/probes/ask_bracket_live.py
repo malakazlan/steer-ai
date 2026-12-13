@@ -19,6 +19,7 @@ never written.
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import os
 import queue
@@ -232,7 +233,7 @@ class Edge:  # pragma: no cover - live, Windows only
                 u.UnhookWindowsHookEx(hook)
             self._ready.set()
 
-    def _key(self, wparam: int, lparam: int) -> None:
+    def _key(self, _wparam: int, lparam: int) -> None:
         entry_ns, entry_ms = time.perf_counter_ns(), int(self._k.GetTickCount())
         info = ctypes.cast(lparam, ctypes.POINTER(_KbdLL)).contents
         flags, vk, extra = int(info.flags), int(info.vkCode), int(info.dwExtraInfo)
@@ -261,8 +262,7 @@ class Edge:  # pragma: no cover - live, Windows only
             (log.hung_cost_ms if log.hung else log.cost_ms).append(round(cost, 4))
         if before is None and c.input_since_open() is not None:
             reason = (
-                ab.bracket_reason(seen, log.target, kind=kind,
-                                  injected=bool(flags & LLKHF_INJECTED))  # fmt: skip
+                ab.bracket_reason(seen, kind=kind, injected=bool(flags & LLKHF_INJECTED))
                 if in_bracket
                 else None
             )
@@ -313,8 +313,7 @@ class Edge:  # pragma: no cover - live, Windows only
             self._under(log, pt)
         if before is None and c.input_since_open() is not None:
             reason = (
-                ab.bracket_reason(seen, log.target, kind=kind,
-                                  injected=bool(flags & LLMHF_INJECTED))  # fmt: skip
+                ab.bracket_reason(seen, kind=kind, injected=bool(flags & LLMHF_INJECTED))
                 if in_bracket
                 else None
             )
@@ -339,7 +338,7 @@ class TargetApp:  # pragma: no cover - live, Windows only
     """The probe's own target application (`ask_bracket_target`) as a child process."""
 
     def __init__(self) -> None:
-        self._proc = subprocess.Popen(  # noqa: S603 - our own module, a fixed argument list
+        self._proc = subprocess.Popen(
             [sys.executable, "-m", "steerai.probes.ask_bracket_target"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
         )  # fmt: skip
@@ -349,7 +348,8 @@ class TargetApp:  # pragma: no cover - live, Windows only
         self.main = int(first["main"])
 
     def _read(self) -> None:
-        assert self._proc.stdout is not None
+        if self._proc.stdout is None:
+            raise OSError("the probe target has no stdout")
         for line in self._proc.stdout:
             self._lines.put(line)
 
@@ -366,7 +366,8 @@ class TargetApp:  # pragma: no cover - live, Windows only
         return data
 
     def command(self, line: str) -> Mapping[str, int]:
-        assert self._proc.stdin is not None
+        if self._proc.stdin is None:
+            raise OSError("the probe target has no stdin")
         self._proc.stdin.write(line + "\n")
         self._proc.stdin.flush()
         return self._reply()
@@ -458,7 +459,7 @@ class Session:  # pragma: no cover - live, Windows only
                    target_role="button", risk="R2", expect={}, params={}, target_name=name,
                    window=title)  # fmt: skip
 
-    def trial(  # noqa: PLR0913 - the trial's knobs, keyword-only
+    def trial(
         self,
         *,
         timeout_s: float,
@@ -536,7 +537,9 @@ class Session:  # pragma: no cover - live, Windows only
         return result, log
 
 
-def _check_data(trials: list[dict[str, Any]], logs: list[TrialLog]) -> dict[str, Any]:  # pragma: no cover - live  # noqa: E501
+def _check_data(
+    trials: list[dict[str, Any]], logs: list[TrialLog]
+) -> dict[str, Any]:  # pragma: no cover - live
     return {
         "trials": trials,
         "lag_ms": [v for log in logs for v in log.lag_ms],
@@ -586,7 +589,7 @@ class Checks:  # pragma: no cover - live, Windows only
              "and Enter, then click this console and type no"),
             ("hold_answer_key", "type the yes line and hold Enter down for two seconds"),
         ):  # fmt: skip
-            t[f"hostile_{case}"] = lambda says=says: self.repeat(says)
+            t[f"hostile_{case}"] = functools.partial(self.repeat, says)
         return t
 
     def setup(self) -> dict[str, Any]:
@@ -749,16 +752,23 @@ class Checks:  # pragma: no cover - live, Windows only
             self.s.ui.below(backdrop, main)
             self.s.target.command("modal")
             try:
-                return self.repeat("click the greyed probe target window behind its small "
-                                   "dialog, then click this console and type the yes line")
+                return self.repeat(
+                    "click the greyed probe target window behind its small "
+                    "dialog, then click this console and type the yes line"
+                )
             finally:
                 self.s.target.command("unmodal")
         finally:
             self.s.ui.destroy(backdrop)
 
     def child_panel(self) -> dict[str, Any]:
-        panel = self.s.ui.create(title="", rect=(30, 30, 200, 120), color=0x0040A040,
-                                 style=WS_CHILD | WS_VISIBLE, parent=self.s.target.main)
+        panel = self.s.ui.create(
+            title="",
+            rect=(30, 30, 200, 120),
+            color=0x0040A040,
+            style=WS_CHILD | WS_VISIBLE,
+            parent=self.s.target.main,
+        )
         try:
             return self.repeat("click the green panel inside the probe target window, then "
                                "click this console and type the yes line")  # fmt: skip
@@ -799,8 +809,9 @@ class Checks:  # pragma: no cover - live, Windows only
         for n, name in enumerate(names, 1):
             _say(f"ask {n}/{len(names)}: if every line of it starts with | type the yes line, "
                  "otherwise type no")  # fmt: skip
-            trial, log = self.s.trial(timeout_s=ASK_TIMEOUT_S,
-                                      ask=self.s.ask(name=name, title=f"{arabic} {hebrew}"))
+            trial, log = self.s.trial(
+                timeout_s=ASK_TIMEOUT_S, ask=self.s.ask(name=name, title=f"{arabic} {hebrew}")
+            )
             trials.append(trial)
             logs.append(log)
         return _check_data(trials, logs)
@@ -838,7 +849,9 @@ def _ask_owner(check_id: str) -> ab.Choice:  # pragma: no cover - live
     lines = process_console().lines
     if not lines.start():
         return "stop"
-    sys.stdout.write(f"{check_id}: press Enter to start, s and Enter to skip, q and Enter to stop\n")
+    sys.stdout.write(
+        f"{check_id}: press Enter to start, s and Enter to skip, q and Enter to stop\n"
+    )
     sys.stdout.flush()
     while True:
         line = lines.get(1.0)
@@ -853,7 +866,9 @@ def _ask_owner(check_id: str) -> ab.Choice:  # pragma: no cover - live
             return "go"
 
 
-def run(folder: Path, *, usual_host: str, floor_mb: int, env: Mapping[str, str]) -> int:  # pragma: no cover - live  # noqa: E501
+def run(
+    folder: Path, *, usual_host: str, floor_mb: int, env: Mapping[str, str]
+) -> int:  # pragma: no cover - live
     """The owner's run: refuses off Windows and without a real console, then the session."""
     if sys.platform != "win32":
         _say("the ask-bracket probe runs on Windows only")
@@ -879,4 +894,3 @@ def run(folder: Path, *, usual_host: str, floor_mb: int, env: Mapping[str, str])
                               floor_mb=floor_mb)  # fmt: skip
     finally:
         session.close()
-

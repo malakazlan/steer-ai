@@ -22,6 +22,7 @@ the backdrop, the panel and the popup. Windows only; `parse_command` is pure.
 from __future__ import annotations
 
 import ctypes
+import functools
 import json
 import os
 import queue
@@ -62,7 +63,7 @@ def parse_command(line: str) -> tuple[str, int] | None:
     words = line.split()
     if words in (["modal"], ["unmodal"], ["quit"]):
         return words[0], 0
-    if len(words) == 2 and words[0] == "hang" and words[1].isdigit():  # noqa: PLR2004 - two words
+    if len(words) == 2 and words[0] == "hang" and words[1].isdigit():
         seconds = int(words[1])
         if 0 < seconds <= HANG_MAX_S:
             return "hang", seconds
@@ -297,10 +298,10 @@ def main() -> int:  # pragma: no cover - Windows only, the probe's child process
             _say({"ok": 1})
         elif name == "hang":
             _say({"ok": 1})
-            ui.post(lambda s=seconds: time.sleep(s))
+            ui.post(functools.partial(time.sleep, seconds))
         else:
             _say({"refused": 1})
-    ui.call(lambda: ui._u.DestroyWindow(main_hwnd))  # noqa: SLF001 - its own thread's user32
+    ui.call(lambda: ui._u.DestroyWindow(main_hwnd))
     ui.stop()
     return 0
 

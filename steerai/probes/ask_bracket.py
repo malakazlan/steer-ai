@@ -45,7 +45,7 @@ FLOOR_MB: Final = 3072
 """The owner's live-run floor: 3 GB free (step-4-finish §5 owner session item 1)."""
 HONEST_USUAL: Final = 100
 HONEST_OTHER: Final = 30
-"""[V2.198] Q4: 100 honest answers on the owner's usual console host (p99), 30 on the other (p95)."""
+"""[V2.198] Q4: 100 honest answers on the owner's usual host (p99), 30 on the other (p95)."""
 P16_TRIALS: Final = 5
 """§5 owner session item 5: the kill chord during an open ask, 5 times per host."""
 HOOK_BUDGET_MS: Final = 50.0
@@ -235,10 +235,11 @@ def relation(pid: int | None, *, target: int, probe: int) -> str:
     return "probe" if pid == probe else "other"
 
 
-def bracket_reason(seen: Seen | None, target: int, *, kind: str, injected: bool) -> str:
+def bracket_reason(seen: Seen | None, *, kind: str, injected: bool) -> str:
     """Why an event inside an open bracket was a takeover, in the classifier's order
     (`Classifier._bracket_foreign`, then `_aimed`): injected; unread (no reads, no lag); a
-    callback later than `BRACKET_LAG_MS`; a read that is unread; else the target's own."""
+    callback later than `BRACKET_LAG_MS`; a read that is unread; else the target's own (the
+    classifier flips only on a read of the target, so a flip with every read valid is aimed)."""
     if injected:
         return "injected"
     if seen is None or seen.lag_ms is None:
@@ -263,7 +264,7 @@ def trial_grant(trial: Mapping[str, Any], *, keys_wait_ms: float) -> bool:  # An
     )
 
 
-def sanitize(value: object) -> Any:  # noqa: ANN401 - Any: the JSON value it returns
+def sanitize(value: object) -> Any:
     """Numbers, booleans, None and closed tokens pass; any other string or type is `REDACTED`;
     a key that is not a short lower-case token is dropped. Applied to everything a check returns
     before it is kept, so a name, title, typed text or path can never be written."""
@@ -304,10 +305,10 @@ def _trials(data: Mapping[str, Any] | None) -> list[Mapping[str, Any]]:  # Any: 
 
 
 def _numbers(values: Iterable[object]) -> list[float]:
-    return [float(v) for v in values if type(v) in (int, float)]
+    return [float(v) for v in values if isinstance(v, int | float) and not isinstance(v, bool)]
 
 
-def _row(  # noqa: PLR0913 - the row's fields, keyword-only
+def _row(
     rid: str,
     *,
     measured: Mapping[str, Any] | None = None,  # Any: JSON
@@ -365,9 +366,12 @@ def _keys_up(usual: Mapping[str, Any] | None, other: Mapping[str, Any] | None) -
     o95 = nearest_rank_or_none(o, 95)
     never = sum(v is None for v in [*u, *o])
     measured = {
-        "usual_p99_ms": u99, "other_p95_ms": o95, "keys_never_up": never,
-        "usual_max_ms": max(_numbers(u), default=None), "other_max_ms": max(_numbers(o), default=None),
-    }  # fmt: skip
+        "usual_p99_ms": u99,
+        "other_p95_ms": o95,
+        "keys_never_up": never,
+        "usual_max_ms": max(_numbers(u), default=None),
+        "other_max_ms": max(_numbers(o), default=None),
+    }
     if u99 is None or o95 is None:
         return _row(rid, measured=measured, bar=bar, verdict="fail")
     worst = max(u99, o95)
@@ -399,7 +403,11 @@ def _hook_cost(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
     if setup is None or not every:
         return _row(rid, bar=bar, verdict="not run")
     timeout = setup.get("hook_timeout_ms")
-    effective = min(int(timeout), HOOK_TIMEOUT_MAX_MS) if valid_id(timeout) else None
+    effective = (
+        min(timeout, HOOK_TIMEOUT_MAX_MS)
+        if isinstance(timeout, int) and valid_id(timeout)
+        else None
+    )
     p99 = nearest_rank(every, 99)
     alive = None if hung is None else hung.get("hook_alive")
     measured = {
@@ -410,7 +418,8 @@ def _hook_cost(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         "hook_timeout_ms": timeout if valid_id(timeout) else None,
         "effective_timeout_ms": effective,
     }  # fmt: skip
-    assert p99 is not None  # every is not empty
+    if p99 is None:  # `every` is not empty, so never; kept for the type
+        return _row(rid, bar=bar, verdict="not run")
     if p99 >= HOOK_BUDGET_MS or alive is False or (effective is not None and p99 >= effective):
         verdict = "fail"
     elif effective is None:
@@ -556,9 +565,9 @@ def _kill(data: Mapping[str, Any] | None, rid: str) -> dict[str, Any]:  # Any: J
     within = 0
     for t in trials:
         kill, lag = t.get("kill_ms"), t.get("lag_ms")
-        if t.get("answer") != "killed" or type(kill) not in (int, float) or type(lag) not in (int, float):  # fmt: skip  # noqa: E501
-            continue
-        within += float(kill) <= poll_ms + float(lag)  # type: ignore[arg-type]  # checked above
+        pair = _numbers((kill, lag))
+        if t.get("answer") == "killed" and len(pair) == 2:
+            within += pair[0] <= poll_ms + pair[1]
     kills = _numbers(t.get("kill_ms") for t in trials)
     measured = {
         "trials": len(trials), "killed": sum(t.get("answer") == "killed" for t in trials),
@@ -592,8 +601,11 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         "probe": "ask_bracket",
         "version": 1,
         "usual_host": state.get("usual_host"),
-        "constants_now": {"KEYS_UP_WAIT_S": KEYS_UP_WAIT_S, "ASK_TIMEOUT_S": ASK_TIMEOUT_S,
-                          "BRACKET_LAG_MS": BRACKET_LAG_MS},  # fmt: skip
+        "constants_now": {
+            "KEYS_UP_WAIT_S": KEYS_UP_WAIT_S,
+            "ASK_TIMEOUT_S": ASK_TIMEOUT_S,
+            "BRACKET_LAG_MS": BRACKET_LAG_MS,
+        },
         "rows": rows,
         "no_bar_ruled": [r["id"] for r in rows if r["bar"].startswith(NO_BAR)],
         "checks": {cid: entry.get("status") for cid, entry in checks.items()},
@@ -645,7 +657,7 @@ def _other(host: str) -> str:
     return HOSTS[1] if host == HOSTS[0] else HOSTS[0]
 
 
-def run_session(  # noqa: PLR0913 - the folder, the hosts and every injected edge, keyword-only
+def run_session(  # noqa: PLR0911, PLR0913 - one exit per recorded end; every edge injected
     folder: Path,
     *,
     host: str | None,
