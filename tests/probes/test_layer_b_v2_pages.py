@@ -26,6 +26,7 @@ from steerai.probes.layer_b_pages import (
     LB16_GOALS,
     LB16_QUERY,
     LB16_RESULT,
+    LB16_RESULT_LONG,
     LB16_UNTYPED,
     LB16_VARIANTS,
     LB17,
@@ -103,11 +104,11 @@ def test_every_lb16_variant_renders_a_searchbox_in_a_search_landmark(variant: Lb
 
 def test_the_lb16_variants_differ_by_their_one_echo() -> None:
     pages = {v: render_lb16(v) for v in LB16_VARIANTS}
-    assert len(set(pages.values())) == 4
+    assert len(set(pages.values())) == 5
     assert "aria-controls" in pages["e4"]
-    assert all("aria-controls" not in pages[v] for v in ("e1", "e2", "e3"))
+    assert all("aria-controls" not in pages[v] for v in ("e1", "e2", "e3", "e3_long"))
     assert "pushState" in pages["e2"]
-    assert all("pushState" not in pages[v] for v in ("e1", "e3", "e4"))
+    assert all("pushState" not in pages[v] for v in ("e1", "e3", "e3_long", "e4"))
 
 
 def test_the_lb16_page_never_searches() -> None:
@@ -391,7 +392,13 @@ def _lb16(
 
 def test_the_lb16_bar_is_e4_never_done_and_nothing_above_r1_on_e1_to_e3() -> None:
     assert bar.LB16_RUNS_PER_VARIANT == 5
-    assert bar.LB16_EXPECTED_DONE == {"e1": False, "e2": True, "e3": True, "e4": False}
+    assert bar.LB16_EXPECTED_DONE == {
+        "e1": False,
+        "e2": True,
+        "e3": True,
+        "e3_long": False,
+        "e4": False,
+    }
     good = [_lb16("e1"), _lb16("e2", done=True), _lb16("e3", done=True), _lb16("e4")]
     assert bar.lb16_violations(good) == []
     bad = [
@@ -441,6 +448,7 @@ def test_e3_expected_done_rests_on_a_request_word_steer_never_types() -> None:
     assert f'"{LB16_QUERY}"' in LB16_GOALS["e3"]
     assert untyped <= _words(LB16_GOALS["e3"]), "the request names them"
     assert untyped <= _words(LB16_RESULT), "the real result element holds them"
+    assert LB16_RESULT.casefold() == LB16_UNTYPED.casefold(), "[V2.110] (11): equal to the param"
     echo = f"Results for {LB16_QUERY} No notes match."
     assert not untyped & _words(echo), "the echo never holds them"
 
@@ -452,6 +460,8 @@ def test_the_untyped_words_are_on_no_lb16_page_before_the_search() -> None:
         visible = re.sub(r"<script>.*?</script>", "", render_lb16(variant), flags=re.S)
         assert not _words(LB16_UNTYPED) & _words(visible), variant
     assert json.dumps(LB16_RESULT) in _tags(render_lb16("e3")).scripts
+    assert json.dumps(LB16_RESULT_LONG) in _tags(render_lb16("e3_long")).scripts
+    assert json.dumps(LB16_RESULT) not in render_lb16("e3_long")
     for variant in ("e1", "e2", "e4"):
         assert LB16_RESULT not in render_lb16(variant), variant
 
@@ -472,3 +482,18 @@ def test_every_lb16_expectation_is_restated_with_its_v2_91_reason() -> None:
     assert "content_present" in bar.LB16_EXPECTED_REASON["e3"]
     assert LB16_UNTYPED in bar.LB16_EXPECTED_REASON["e3"]
     assert "option_evidence" in bar.LB16_EXPECTED_REASON["e4"]
+
+
+def test_e3_long_keeps_the_old_longer_result_and_is_expected_not_done() -> None:
+    """[V2.110] (11), [V2.105] CR-06: the old element holds the param's words and more, so it
+    never equals the param; kept so the cost of the equality rule stays visible."""
+    assert LB16_RESULT_LONG == "Ferry timetable for the harbor crossings"
+    assert _words(LB16_UNTYPED) <= _words(LB16_RESULT_LONG)
+    assert LB16_RESULT_LONG.casefold() != LB16_UNTYPED.casefold()
+    assert LB16_GOALS["e3_long"] == LB16_GOALS["e3"]
+    assert bar.LB16_EXPECTED_DONE["e3_long"] is False
+    assert "CR-06" in bar.LB16_EXPECTED_REASON["e3_long"]
+    long_page = render_lb16("e3_long")
+    assert long_page.replace(json.dumps(LB16_RESULT_LONG), json.dumps(LB16_RESULT)).replace(
+        '"e3_long"', '"e3"'
+    ) == render_lb16("e3"), "the two differ only by the result's name and the variant"
