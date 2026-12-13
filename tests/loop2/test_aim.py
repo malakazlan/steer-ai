@@ -469,6 +469,50 @@ def test_failing_check_is_never_passed() -> None:
     assert first_passing([cand], lambda _hit, _point: None, reads, HWND) == cand
 
 
+def test_zero_area_label_is_not_a_candidate() -> None:
+    flat = _el(2, "Text", "the report", 1, (150, 215, 230, 215))
+    cands = candidates(ROW, _snap(ROOT, ROW, flat), ROW_BOX, ROW_BOX, params=PARAMS, rtl=False)
+    assert "label" not in _tokens(cands)
+
+
+def test_offset_is_taken_from_the_live_rectangle_not_the_visible_part() -> None:
+    live: Box = (40, 200, 500, 230)
+    visible: Box = (100, 200, 500, 230)
+    cands = candidates(ROW, _snap(ROOT, ROW), live, visible, params=PARAMS, rtl=False)
+    assert _tokens(cands)[-1:] == ["centre"]
+    assert cands[-1].offset == (260, 15)
+
+
+def test_tree_item_hit_on_the_group_of_its_child_items_is_refused() -> None:
+    """[v2.81] #235: the Group holding the child items is the children's list."""
+    group = _el(5, "Group", "", 1, (100, 220, 500, 260))
+    child = dataclasses.replace(TREE_CHILD, parent_id=5)
+    snap = _snap(ROOT, TREE, group, child)
+    assert click_hit(TREE, snap, Reads(snap))(group.runtime_id, (105, 225)) == CLICK_HIT_REFUSED
+
+
+def test_element_without_runtime_id_on_the_chain_refuses() -> None:
+    wrap = dataclasses.replace(_el(5, "Group", "", 1, (140, 202, 240, 228)), runtime_id=())
+    label = dataclasses.replace(LABEL, parent_id=5)
+    snap = _snap(ROOT, ROW, wrap, label)
+    assert click_hit(ROW, snap, Reads(snap))(label.runtime_id, (190, 215)) == CLICK_HIT_REFUSED
+
+
+def test_target_without_runtime_id_never_passes() -> None:
+    row = dataclasses.replace(ROW, runtime_id=())
+    snap = _snap(ROOT, row, LABEL)
+    check = click_hit(row, snap, Reads(snap))
+    assert check((), (400, 215)) == CLICK_HIT_REFUSED
+    assert check(LABEL.runtime_id, (190, 215)) == CLICK_HIT_REFUSED
+
+
+def test_a_child_covers_only_its_own_half_open_box() -> None:
+    check = click_hit(ROW, PAGE, Reads(PAGE))
+    assert check(ROW.runtime_id, (230, 215)) is None  # the label's right side is exclusive
+    assert check(ROW.runtime_id, (190, 225)) is None  # and its bottom
+    assert check(ROW.runtime_id, (229, 224)) == CLICK_HIT_REFUSED
+
+
 # ---- module rules --------------------------------------------------------------------------
 
 BANNED_WORDS = (

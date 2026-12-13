@@ -142,8 +142,7 @@ def click_hit(target: Element, snapshot: Snapshot, reads: HitReads) -> HitCheck:
         return False
 
     def check(hit: tuple[int, ...], point: Point) -> str | None:
-        on_target = bool(hit) and bool(target.runtime_id)
-        if not on_target or (hit != target.runtime_id and hit not in accepted):
+        if not hit or (hit != target.runtime_id and hit not in accepted):
             return CLICK_HIT_REFUSED
         found = [e for e in snapshot.elements if e.runtime_id == hit]
         if len(found) != 1 or covered(found[0], point):
@@ -200,20 +199,21 @@ def _token_run(tokens: list[str], within: list[str]) -> bool:
 
 
 def _row_line(element: Element, snapshot: Snapshot, live: Box, visible: Box) -> int | None:
-    """The y of the element's own row's middle line, or None when it has no own row on the
-    visible part (a TreeItem whose child starts at its top, TE-12; a row outside `visible`)."""
+    """The y of the element's own row's middle line, or None when it has no own row (a
+    TreeItem whose child starts at its top, TE-12). `candidates` drops a line off `visible`."""
     try:
         row = own_row(snapshot, element)
     except RefusalError:
         return None
-    line = (visible[1] + visible[3]) // 2 if row is None else live[1] + row // 2
-    return line if visible[1] <= line < visible[3] else None
+    return (visible[1] + visible[3]) // 2 if row is None else live[1] + row // 2
 
 
 def _scan(visible: Box, line: int, params: AimParams) -> list[Point]:
-    """A2: from one step inside the visible left side, inward, inside `visible`."""
-    xs = (visible[0] + k * params.scan_step_px for k in range(1, params.scan_max_points + 1))
-    return [(x, line) for x in xs if x < visible[2]]
+    """A2: from one step inside the visible left side, inward (`candidates` keeps the points
+    inside `visible`)."""
+    return [
+        (visible[0] + k * params.scan_step_px, line) for k in range(1, params.scan_max_points + 1)
+    ]
 
 
 def _inside(point: Point, box: Box) -> bool:
