@@ -38,6 +38,13 @@ anywhere in the landmark, a label allowed; a bubble that is an unnamed Group wit
 or a ListItem without selection support). The bar tests the mechanism, not real applications:
 which layouts they have is unmeasured (the send-shape probe has not been run).
 
+RECORDED LIMIT ([V2.205] (DW-02)): step 4 judges named changes inside the scope Document and
+window or dialog facts only. A named element outside the Document (browser chrome, a native shell
+around a web view) is not seen, and the loopback guard of [V2.201] does not exclude a native shell
+that loads a loopback origin, so step 4 is limited to loopback fixtures served in a browser by the
+operator. Whether browser chrome changes outside the Document on an ordinary send is unmeasured; a
+check scoped by window group is designed in step 7, before the loopback guard is lifted.
+
 RECORDED LIMITS ([V2.188]), in plain words:
 - SV-02, the important one: an application that draws its bubble and clears its composer
   BEFORE the message is delivered (offline, a slow server) PROVES when its pending or failed
@@ -115,6 +122,7 @@ VerdictToken = Literal[
     "container_held_nothing",
     "container_holds_field",
     "container_outside_landmark",
+    "mid_read_incomplete",
 ]
 """[V2.183] (4): the verdict's own closed tokens, outside `ClaimToken` (the model never sees a
 verdict token: not proven ends the task, so none has a legend line): `hold_short`, the hold's
@@ -132,7 +140,10 @@ its id, [V2.188] SV-10). [V2.183] (1), the thread container
 `container_gone`, it is not listed on some read of the hold; `container_held_nothing`, nothing
 it held in the before is still listed on the final read (an empty conversation's first message,
 counted); `container_holds_field`, the sent field is inside it; `container_outside_landmark`,
-it is neither the recorded landmark nor inside it."""
+it is neither the recorded landmark nor inside it. [V2.205] (DW-01): `mid_read_incomplete`, a
+read of the hold other than the final one was not stable, was growing, or its report carried an
+`unknown` the final read's report would also refuse (`_incomplete`), so it cannot say nothing
+else appeared; never retried."""
 Reason = ClaimToken | VerdictToken
 OWN_TOKENS: Final[tuple[VerdictToken, ...]] = get_args(VerdictToken)
 VERDICT_TOKENS: Final[frozenset[Reason]] = frozenset(
@@ -323,17 +334,13 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     document = _scope(final.seen.snapshot, scope_document)
     if document is None:
         return SendVerdict(False, ("no_scope",), (), final_tokens=("no_scope",))
-    found = _Found(held.final)
+    found = _Found(held)
     if record.phase not in DISPATCHED:
         found.end(["no_record"])
     if sent is None or sent.span != span or sent.read_back is not True:
         found.end(["param_not_sent"])
     found.end(_hold(held, final, guard_ms))
-    for at, read in enumerate(held.reads):
-        if read.tier == "full":
-            found.on(at, _window_facts([read.report]))
-    for at, read in enumerate(held.reads):
-        found.on(at, _comparable(record.before, read.seen.snapshot, span))
+    _each_read(found, record.before, span)
     if sent is None:
         return found.verdict(())
     raw = raw_on(raw, final.seen.snapshot, sent.field)
@@ -388,13 +395,30 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     return found.verdict(evidence)
 
 
+def _each_read(found: _Found, before: Snapshot, span: GoalSpan) -> None:
+    """The window facts of every full read, the comparability of every read, and
+    `mid_read_incomplete` ([V2.205] (DW-01)) on each mid-hold read, each filed by its read;
+    `too_short`, a property of the span, once and final only ([V2.205] (DW-06))."""
+    for at, read in enumerate(found.held.reads):
+        if read.tier == "full":
+            found.on(at, _window_facts([read.report]))
+    for at, read in enumerate(found.held.reads):
+        each = _comparable(before, read.seen.snapshot, span)
+        found.on(at, [t for t in each if t != "too_short"])
+        if found.is_mid(at) and _incomplete(read):
+            found.on(at, ["mid_read_incomplete"])
+    if not comparable(span.text):
+        found.end(["too_short"])
+
+
 class _Found:
     """[V2.196] (3): the verdict's tokens in the order found, each kept by where it came from:
     the final read or the hold as a whole (`end`), or a check run on every read (`on`), which
-    files a read other than the final one as mid-hold."""
+    files a read other than the final one as mid-hold. [V2.205] (DW-03): a read whose snapshot
+    IS the final read's (the last poll the hold reuses as its final read) is the final read."""
 
-    def __init__(self, final: int) -> None:
-        self.at_final = final
+    def __init__(self, held: HeldWatch) -> None:
+        self.held = held
         self.order: list[Reason] = []
         self.final: list[Reason] = []
         self.mid: list[Reason] = []
@@ -406,11 +430,17 @@ class _Found:
 
     def on(self, at: int, tokens: Sequence[Reason]) -> None:
         """`tokens` given by a check on the hold's read number `at`."""
-        if at == self.at_final:
+        if not self.is_mid(at):
             self.final.extend(tokens)
         else:
             self.mid.extend(tokens)
         self.order.extend(tokens)
+
+    def is_mid(self, at: int) -> bool:
+        """The hold's read number `at` is a mid-hold read: not the final read, nor a read of
+        the final read's very snapshot."""
+        final = self.held.reads[self.held.final].seen.snapshot
+        return at != self.held.final and self.held.reads[at].seen.snapshot is not final
 
     def verdict(self, evidence: tuple[RuntimeId, ...]) -> SendVerdict:
         tokens = tuple(dict.fromkeys(self.order))
@@ -421,6 +451,23 @@ class _Found:
             final_tokens=tuple(dict.fromkeys(self.final)),
             mid_tokens=tuple(dict.fromkeys(self.mid)),
         )
+
+
+def _incomplete(read: HoldRead) -> bool:
+    """[V2.205] (DW-01): a mid-hold read that cannot say nothing else appeared: its snapshot not
+    stable or growing, or its report carrying an `unknown` the final read's report would also
+    refuse (`_report`: an `unknown` class or cause, or an unread fact). A poll never reads the
+    window list, so that one unread fact is the tier's, judged on full reads
+    (`claims._window_facts`). No `unknown` cause of the observer comes from the evidence or the
+    sent field, so none is set aside here."""
+    report = read.report
+    unknown = "unknown" in report.classes or any(t.startswith("unknown") for t in report.tokens)
+    return (
+        not read.seen.snapshot.stable
+        or read.seen.growing
+        or unknown
+        or bool(report.unread - {"windows"})
+    )
 
 
 def raw_on(raw: RawValueRead, final: Snapshot, field: RuntimeId) -> RawValueRead:

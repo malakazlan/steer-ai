@@ -462,6 +462,119 @@ def test_a_toast_shown_at_1s_and_hidden_at_3s_is_not_proven() -> None:
     assert "extra_effect" in result.tokens
 
 
+def scripted_late_toast(acted: tuple[int, ...]) -> HeldWatch:
+    """[V2.205] (DW-03): the real full hold on a fake clock where the screen changes (an
+    unnamed node) at the deadline poll, so the watch reads once more, and a named toast shows
+    only on that last poll, which the hold reuses as its final read."""
+    clock = [0.0]
+    spinner = [("spin", "Group", "", (7, 60), "doc")]
+    toast = [("toast", "Text", "Message not sent", (7, 50), "doc")]
+
+    def read() -> Observed:
+        now = clock[0]
+        if now < 0.3:
+            return poll_tier(BEFORE)
+        rows = [*page(BUBBLE, hint=HINT_BACK)]
+        if now >= SUBMIT_GUARD_S:
+            rows = [*rows, *spinner]
+        if now >= SUBMIT_GUARD_S + 0.2:
+            rows = [*rows, *toast]
+        return poll_tier(build(rows, taken_at=now))
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    result = watch(
+        read,
+        full(BEFORE),
+        acted=acted,
+        clock=lambda: clock[0],
+        sleep=sleep,
+        poll_s=0.25,
+        settle_s=0.5,
+        deadline_s=SUBMIT_GUARD_S,
+        full=lambda seen: full(seen.snapshot),
+        submit=True,
+        full_hold=True,
+    )
+    assert isinstance(result, HeldWatch)
+    return result
+
+
+def test_a_token_on_the_reused_last_poll_counts_as_final_only() -> None:
+    """[V2.205] (DW-03): the last poll is stored as a mid read and its snapshot is the final
+    read's; a token on that snapshot is the final read's alone."""
+    hold = scripted_late_toast(SEND)
+    final = hold.reads[hold.final]
+    toasted = [
+        r for r in hold.reads if any(e.name == "Message not sent" for e in r.seen.snapshot.elements)
+    ]
+    assert [r.seen.snapshot is final.seen.snapshot for r in toasted] == [True, True]
+    result = judge(hold)
+    assert "extra_effect" in result.final_tokens
+    assert "extra_effect" not in result.mid_tokens
+
+
+def test_a_span_with_no_text_is_too_short_from_the_end_only() -> None:
+    """[V2.205] (DW-06): `too_short` is a property of the span, filed once, final only."""
+    span = GoalSpan.of("reply \u200b\u200b to the team", 6, 8)  # format characters only
+    mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)), span=span)
+    assert "too_short" in result.final_tokens
+    assert "too_short" not in result.mid_tokens
+
+
+def _incomplete(case: str) -> Observed:
+    rows = page(BUBBLE, hint=HINT_BACK)
+    if case == "unstable":
+        return poll_tier(build(rows, taken_at=1.0, stable=False))
+    if case == "growing":
+        return dataclasses.replace(poll_tier(build(rows, taken_at=1.0)), growing=True)
+    if case == "minimized":
+        return poll_tier(dataclasses.replace(build(rows, taken_at=1.0), minimized=True))
+    return poll_tier(
+        build([(*r[:1], "Pane", *r[2:]) if r[1] == "Document" else r for r in rows], taken_at=1.0)
+    )
+
+
+@pytest.mark.parametrize("case", ["unstable", "growing", "minimized", "no_document"])
+def test_an_incomplete_mid_hold_read_is_not_proven(case: str) -> None:
+    """[V2.205] (DW-01): a mid-hold read that is not stable, is growing, or whose report has an
+    `unknown` cause the final read would refuse cannot say nothing else appeared: its own token
+    `mid_read_incomplete`, from the mid read, never retried."""
+    hold = hold_on(AFTER, ("poll", _incomplete(case), 1000))
+    result = judge(hold)
+    assert not result.proven
+    assert "mid_read_incomplete" in result.mid_tokens
+    assert "mid_read_incomplete" not in result.final_tokens
+
+
+def test_an_unstable_mid_poll_that_leaves_out_a_transient_toast_is_not_proven() -> None:
+    """[V2.205] (DW-01): the toast was on screen between two complete reads, and the one poll
+    that could have seen it was incomplete, so its absence there proves nothing."""
+    unstable = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0, stable=False)
+    hold = hold_on(AFTER, ("poll", poll_tier(unstable), 1000))
+    result = judge(hold)
+    assert not result.proven
+    assert result.mid_tokens == ("mid_read_incomplete",)
+
+
+def test_a_complete_mid_poll_is_not_incomplete() -> None:
+    mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
+    assert judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000))).proven
+
+
+def test_a_named_change_outside_the_scope_document_is_not_seen() -> None:
+    """[V2.205] (DW-02), RECORDED LIMIT: step 4 judges named changes inside the scope Document
+    and window or dialog facts only; a new named element under the window but outside the
+    Document (browser chrome) does not change the verdict."""
+    chrome = ("chrome", "Text", "Download finished", (7, 95), None)
+    after = build([*page(BUBBLE, hint=HINT_BACK), chrome], taken_at=5.0)
+    mid = build([*page(BUBBLE, hint=HINT_BACK), chrome], taken_at=1.0)
+    assert judge(hold_on(after, ("poll", poll_tier(mid), 1000))).proven
+    assert judge(hold_on(AFTER)) == judge(hold_on(after))
+
+
 # ---- O2: the evidence rule -----------------------------------------------------------------
 
 
@@ -890,9 +1003,9 @@ def test_each_read_tokens_come_from_their_read_and_the_holds_from_the_end() -> N
     hold as a whole (`hold_short`, the composer, the evidence) comes from the end."""
     other = dataclasses.replace(AFTER, taken_at=1.0, hwnd=0x20)
     result = judge(held(("poll", poll_tier(other), 1000), ("full", full(AFTER), GUARD_MS - 1)))
-    assert result.mid_tokens == ("window_changed",)
+    assert result.mid_tokens == ("window_changed", "mid_read_incomplete")  # [V2.205] DW-01
     assert result.final_tokens == ("hold_short",)
-    assert set(result.tokens) == {"window_changed", "hold_short"}
+    assert set(result.tokens) == {"window_changed", "mid_read_incomplete", "hold_short"}
 
 
 def test_a_placeholder_on_a_poll_read_is_exempt_only_when_the_final_value_is_raw_empty() -> None:
