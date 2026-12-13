@@ -21,7 +21,7 @@ import pytest
 
 from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode
-from steerai.loop2 import gate_ledger, runner
+from steerai.loop2 import gate_ledger, record, runner
 from steerai.loop2.consent import ASK_TIMEOUT_S, Consents
 from steerai.loop2.decision import Decision, SubgoalDoc
 from steerai.loop2.loop import (
@@ -188,6 +188,35 @@ def test_a_click_send_carries_the_buttons_automation_id(tmp_path: Path) -> None:
     (ask,) = gate.asks
     assert (ask.verb, ask.target_name, ask.automation_id) == ("click", "Send", "send-btn")
     assert ask.params["commit"] == "send"
+
+
+ROLE_CANARY = "qzrolecanaryqz"
+
+
+def test_a_target_role_off_the_closed_set_ends_role_unlisted_before_the_ask(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """[V2.209] (2): the role is checked with `record.closed_role` before the ask: no ask, no
+    record, no send, and the role text nowhere."""
+    button = dataclasses.replace(INNER_SEND, role=ROLE_CANARY)
+    screen = _inner()
+    elements = [button if e.id == button.id else e for e in screen.snapshot.elements]
+    screen = dataclasses.replace(
+        screen, snapshot=dataclasses.replace(screen.snapshot, elements=elements)
+    )
+    gate = gate_for(_inner_then(_send_click(button), screen=screen), tmp_path)
+    outcome = _go(gate)
+    assert _end(outcome) == ("blocked", "role_unlisted")
+    assert gate.asks == []
+    assert _sends(gate.world) == []
+    assert "write" not in gate.world.events
+    out = capsys.readouterr()
+    assert ROLE_CANARY not in repr(outcome) + out.out + out.err
+
+
+def test_the_gated_path_checks_the_role_with_the_ledgers_own_rule() -> None:
+    """[V2.209] (2): the same function the ledger's write runs, not a copy."""
+    assert vars(runner)["closed_role"] is record.closed_role
 
 
 def test_a_no_dispatches_nothing_and_writes_nothing(tmp_path: Path) -> None:

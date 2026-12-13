@@ -198,7 +198,13 @@ from steerai.loop2.query import (
     spans_shared,
     top_document_replaced,
 )
-from steerai.loop2.record import UNNAMED_TARGET, close_caution, close_token, unnamed
+from steerai.loop2.record import (
+    UNNAMED_TARGET,
+    close_caution,
+    close_token,
+    closed_role,
+    unnamed,
+)
 from steerai.loop2.send_class import (
     carries_send_word,
     money_reading,
@@ -3829,6 +3835,18 @@ class _Run:
             self.fresh[element.runtime_id] = self.ports.read_value(element)
         return self.fresh[element.runtime_id]
 
+    def _may_pass(self, element: Element) -> None:
+        """What ends a gated action before its pass starts, so before any ask: the pass cap,
+        a record still open, and [V2.209] (2) a target role the ledger would refuse, checked
+        with the ledger's own rule (`record.closed_role`)."""
+        if self.step4.idle_passes >= GATE_PASS_LIMIT:  # [V2.141] (5), [V2.159] (5)
+            raise _End("blocked", Reason("gate_pass_limit"))
+        if self.record_open():  # c2c invariant; [V2.159] (2): never a crash
+            self.step4.gate_internal += 1
+            raise _End("stopped", Reason("gate_internal"))
+        if not closed_role(element.role):  # no role text on the line: the token only
+            raise _End("blocked", Reason("role_unlisted"))
+
     def _dispatch(
         self,
         sent: Dispatch,
@@ -3848,11 +3866,7 @@ class _Run:
         route = gate.route
         if element is None or route is None:
             raise AssertionError("a gated action has a target and a route")
-        if self.step4.idle_passes >= GATE_PASS_LIMIT:  # [V2.141] (5), [V2.159] (5)
-            raise _End("blocked", Reason("gate_pass_limit"))
-        if self.record_open():  # c2c invariant; [V2.159] (2): never a crash
-            self.step4.gate_internal += 1
-            raise _End("stopped", Reason("gate_internal"))
+        self._may_pass(element)
         self.step4.gate_passes += 1
         request = self._gate_request(gate, observed)
         step4 = self._step4_ports()
