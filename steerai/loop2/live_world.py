@@ -151,9 +151,10 @@ class Monitor(Protocol):
         ...
 
     def mark_ask_open(self, target: int) -> None:
-        """[V2.193], B10, X13: the step 4 ask's answer bracket, bound to the application that
-        owns the target window (its process, resolved at the open). Refused (a second open, a
-        target that is not a window handle or whose process cannot be read, a monitor that is
+        """[V2.193], [V2.194], B10, X13: the step 4 ask's answer bracket, bound to the application
+        of the target window (the process of its root owner, resolved at the open). Refused (a
+        second open, a target that is not a window handle or whose root owner or process cannot
+        be read, a monitor that is
         not running) as `SteerError(GATE_BLOCKED, "ask_bracket_failed")`. No caller opens one
         yet (the wiring PR)."""
         ...
