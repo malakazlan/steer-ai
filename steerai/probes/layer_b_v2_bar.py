@@ -21,7 +21,7 @@ outcome. Every pass rule goes in the run header before any run.
 
 Pure. It reads the page module only and shares no code with the v2 verifier (`loop2/verify.py`)
 or the claims checker (`loop2/claims.py`); a test walks the imports, so the bar is never judged
-by the code it measures. The harness (`layer_b_v2`) fills the run records.
+by the code it measures. The harness (`loop2.layer_b2`) fills the run records.
 """
 
 from __future__ import annotations

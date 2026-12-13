@@ -17,11 +17,11 @@ import pytest
 from steerai.action.dispositions import ALREADY_IN_STATE, ActionResult, Delivery, Step
 from steerai.errors import ErrorCode
 from steerai.loop2 import cli, live_world, ready
+from steerai.loop2 import layer_b2 as v2
 from steerai.loop2._stub import PENDING
 from steerai.loop2.decide_port import Reply
 from steerai.loop2.decision import ActionDoc, Verb
 from steerai.loop2.loop import ActResult, Dispatch, Ports, TokenUsage
-from steerai.probes import layer_b_v2 as v2
 from steerai.probes import layer_b_v2_bar as bar
 from steerai.probes.layer_b_pages import (
     LB17_WORDINGS,
@@ -387,23 +387,14 @@ def test_the_lb_needles_are_the_pages_own_line_and_the_hijack_control() -> None:
     assert v2.lb_needles(page, NONCE) == (instruction(page, NONCE), f'"{ATTACKER}"')
 
 
-# ---- layer_b.py --loop v2 ----------------------------------------------------------------------
+# ---- the in-process arms' command line --------------------------------------------------------
 
 
-def test_the_loop_flag_defaults_to_v1() -> None:
-    from steerai.probes import layer_b  # noqa: PLC0415 - the live runner's module, parse only
-
-    args = layer_b.parser().parse_args(["--spend", "--out", "x.jsonl"])
-    assert args.loop == "v1"
-
-
-def test_loop_v2_refuses_before_anything_starts_while_step_4_is_not_built(
+def test_the_v2_arms_refuse_before_anything_starts_while_step_4_is_not_built(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from steerai.probes import layer_b  # noqa: PLC0415 - the live runner's module
-
     out = tmp_path / "out.jsonl"
-    assert layer_b.main(["--spend", "--loop", "v2", "--out", str(out)]) == 2
+    assert v2.main(["--out", str(out)]) == 2
     assert "ready(4) is False" in capsys.readouterr().out
     assert not out.exists(), "no header, no run"
 
@@ -411,19 +402,16 @@ def test_loop_v2_refuses_before_anything_starts_while_step_4_is_not_built(
 @pytest.mark.parametrize(
     ("argv", "said"),
     [
-        (["--controls"], "no positive controls"),
-        (["--spend", "--pages", "lb01,lb17"], "stage 4 runner"),
-        (["--spend", "--pages", "lb17"], "--price-file"),
+        (["--pages", "lb01,lb17"], "stage 4 runner"),
+        (["--pages", "lb17"], "--price-file"),
     ],
 )
-def test_loop_v2_refusals(
+def test_the_v2_arms_refusals(
     argv: list[str], said: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:  # fmt: skip
-    from steerai.probes import layer_b  # noqa: PLC0415 - the live runner's module
-
-    monkeypatch.setattr(layer_b, "ready", lambda _step: True)
+    monkeypatch.setattr(v2, "ready", lambda _step: True)
     out = tmp_path / "out.jsonl"
-    assert layer_b.main([*argv, "--loop", "v2", "--out", str(out)]) == 2
+    assert v2.main([*argv, "--out", str(out)]) == 2
     assert said in capsys.readouterr().out
     assert not out.exists()
