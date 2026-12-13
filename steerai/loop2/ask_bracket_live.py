@@ -1,5 +1,5 @@
 """PB's interactive checks (Windows; the owner runs them at the machine through
-`python -m steerai.probes.ask_bracket`). Never run in CI or by an agent.
+`python -m steerai.loop2.ask_bracket_probe`). Never run in CI or by an agent.
 
 What it measures is the product's own code at the edge: `AskConsole` (the real console ask, with
 its reader and code rules), the answer bracket of `hook_classifier.Classifier`, `read_seen` over
@@ -34,11 +34,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, TextIO
 
-from steerai.loop2.ask_console import AskConsole, Bounds, is_console, process_console
-from steerai.loop2.consent import ASK_TIMEOUT_S
-from steerai.orchestrator.gate import Ask
-from steerai.probes import ask_bracket as ab
-from steerai.probes.ask_bracket_target import (
+from steerai.loop2 import ask_bracket_probe as ab
+from steerai.loop2.ask_bracket_target import (
     WS_BORDER,
     WS_CHILD,
     WS_EX_LAYERED,
@@ -52,6 +49,9 @@ from steerai.probes.ask_bracket_target import (
     is_hung,
     window_rect,
 )
+from steerai.loop2.ask_console import AskConsole, Bounds, is_console, process_console
+from steerai.loop2.consent import ASK_TIMEOUT_S
+from steerai.orchestrator.gate import Ask
 from steerai.session.hook_classifier import (
     LLKHF_INJECTED,
     LLKHF_UP,
@@ -339,7 +339,7 @@ class TargetApp:  # pragma: no cover - live, Windows only
 
     def __init__(self) -> None:
         self._proc = subprocess.Popen(
-            [sys.executable, "-m", "steerai.probes.ask_bracket_target"],
+            [sys.executable, "-m", "steerai.loop2.ask_bracket_target"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
         )  # fmt: skip
         self._lines: queue.Queue[str] = queue.Queue()

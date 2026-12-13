@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from steerai.probes import ask_bracket as ab
-from steerai.probes.ask_bracket_target import HANG_MAX_S, parse_command
+from steerai.loop2 import ask_bracket_probe as ab
+from steerai.loop2.ask_bracket_target import HANG_MAX_S, parse_command
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY
 from steerai.session.hook_classifier import BRACKET_LAG_MS, Seen
 
@@ -575,18 +575,21 @@ def _imports(path: Path) -> set[str]:
     return names
 
 
+PROBE_FILES = ("ask_bracket_probe.py", "ask_bracket_live.py", "ask_bracket_target.py")
+
+
 def test_nothing_in_the_product_imports_the_probe() -> None:
-    for package in ("loop2", "session", "orchestrator", "action", "app"):
-        folder = ROOT / "steerai" / package
-        if not folder.is_dir():
+    """The probe lives in loop2 (only `run.py` may import loop2 from outside), but no module of
+    the package other than its own three files imports any of them."""
+    for path in (ROOT / "steerai").rglob("*.py"):
+        if path.parent.name == "loop2" and path.name in PROBE_FILES:
             continue
-        for path in folder.rglob("*.py"):
-            assert not any("probes.ask_bracket" in name for name in _imports(path)), path
+        assert not any("ask_bracket_" in name for name in _imports(path)), path
 
 
 def test_the_probe_never_switches_step_4_on() -> None:
-    for name in ("ask_bracket.py", "ask_bracket_live.py", "ask_bracket_target.py"):
-        text = (ROOT / "steerai" / "probes" / name).read_text("utf-8")
+    for name in PROBE_FILES:
+        text = (ROOT / "steerai" / "loop2" / name).read_text("utf-8")
         assert "LIVE_STEPS" not in text
         assert "step4_ports" not in text
 

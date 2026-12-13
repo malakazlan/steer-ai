@@ -2,7 +2,7 @@
 to, so the target is another process than the probe and its console ([V2.193]: the target is the
 application). Never a window of anything else.
 
-    python -m steerai.probes.ask_bracket_target
+    python -m steerai.loop2.ask_bracket_target
 
 It shows one window titled "Steer probe target" and writes one JSON line `{"main": <handle>,
 "pid": <id>}`. Then it reads one command per line on stdin and answers each with one JSON line:
