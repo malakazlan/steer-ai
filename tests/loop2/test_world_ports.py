@@ -16,11 +16,19 @@ from collections.abc import Callable
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
-from steerai.loop2.loop import TRIGGER_CLASSES, Dispatch, PortInterrupted, action_class, watch_kind
+from steerai.loop2.loop import (
+    TRIGGER_CLASSES,
+    Dispatch,
+    PatternRead,
+    PortInterrupted,
+    action_class,
+    watch_kind,
+)
 from steerai.loop2.runner import LOAD_GUARD_S, run_task
 from steerai.loop2.world_ports import (
     KILL_POLL_S,
     WAIT_S,
+    RawValueFacts,
     WorldPorts,
     WorldTimes,
     kill_sleep,
@@ -410,6 +418,12 @@ class Live:
         self._log("parent", handle)
         return self.parents.get(handle, ())
 
+    def pattern_facts(self, handle: object) -> PatternRead:
+        raise AssertionError(f"the step 4 pattern read is tested apart: {handle}")
+
+    def raw_value(self, handle: object) -> RawValueFacts:
+        raise AssertionError(f"the step 4 raw value read is tested apart: {handle}")
+
 
 BOX = element(42, "CheckBox", "Shop", (9, 42), 1)
 SECRET = element(43, "Edit", "Password", (9, 43), 1, secure=True)
@@ -771,6 +785,46 @@ def _held_ports() -> tuple[WorldPorts, Screen, Clock, Observed]:
     screen.changed = observed([*PAGE, element(77, "Text", "Sent", (9, 77), 1)])
     screen.change_at = clock.now + 0.3
     return ports, screen, clock, before
+
+
+class _HeldLive(Live):
+    def pattern_facts(self, handle: object) -> PatternRead:
+        self.calls.append(("pattern_facts", handle))
+        return PatternRead("Button", "Go", GO.runtime_id, True, False, False, False, False)
+
+
+def test_the_step_4_reads_resolve_only_on_the_holds_final_read() -> None:
+    """[V2.214] (3), ID-01: right after a full hold the pattern read resolves on its final
+    read; once any other read is handed out (an `observe` between the watch and the judge),
+    the step 4 reads are unread with no live call."""
+    clock = Clock()
+    page = _live_page()
+    screen = Screen(page, clock)
+    live = _HeldLive()
+    ports = WorldPorts(
+        poll_read=screen.poll_read,
+        full_from=screen.full_from,
+        interrupted=_never,
+        clock=clock,
+        pause=clock.pause,
+        touches=FirstTouches(),
+        times=WorldTimes(),
+        live=live,
+        key=KEY,
+        trace=lambda _t: None,
+    )
+    before = ports.observe()
+    assert ports.read_pattern_facts(GO) is None  # no hold yet
+    watched = ports.watch(before, _class_dispatch("submit"), full_hold=True)
+    assert ports.hold_final is watched.after
+    assert ports.read_pattern_facts(GO) is not None
+    assert ports.watch(before, _class_dispatch("submit")) is not None  # a plain watch after
+    assert ports.read_pattern_facts(GO) is None
+    ports.watch(before, _class_dispatch("submit"), full_hold=True)
+    ports.observe()
+    assert ports.read_pattern_facts(GO) is None
+    assert ports.read_raw_value(FIELD).fact is None
+    assert len([c for c in live.calls if c[0] == "pattern_facts"]) == 1
 
 
 @pytest.mark.parametrize("kind", ["submit", "trigger"])

@@ -17,14 +17,16 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any, Final, Literal, Protocol, TypeVar
 
 from steerai.action.execution import code_for
 from steerai.errors import SteerError
 from steerai.loop2.loop import (
     Dispatch,
+    PatternRead,
     PortInterrupted,
+    RawValueRead,
     WindowCovered,
     observer_scope,
     watch_kind,
@@ -34,7 +36,7 @@ from steerai.world.effects import Observed, ValueFact, value_fact
 from steerai.world.elements import Element
 from steerai.world.model import normalise_name
 from steerai.world.observe2 import GROW_GUARD_S, FirstTouches, first_observation, hold_still
-from steerai.world.watch import SUBMIT_GUARD_S, Watched, watch
+from steerai.world.watch import SUBMIT_GUARD_S, HeldWatch, Watched, watch
 
 KILL_POLL_S: Final = 0.05
 """[V2.40] Q4: a hold reads the switch at least this often (packet section 5)."""
@@ -44,6 +46,21 @@ WAIT_S: Final = GROW_GUARD_S
 T = TypeVar("T")
 Wanted = Literal["on", "off", "selected", "expanded", "collapsed"]
 WANTED: Final = frozenset({"on", "off", "selected", "expanded", "collapsed"})
+RAW_UNREAD: Final = RawValueRead(raw_empty=None, fact=None)
+"""The sent field's value read as unread: no call made, or a read that failed or did not match."""
+
+
+@dataclass(frozen=True)
+class RawValueFacts:
+    """[V2.172] (2), [V2.196] (3): one cached read of a field: its control-type role, raw name
+    and RuntimeId, its IsPassword (None: not read), and its text (None: unread, no Value
+    pattern, or not read because the field is or may be secure). The text stays in memory."""
+
+    role: str
+    name: str
+    runtime_id: tuple[int, ...]
+    secure: bool | None
+    text: str | None = field(repr=False)
 
 
 class LiveElements(Protocol):
@@ -73,6 +90,17 @@ class LiveElements(Protocol):
 
     def raw_parent(self, handle: Any) -> tuple[int, ...]:  # Any: a COM element pointer
         """[V2.125] FH-06/FH-08: the RuntimeId of the raw-view parent; () when it has none."""
+        ...
+
+    def pattern_facts(self, handle: Any) -> PatternRead:  # Any: a COM element pointer
+        """[V2.172] (3): role, raw name, RuntimeId and the five availabilities, in one call;
+        each availability None when unread. A failed call raises its taxonomy code."""
+        ...
+
+    def raw_value(self, handle: Any) -> RawValueFacts:  # Any: a COM element pointer
+        """[V2.172] (2), [V2.196] (3), [V2.214] (1): the field's identity and IsPassword in one
+        cached call that never requests the value; the text by one separate read only when
+        IsPassword reads exactly False, dropped unless a re-read after it is still False."""
         ...
 
 
@@ -163,6 +191,9 @@ class WorldPorts:
         """[V2.62] the bound window's cover, read before any wait for a page; None never covered."""
         self.last: Observed | None = None
         """The last observation this adapter handed out, from observe, watch or settle."""
+        self.hold_final: Observed | None = None
+        """[V2.214] (3): the final read of the last full hold; the step 4 reads resolve only
+        while it is still `last` (no read handed out since)."""
 
     def _sleep(self, seconds: float) -> None:
         kill_sleep(seconds, interrupted=self._interrupted, pause=self._pause)
@@ -231,6 +262,7 @@ class WorldPorts:
             full_hold=full_hold,
         )
         self._handed(watched.after)
+        self.hold_final = watched.after if isinstance(watched, HeldWatch) else None
         return watched
 
     def settle(self, observed: Observed, guard_s: float) -> Observed:
@@ -332,6 +364,73 @@ class WorldPorts:
             return None
         parent = self._read(lambda: self._live.raw_parent(handle))
         return parent or None
+
+    def read_pattern_facts(self, element: Element) -> PatternRead | None:
+        """`Step4Ports.read_pattern_facts` ([V2.171] Q-B, [V2.172] (3), packet 4c.5 A3): the
+        five availabilities of the element as listed on the last observation (the hold's final
+        full read), through that read's handle, with the role, raw name and RuntimeId read in
+        the same call. None when unread as a whole: not listed exactly once with a live handle,
+        secure or unread-secure, a failed call, or an identity that is not the element's (the
+        raw name compared exactly, [V2.204]). The one place a mismatch is decided. [V2.214]
+        (3): unread with no call unless the last observation is the hold's final read."""
+        handle = self._held_handle(element)
+        if handle is None:
+            return None
+        read = self._read(lambda: self._live.pattern_facts(handle))
+        return read if read is not None and self._same_identity(read, element) else None
+
+    def read_raw_value(self, element: Element) -> RawValueRead:
+        """`Step4Ports.read_raw_value` ([V2.172] (2), [V2.196] (3), [V2.204], A4): the sent
+        field's one value read after the hold, through its handle on the last observation, with
+        the identity read in the same call. `raw_empty` is length zero with no fold. Unread
+        (`RAW_UNREAD`) when it does not resolve, is listed secure or unread-secure, reads secure
+        or unread-secure live before the read (no value is then fetched) or in it, fails, has no
+        text, or carries an identity that is not the element's (the raw name exactly), or when
+        the last observation is not the hold's final read ([V2.214] (3))."""
+        handle = self._held_handle(element)
+        facts = None if handle is None else self._raw_facts(handle)
+        if facts is None or facts.text is None or not self._same_identity(facts, element):
+            return RAW_UNREAD
+        return RawValueRead(
+            raw_empty=len(facts.text) == 0,
+            fact=value_fact(facts.text, key=self._key),
+            role=facts.role,
+            name=facts.name,
+            runtime_id=facts.runtime_id,
+        )
+
+    def _held_handle(self, element: Element) -> Any:  # Any: a COM element pointer, or None
+        """[V2.214] (3), ID-01: the element's handle on the hold's final read, which must still
+        be the last observation handed out (the verdict's candidates come from that read);
+        None otherwise, traced."""
+        if self.last is None or self.last is not self.hold_final:
+            self._trace("read_not_hold_final")
+            return None
+        return self._listed_handle(element)
+
+    def _raw_facts(self, handle: Any) -> RawValueFacts | None:  # Any: a COM element pointer
+        """The field's live IsPassword first (no value is fetched from a field that reads secure
+        or unread), then the one cached read; None when either fails or reads secure."""
+        before = self._read(lambda: self._live.identity(handle))
+        if before is None:
+            return None
+        facts = None if before[2] is not False else self._read(lambda: self._live.raw_value(handle))
+        if before[2] is not False or (facts is not None and facts.secure is not False):
+            self._trace("read_secure_live")
+            return None
+        return facts
+
+    def _same_identity(self, read: PatternRead | RawValueFacts, element: Element) -> bool:
+        """[V2.196] (3), [V2.204]: the read's role, raw name and RuntimeId are the element's,
+        compared exactly; a mismatch is traced."""
+        same = (read.role, read.name, read.runtime_id) == (
+            element.role,
+            element.name,
+            element.runtime_id,
+        )
+        if not same:
+            self._trace("read_identity_changed")
+        return same
 
     def _resolved(self, element: Element) -> Any:  # Any: a COM element pointer, or None
         """Resolve as `act` does (packet 2.7): the one element with this RuntimeId on the last
