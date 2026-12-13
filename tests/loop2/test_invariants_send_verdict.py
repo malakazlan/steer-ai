@@ -819,6 +819,8 @@ def test_a_thread_container_gone_on_a_mid_hold_read_is_not_proven() -> None:
     result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)))
     assert not result.proven
     assert "container_gone" in result.tokens
+    assert "container_gone" in result.mid_tokens  # [V2.196] (3): from the mid-hold read
+    assert "container_gone" not in result.final_tokens
 
 
 def test_a_container_outside_the_recorded_landmark_is_not_proven() -> None:
@@ -912,6 +914,8 @@ def test_a_window_fact_on_a_mid_hold_full_read_is_not_proven() -> None:
     mid = full(dataclasses.replace(AFTER, taken_at=1.0), windows=(16, 17))
     result = judge(hold_on(AFTER, ("full", mid, 1500)))
     assert "windows_changed" in result.tokens
+    assert result.mid_tokens == ("windows_changed",)  # [V2.196] (3): from the mid-hold read
+    assert "windows_changed" not in result.final_tokens
 
 
 def test_another_window_on_any_read_is_not_proven() -> None:
