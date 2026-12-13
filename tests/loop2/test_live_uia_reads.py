@@ -276,6 +276,7 @@ class Live:
         self.raws: dict[object, RawValueFacts] = {}
         self.secure: dict[object, bool | None] = {}
         self.fail: Exception | None = None
+        self.identity_fail: Exception | None = None
         self.calls: list[tuple[str, object]] = []
 
     def _log(self, what: str, handle: object) -> None:
@@ -285,6 +286,8 @@ class Live:
 
     def identity(self, handle: object) -> tuple[str, str, bool | None]:
         self._log("identity", handle)
+        if self.identity_fail is not None:
+            raise self.identity_fail
         return "Edit", "Search", self.secure.get(handle, False)
 
     def pattern_facts(self, handle: object) -> PatternRead:
@@ -470,6 +473,14 @@ def test_a_listed_secure_field_makes_no_live_call(which: str) -> None:
         page = _page(unread_secure=frozenset({FIELD.id}))
     assert _ports(live, page).read_raw_value(target) == UNREAD
     assert live.calls == []
+
+
+def test_a_failed_secure_pre_read_fetches_no_value() -> None:
+    live = Live()
+    live.raws["h2"] = FIELD_RAW
+    live.identity_fail = com_error(UIA_E_ELEMENTNOTAVAILABLE)
+    assert _ports(live, _page()).read_raw_value(FIELD) == UNREAD
+    assert ("raw", "h2") not in live.calls
 
 
 def test_a_failed_raw_read_is_unread() -> None:
