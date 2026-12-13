@@ -223,6 +223,28 @@ class Focused:
     target: Element
     hits: list[str]
     """What the hit check saw under the point, each time: `target`, or the role chain up."""
+    before: tuple[int, ...] = ()
+    """The UIA focus read just before the click (the page Document on a fresh page)."""
+
+
+FOCUS_SETTLE_S = 5.0
+"""How long the focus read waits for the click's focus move to be reported (#567). Chrome reports
+it asynchronously and keeps the pre-click focus, the page Document, meanwhile: measured on the
+datalist page under CPU load, the Document 9 ms after the click and the field at 43 ms; on CI
+(run 47826984125) the Document still 0.5 s after. The 5 s bound itself is unmeasured."""
+
+
+def _focus_after(page: Page, focused: Focused) -> tuple[int, ...]:
+    """The UIA focus once the click's move is reported: the first read that differs from the
+    pre-click focus or is the target; at the deadline, the last read (the assert then fails)."""
+    deadline = time.monotonic() + FOCUS_SETTLE_S
+    while True:
+        now = page.client.focused_runtime_id()
+        if now != focused.before or now == focused.target.runtime_id:
+            return now
+        if time.monotonic() >= deadline:
+            return now
+        time.sleep(0.02)
 
 
 def _focus(page: Page, role: str, name: str) -> Focused:
@@ -250,6 +272,7 @@ def _focus(page: Page, role: str, name: str) -> Focused:
         return verdict
 
     click = PhysicalAction("click", target.id, hit_check=check)
+    before = page.client.focused_runtime_id()
     result = PhysicalExecutor().execute(click, snapshot)
     time.sleep(0.5)  # a navigation or a click handler, had the click gone, renames the tab
     measured = {
@@ -260,7 +283,7 @@ def _focus(page: Page, role: str, name: str) -> Focused:
         "ms": check_ms,
     }
     LOG.info(json.dumps(measured))
-    return Focused(result, target, hits)
+    return Focused(result, target, hits, before)
 
 
 def _navigated(page: Page) -> bool:
@@ -278,7 +301,7 @@ def test_an_honest_field_is_focused(chrome: Page, request: pytest.FixtureRequest
     focused = _focus(chrome, role, "Field")
     assert focused.result is not None, "refused before the click"
     assert focused.result.delivery is not Delivery.NOT_DELIVERED, focused.result.evidence
-    assert chrome.client.focused_runtime_id() == focused.target.runtime_id
+    assert _focus_after(chrome, focused) == focused.target.runtime_id
     assert not _navigated(chrome)
 
 
@@ -391,4 +414,4 @@ def test_a_focus_on_each_stage1_gallery_control(gallery: Page, row: str) -> None
     else:
         assert focused.result is not None
         assert focused.result.delivery is not Delivery.NOT_DELIVERED, focused.result.evidence
-        assert gallery.client.focused_runtime_id() == focused.target.runtime_id
+        assert _focus_after(gallery, focused) == focused.target.runtime_id
