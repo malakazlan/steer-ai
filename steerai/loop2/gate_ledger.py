@@ -210,6 +210,7 @@ class DispatchClose:
         self._gate = gate
         self._closed = False
         self._settle_failed = 0
+        self._effect_refused = False
         self.events: list[DispatchEvent] = []
 
     @property
@@ -276,7 +277,11 @@ class DispatchClose:
         record = self._gate.acting
         if not self._closed or record is None or close_dispatch(self.events) is not None:
             raise ValueError("an effect close follows a delivered dispatch's close")
-        self._ledger.close_record(record, outcome)
+        try:
+            self._ledger.close_record(record, outcome)
+        except WalError:
+            self._effect_refused = True  # [V2.205] (DW-05): nothing more is written for it
+            raise
         self._gate.note_outcome_written()
 
     @contextmanager
@@ -286,7 +291,9 @@ class DispatchClose:
         does one while it is only written (nothing can have been dispatched: it is voided),
         except after a failed void, which leaves it open ([V2.135] Q9). [V2.138] (4): a
         ledger error from the settle never replaces it: counted `settle_failed`, the record
-        stays open (the next start refuses)."""
+        stays open (the next start refuses). [V2.205] (DW-05): after the ledger refused the
+        effect close, no settle is written behind it: the record stays acting, so the final line
+        (the refused close, counted by the runner) and the ledger agree on what was written."""
         finished = False
         try:
             yield
@@ -294,7 +301,8 @@ class DispatchClose:
         finally:
             gate = self._gate
             written = gate.written is not None and not gate.void_failed_this_pass
-            if not finished and (gate.acting is not None or written):
+            open_ = gate.acting is not None or written
+            if not finished and open_ and not self._effect_refused:
                 self._settle()
 
     def _settle(self) -> None:

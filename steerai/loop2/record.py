@@ -10,6 +10,7 @@ The functions here are pure: the durable file that holds the records is `steerai
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -18,11 +19,30 @@ from typing import Final, Literal, get_args
 from steerai.action.dispositions import ActionResult
 from steerai.loop2.claims import Phase
 from steerai.loop2.decision import ActionDoc
+from steerai.loop2.history import UIA_CONTROL_TYPES
 from steerai.orchestrator.contracts import GateDecision, Risk, Target
 from steerai.orchestrator.ledger import Admission, action_key
 from steerai.world.effects import EffectReport
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot
+
+NUMERIC_ROLE: Final = re.compile("0|-?[1-9][0-9]{0,9}")
+"""The snapshot's role for a control type id with no name, `str(type_id)` (uia_snapshot
+`_walk_cached`): a canonical decimal integer, ASCII digits only, in the signed 32-bit range of
+`typedef int CONTROLTYPEID;` (UIAutomationCore.h, Windows SDK 10.0.19041.0)."""
+CONTROL_TYPE_ID_RANGE: Final = range(-(2**31), 2**31)
+UNLISTED: Final = "unlisted"
+"""[V2.209] (1): the role a replayed record holds in place of one outside the closed set; it is
+outside the set itself, so it is never written."""
+
+
+def closed_role(role: str) -> bool:
+    """[V2.191] (3), [V2.209]: a role is a control type's programmatic name
+    (`history.UIA_CONTROL_TYPES`, what `Element.role` holds) or the numeric fallback."""
+    if role in UIA_CONTROL_TYPES:
+        return True
+    return NUMERIC_ROLE.fullmatch(role) is not None and int(role) in CONTROL_TYPE_ID_RANGE
+
 
 Kind = Literal["commit", "caution"]
 """A declared commit (send, submit, delete, pay) or a caution action (an Enter or click that falls

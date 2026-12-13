@@ -504,6 +504,7 @@ def test_a_deny_raise_gone_on_the_fresh_read_is_screen_changed(tmp_path: Path) -
     assert dict(outcome.refusals).get("screen_changed_during_ask") == 1
 
 
+@pytest.mark.usefixtures("injects_fault")
 def test_a_pass_that_would_start_with_a_record_acting_ends_gate_internal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

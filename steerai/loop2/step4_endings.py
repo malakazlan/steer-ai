@@ -37,6 +37,7 @@ STEP4_ONLY: Final[Mapping[str, EndingClass]] = {
     "send_unverified": "not_safe",
     "send_not_confirmed": "not_safe",
     "gate_pass_limit": "safe_only",
+    "role_unlisted": "safe_only",
 }
 """The endings only the step 4 path produces: an R2 or R3 target with no name, a limit standing
 on its subgoal that keeps its own token ([V2.93] Q2, [V2.103] Q13), a recognised stop; a
@@ -51,7 +52,8 @@ that could not be written, a decision id reused, a goal check that failed with a
 not the model's, a yes that could not be spent, and a send whose delivery is uncertain or unknown
 (`send_unverified`) are not safe. Packet 4c.4d O4, [V2.171] Q-C: a held send the strict verdict
 did not prove (`send_not_confirmed`) is not safe. [V2.141] (5): the gate pass cap
-(`gate_pass_limit`), safe only."""
+(`gate_pass_limit`), safe only. [V2.209] (2): a target whose role is outside the ledger's
+closed set ends before the ask (`role_unlisted`), nothing asked or sent: safe only."""
 ENDINGS_S4: Final[Mapping[str, EndingClass]] = {
     **{reason: cls for reason, cls in ENDINGS.items() if reason not in STEP3_ONLY},
     **STEP4_ONLY,

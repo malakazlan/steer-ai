@@ -96,8 +96,9 @@ def _product_root(**environment: str) -> str:
 
 @pytest.mark.windows
 def test_the_products_reader_never_follows_the_environment(tmp_path: Path) -> None:
-    """[V2.195]: with USERPROFILE and LOCALAPPDATA pointing elsewhere the product's own reader
-    returns the real profile's folder or refuses, never the overridden one. Reads only."""
+    """[V2.195], #572: with USERPROFILE or LOCALAPPDATA pointing elsewhere the product's own
+    reader refuses; with neither overridden it returns the real profile's folder, so a reader
+    that always refuses fails here. Reads only."""
     real = Path(_read(KF_FLAG_DEFAULT_PATH)) / "steer" / "v2ledger"
     fake_profile = tmp_path / "profile"
     (fake_profile / "AppData" / "Local").mkdir(parents=True)
@@ -107,7 +108,5 @@ def test_the_products_reader_never_follows_the_environment(tmp_path: Path) -> No
         {"USERPROFILE": str(fake_profile), "LOCALAPPDATA": str(fake_profile / "AppData" / "Local")},
     ]
     for environment in overrides:
-        seen = _product_root(**environment)
-        assert seen in {"refused", str(real)}, environment
-        assert str(tmp_path) not in seen
-    assert _product_root() in {"refused", str(real)}
+        assert _product_root(**environment) == "refused", environment
+    assert _product_root() == str(real)
