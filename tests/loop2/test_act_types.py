@@ -159,11 +159,12 @@ def test_no_app_host_or_browser_literal_in_act_types() -> None:
 
 
 def test_nothing_else_in_loop2_imports_act_types_yet() -> None:
-    """Steps 3 and 4 cannot change: no loop2 module but the ladder (5.1) refers to it. The
+    """Steps 3 and 4 cannot change: no loop2 module but the ladder (5.1) and the aim (5.2)
+    refers to it. The
     one exception is `ready()`'s stub-registry import, which #355 requires of every module."""
     users = []
     for path in sorted(LOOP2.rglob("*.py")):
-        if path.name in ("act_types.py", "ladder.py", "__init__.py"):
+        if path.name in ("act_types.py", "ladder.py", "aim.py", "__init__.py"):
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names: list[str] = []
