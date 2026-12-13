@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import dataclasses
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -61,6 +62,32 @@ from tests.loop2.world_fakes import World, act, held, report, task
 pytestmark = pytest.mark.usefixtures("r2_spy")
 _ = r2_spy  # the fixture, imported for `usefixtures`
 HOWS = ("enter", "click")
+
+
+@pytest.fixture
+def injects_fault() -> None:
+    """Requested by a test that injects an internal fault on purpose (`no_internal_fault`)."""
+
+
+@pytest.fixture(autouse=True)
+def no_internal_fault(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """[V2.196] (2): the catch-all after the reads ends any fault not proven, counted as
+    `gate_internal`; right at run time, it would let a programming error of our own pass here as
+    a not-proven ending. So every run a test makes must count no internal fault, unless the
+    test requests `injects_fault`."""
+    runs: list[_Run] = []
+    made = _Run.__init__
+
+    def kept(self: _Run, *args: Any, **kw: Any) -> None:  # Any: `_Run`'s own signature
+        made(self, *args, **kw)
+        runs.append(self)
+
+    monkeypatch.setattr(_Run, "__init__", kept)
+    yield
+    if "injects_fault" not in request.fixturenames:
+        assert [run.step4.gate_internal for run in runs] == [0] * len(runs)
 
 
 def _run(gate: Gate) -> _Run:
@@ -475,6 +502,7 @@ def _fails(*_args: object, **_kw: object) -> NoReturn:
 
 
 @pytest.mark.parametrize("fault", ["read", "verdict", "hold"])
+@pytest.mark.usefixtures("injects_fault")
 def test_any_other_fault_is_not_proven_counted_gate_internal_never_a_raise(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
