@@ -75,6 +75,11 @@ def test_the_verdict_and_hold_shapes_are_guarded() -> None:
         SendVerdict(True, (), ((1,), (2,), (3,), (4,), (5,)))
     with pytest.raises(ValueError, match="a verdict is proven with no token"):
         SendVerdict(False, (), ())
+    with pytest.raises(ValueError, match="where it came from"):
+        SendVerdict(False, ("no_match",), ())
+    with pytest.raises(ValueError, match="where it came from"):
+        SendVerdict(False, ("no_match",), (), final_tokens=("no_match", "unstable"))
+    assert SendVerdict(False, ("unstable",), (), mid_tokens=("unstable",)).final_tokens == ()
     with pytest.raises(ValueError, match="raw_empty and fact come from one read"):
         RawValueRead(True, None)
     with pytest.raises(ValueError, match="a raw-empty field is never filled"):

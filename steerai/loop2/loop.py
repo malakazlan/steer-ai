@@ -1025,7 +1025,12 @@ class Step4Outcome(TaskOutcome):
     verdict_tokens: tuple[tuple[str, int], ...] = ()
     """Packet 4c.4d O16, [V2.94] (1), [V2.101], [V2.171] Q-I: the strict send verdict's tokens,
     each counted, in the order first seen; record-only (for the #514 probe), never history.
-    Set from 4c.4d3; empty before."""
+    Set from 4c.4d3; empty before. From [V2.196] (3): the tokens given on the final read or by
+    the hold as a whole; those of a mid-hold read are `verdict_mid_tokens`."""
+    verdict_mid_tokens: tuple[tuple[str, int], ...] = ()
+    """[V2.196] (3): the verdict's tokens given on a read of the hold other than its final read
+    (an extra effect seen mid-hold, counted apart from one on the final read); a token seen on
+    both is counted in both."""
     text_left_in_field: int | Literal["unknown"] | None = None
     """Packet 4c.4d O10, [V2.116] GR-27, [V2.118] (12): at a step 4 ending, the fields still
     holding the send text Steer typed (`unknown` when unread); a count, never the text. None:

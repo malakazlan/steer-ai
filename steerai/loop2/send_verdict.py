@@ -185,17 +185,24 @@ RAW_UNREAD: Final = RawValueRead(raw_empty=None, fact=None)
 class SendVerdict:
     """The verdict on one dispatched send: proven with no token and one to `MAX_EVIDENCE`
     evidence RuntimeIds, or not proven with at least one closed token (the evidence picked on
-    the final read is kept either way, record-only)."""
+    the final read is kept either way, record-only). [V2.196] (3): where each token came from:
+    `mid_tokens`, given by a check run on every read on a read of the hold other than its final
+    read; `final_tokens`, given on the final read or by the hold as a whole. A token can come
+    from both; every token comes from at least one."""
 
     proven: bool
     tokens: tuple[Reason, ...]
     evidence: tuple[RuntimeId, ...]
+    final_tokens: tuple[Reason, ...] = ()
+    mid_tokens: tuple[Reason, ...] = ()
 
     def __post_init__(self) -> None:
         if self.proven == bool(self.tokens):
             raise ValueError("a verdict is proven with no token, or not proven with a token")
         if self.proven and not 0 < len(self.evidence) <= MAX_EVIDENCE:
             raise ValueError("a proven verdict holds one to four evidence elements")
+        if set(self.tokens) != set(self.final_tokens) | set(self.mid_tokens):
+            raise ValueError("each token says where it came from: the final read or a mid one")
 
 
 @dataclass(frozen=True)
@@ -315,18 +322,20 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     final = held.reads[held.final]
     document = _scope(final.seen.snapshot, scope_document)
     if document is None:
-        return SendVerdict(False, ("no_scope",), ())
-    tokens: list[Reason] = []
+        return SendVerdict(False, ("no_scope",), (), final_tokens=("no_scope",))
+    found = _Found(held.final)
     if record.phase not in DISPATCHED:
-        tokens.append("no_record")
+        found.end(["no_record"])
     if sent is None or sent.span != span or sent.read_back is not True:
-        tokens.append("param_not_sent")
-    tokens.extend(_hold(held, final, guard_ms))
-    tokens.extend(_window_facts([r.report for r in held.reads if r.tier == "full"]))
-    for read in held.reads:
-        tokens.extend(_comparable(record.before, read.seen.snapshot, span))
+        found.end(["param_not_sent"])
+    found.end(_hold(held, final, guard_ms))
+    for at, read in enumerate(held.reads):
+        if read.tier == "full":
+            found.on(at, _window_facts([read.report]))
+    for at, read in enumerate(held.reads):
+        found.on(at, _comparable(record.before, read.seen.snapshot, span))
     if sent is None:
-        return SendVerdict(False, tuple(dict.fromkeys(tokens)), ())
+        return found.verdict(())
     raw = raw_on(raw, final.seen.snapshot, sent.field)
     picked = pick_evidence(
         record.before,
@@ -338,14 +347,14 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     )
     evidence = tuple(e.runtime_id for e in picked.elements)
     looks = {e.runtime_id: (e.role, comparable(e.name)) for e in picked.elements}
-    tokens.extend(picked.tokens)
-    tokens.extend(_report(final, picked.elements, acted))
+    found.end(picked.tokens)
+    found.end(_report(final, picked.elements, acted))
     container, refused = _container(record.before, final.seen, picked.elements, sent)
     if _cyclic(record.before) or any(_cyclic(r.seen.snapshot) for r in held.reads):
         refused = [*refused, "container_not_in_before"]
-    tokens.extend(refused)
+    found.end(refused)
     if container is not None and not refused:
-        tokens.extend(
+        found.end(
             _judged(
                 record.before,
                 final.seen.snapshot,
@@ -357,12 +366,13 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
             )
         )
     cleared = raw.raw_empty is True
-    for read in held.reads:
+    for at, read in enumerate(held.reads):
         if container is not None and all(
             e.runtime_id != container for e in read.seen.snapshot.elements
         ):
-            tokens.append("container_gone")
-        tokens.extend(
+            found.on(at, ["container_gone"])
+        found.on(
+            at,
             _extra(
                 record.before,
                 read,
@@ -371,13 +381,46 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
                 sent=sent,
                 span=span,
                 cleared=cleared,
-            )
+            ),
         )
-    tokens.extend(_steady(held, evidence))
-    tokens.extend(_composer(final.seen.snapshot, sent.field, raw))
-    if tokens:
-        return SendVerdict(False, tuple(dict.fromkeys(tokens)), evidence)
-    return SendVerdict(True, (), evidence)
+    found.end(_steady(held, evidence))
+    found.end(_composer(final.seen.snapshot, sent.field, raw))
+    return found.verdict(evidence)
+
+
+class _Found:
+    """[V2.196] (3): the verdict's tokens in the order found, each kept by where it came from:
+    the final read or the hold as a whole (`end`), or a check run on every read (`on`), which
+    files a read other than the final one as mid-hold."""
+
+    def __init__(self, final: int) -> None:
+        self.at_final = final
+        self.order: list[Reason] = []
+        self.final: list[Reason] = []
+        self.mid: list[Reason] = []
+
+    def end(self, tokens: Sequence[Reason]) -> None:
+        """`tokens` given on the final read or by the hold as a whole."""
+        self.final.extend(tokens)
+        self.order.extend(tokens)
+
+    def on(self, at: int, tokens: Sequence[Reason]) -> None:
+        """`tokens` given by a check on the hold's read number `at`."""
+        if at == self.at_final:
+            self.final.extend(tokens)
+        else:
+            self.mid.extend(tokens)
+        self.order.extend(tokens)
+
+    def verdict(self, evidence: tuple[RuntimeId, ...]) -> SendVerdict:
+        tokens = tuple(dict.fromkeys(self.order))
+        return SendVerdict(
+            not tokens,
+            tokens,
+            evidence,
+            final_tokens=tuple(dict.fromkeys(self.final)),
+            mid_tokens=tuple(dict.fromkeys(self.mid)),
+        )
 
 
 def raw_on(raw: RawValueRead, final: Snapshot, field: RuntimeId) -> RawValueRead:

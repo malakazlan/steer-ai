@@ -812,17 +812,36 @@ def test_every_token_of_a_not_proven_verdict_is_counted_and_none_reaches_history
     run = _run(gate)
     ((_, verdict),) = run.verdicts.values()
     assert verdict.tokens
-    assert dict(_out(run).verdict_tokens) == dict.fromkeys(verdict.tokens, 1)
+    assert set(verdict.tokens) == set(verdict.final_tokens) | set(verdict.mid_tokens)
+    assert dict(_out(run).verdict_tokens) == dict.fromkeys(verdict.final_tokens, 1)
+    assert dict(_out(run).verdict_mid_tokens) == {"extra_effect": 1}  # the toast at 1 s
     sent_at = max(i for i, r in enumerate(run.log) if isinstance(r, LogEntry))
     later = [render(r) for r in run.log[sent_at:]]
     assert not [line for line in later for t in VERDICT_TOKENS if t in line.split(":")]
     assert len(gate.world.views) == 2  # and no model view after the dispatch at all
     line = cli._result(_out(run), task().budgets, {})
-    assert line["step4"]["verdict_tokens"] == dict(sorted(dict.fromkeys(verdict.tokens, 1).items()))
+    step4 = line["step4"]
+    assert step4["verdict_tokens"] == dict(sorted(dict.fromkeys(verdict.final_tokens, 1).items()))
+    assert step4["verdict_mid_tokens"] == {"extra_effect": 1}
+
+
+def test_an_extra_effect_on_the_final_read_is_counted_apart_from_a_mid_one(tmp_path: Path) -> None:
+    """[V2.196] (3): the toast on the final read only counts in `verdict_tokens`, none mid."""
+    gate = send_gate(tmp_path)
+    page = gate.world.screen
+    reads = [
+        HoldRead("full", SENT_REPORT, sent_with(page), 1000),
+        HoldRead("full", SENT_REPORT, sent_with(page, TOAST), MIN_GUARD_MS),
+    ]
+    gate.world.holds = [held(reads)]
+    outcome = _out(_run(gate))
+    assert dict(outcome.verdict_tokens)["extra_effect"] == 1
+    assert outcome.verdict_mid_tokens == ()
 
 
 def test_a_proven_send_counts_no_verdict_token(tmp_path: Path) -> None:
-    assert _out(_run(send_gate(tmp_path))).verdict_tokens == ()
+    outcome = _out(_run(send_gate(tmp_path)))
+    assert (outcome.verdict_tokens, outcome.verdict_mid_tokens) == ((), ())
 
 
 def test_a_latched_refusal_with_no_why_counts_no_none_key(tmp_path: Path) -> None:

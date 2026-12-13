@@ -355,7 +355,10 @@ def test_bubbles_flat_in_the_landmark_beside_the_composer_are_not_proven(
     assert hold.report.classes == frozenset({"none"})
     result = judge(hold, record=record, acted=acted)
     assert result == SendVerdict(
-        proven=False, tokens=("container_holds_field",), evidence=((7, 31),)
+        proven=False,
+        tokens=("container_holds_field",),
+        evidence=((7, 31),),
+        final_tokens=("container_holds_field",),
     )
 
 
@@ -384,7 +387,12 @@ def test_evidence_outside_the_exempt_region_with_a_quiet_report_disagrees(
     the report and the snapshot disagree, `report_disagrees`."""
     quiet = report(*weak) if weak else report("none")
     result = judge(with_final_report(hold_on(AFTER), quiet))
-    assert result == SendVerdict(proven=False, tokens=("report_disagrees",), evidence=((7, 31),))
+    assert result == SendVerdict(
+        proven=False,
+        tokens=("report_disagrees",),
+        evidence=((7, 31),),
+        final_tokens=("report_disagrees",),
+    )
 
 
 def test_a_quiet_report_with_no_acted_element_disagrees() -> None:
@@ -798,7 +806,10 @@ def test_an_unnamed_separator_group_around_the_bubbles_group_is_not_proven() -> 
     )
     result = judge_on(BEFORE, build(page(wrapped, hint=HINT_BACK), taken_at=5.0))
     assert result == SendVerdict(
-        proven=False, tokens=("container_not_in_before",), evidence=((7, 31),)
+        proven=False,
+        tokens=("container_not_in_before",),
+        evidence=((7, 31),),
+        final_tokens=("container_not_in_before",),
     )
 
 
@@ -846,6 +857,40 @@ def test_extra_effects_on_a_mid_hold_full_read_count() -> None:
     mid = build(page(BUBBLE, banner, hint=HINT_BACK), taken_at=1.0)
     result = judge(hold_on(AFTER, ("full", full(mid), 1500)))
     assert result.tokens == ("extra_effect",)
+
+
+BANNER: tuple[Row, ...] = (("banner", "Text", "Sending failed", (7, 71), "main"),)
+
+
+@pytest.mark.parametrize(
+    ("on_mid", "on_final", "mid_tokens", "final_tokens"),
+    [
+        (True, False, ("extra_effect",), ()),
+        (False, True, (), ("extra_effect",)),
+        (True, True, ("extra_effect",), ("extra_effect",)),
+    ],
+    ids=["mid_only", "final_only", "both"],
+)
+def test_an_extra_effect_says_whether_a_mid_hold_read_or_the_final_read_saw_it(
+    on_mid: bool, on_final: bool, mid_tokens: tuple[str, ...], final_tokens: tuple[str, ...]
+) -> None:
+    """[V2.196] (3): an extra effect on a mid-hold read is counted apart from one on the final
+    read; the verdict returns where each token came from."""
+    mid = build(page(BUBBLE, BANNER if on_mid else (), hint=HINT_BACK), taken_at=1.0)
+    after = build(page(BUBBLE, BANNER if on_final else (), hint=HINT_BACK), taken_at=5.0)
+    result = judge(hold_on(after, ("poll", poll_tier(mid), 1000)))
+    assert result.tokens == ("extra_effect",)
+    assert (result.mid_tokens, result.final_tokens) == (mid_tokens, final_tokens)
+
+
+def test_each_read_tokens_come_from_their_read_and_the_holds_from_the_end() -> None:
+    """A token of a check run on every read comes from the read that gave it; a token of the
+    hold as a whole (`hold_short`, the composer, the evidence) comes from the end."""
+    other = dataclasses.replace(AFTER, taken_at=1.0, hwnd=0x20)
+    result = judge(held(("poll", poll_tier(other), 1000), ("full", full(AFTER), GUARD_MS - 1)))
+    assert result.mid_tokens == ("window_changed",)
+    assert result.final_tokens == ("hold_short",)
+    assert set(result.tokens) == {"window_changed", "hold_short"}
 
 
 def test_a_placeholder_on_a_poll_read_is_exempt_only_when_the_final_value_is_raw_empty() -> None:
@@ -897,7 +942,9 @@ def test_an_unstable_or_still_changing_final_read_is_not_proven(stable: bool, st
 def test_a_hold_that_did_not_reach_the_guard_is_not_proven() -> None:
     """#556 review: `timed_out` is always True on a held watch; the final read's time decides."""
     result = judge(held(("full", full(AFTER), GUARD_MS - 1)))
-    assert result == SendVerdict(proven=False, tokens=("hold_short",), evidence=((7, 31),))
+    assert result == SendVerdict(
+        proven=False, tokens=("hold_short",), evidence=((7, 31),), final_tokens=("hold_short",)
+    )
 
 
 @pytest.mark.parametrize(
@@ -1239,7 +1286,10 @@ def test_two_outermost_evidence_elements_of_different_roles_are_a_duplicate() ->
     after = build(page(copies, hint=HINT_BACK), taken_at=5.0)
     result = judge(hold_on(after), patterns=clear((7, 30), (7, 33)))
     assert result == SendVerdict(
-        proven=False, tokens=("duplicate_effect",), evidence=((7, 30), (7, 33))
+        proven=False,
+        tokens=("duplicate_effect",),
+        evidence=((7, 30), (7, 33)),
+        final_tokens=("duplicate_effect",),
     )
 
 

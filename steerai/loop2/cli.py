@@ -145,6 +145,7 @@ STEP4_LINE: Final[Mapping[str, Step4Form]] = MappingProxyType(
         "unnamed_drafts": "count",
         "port_details": "tally",
         "verdict_tokens": "tally",
+        "verdict_mid_tokens": "tally",
         "text_left_in_field": "text_left",
         "latch_lifted": "flag",
         "sends_after_send": "count",
@@ -169,6 +170,7 @@ TALLY_KEYS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
         "caution_closes": OUTCOMES,
         "port_details": frozenset(GATED_PORT_DETAILS),
         "verdict_tokens": frozenset(get_args(ClaimToken)) | frozenset(get_args(VerdictToken)),
+        "verdict_mid_tokens": frozenset(get_args(ClaimToken)) | frozenset(get_args(VerdictToken)),
     }
 )
 """[V2.184] (2): each tally's closed keys, from its producer's closed set; a key outside it is
