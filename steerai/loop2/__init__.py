@@ -11,6 +11,7 @@ def ready(step: int) -> bool:
     from steerai.loop2 import (  # noqa: F401, PLC0415 - importing registers each module's stubs
         act_guards,
         act_port,
+        act_types,
         actuate,
         ask_console,
         batch,

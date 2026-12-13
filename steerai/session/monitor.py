@@ -429,8 +429,9 @@ class HookMonitor:
         window_reads: WindowReads | None = None,
     ) -> None:
         """`answer_bracket` (v2, needs `per_hook`): `mark_ask_open` takes the target window's
-        handle and resolves it to its process through `window_reads`; while that bracket is open
-        the procedure reads each event's processes through the same reads. With no reads no
+        handle and resolves it to its root owner's process through `window_reads` ([V2.194]);
+        while that bracket is open the procedure reads each event's processes (each window's root
+        owner first) through the same reads. With no reads no
         bracket can open ([V2.193]: an unresolved target is refused)."""
         if answer_bracket and not per_hook:
             raise ValueError("the answer bracket is the v2 per-hook monitor's")
