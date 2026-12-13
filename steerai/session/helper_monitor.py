@@ -310,7 +310,10 @@ class HelperMonitor:
         the layout does not name, is a monitor that cannot vouch: latched as a loss."""
         deadline = self._now() + ACK_HEARTBEATS * self._helper.config.get("heartbeat_ms") / 1000
         while True:
-            word = self._helper.status.get("bracket_input")
+            try:
+                word = self._helper.status.get("bracket_input")
+            except (OSError, RuntimeError):  # the helper's words are gone: it cannot vouch
+                return False
             fault = bracket_fault(word, opened=opened)
             if fault is None:
                 return True

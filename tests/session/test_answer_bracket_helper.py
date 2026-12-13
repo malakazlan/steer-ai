@@ -589,3 +589,15 @@ def test_a_helper_lost_while_steer_waits_ends_the_wait_at_once() -> None:
     rig = _rig(reads=Reads(), ack=lost)
     _refused(rig.monitor.mark_ask_open, TARGET)
     assert len(naps) == 1
+
+
+def test_words_unreadable_while_steer_waits_refuse_the_open_typed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = _rig(reads=Reads(), ack=lambda _r: None)
+
+    def unmapped(self: object) -> object:
+        raise RuntimeError("the helper is not started")
+
+    monkeypatch.setattr(type(rig.helper), "status", property(unmapped))
+    _refused(rig.monitor.mark_ask_open, TARGET)
