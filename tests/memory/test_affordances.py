@@ -382,6 +382,45 @@ def test_top_rung_ties_go_in_seed_order(tmp_path: Path) -> None:
     assert affordances.top_rung(entry) == "CLK"
 
 
+def _plant(store: Store, codec: Codec, methods: dict[str, list[int]], state: str) -> None:
+    """An entry written straight to disk, for counts no sequence of real actions reaches."""
+    payload = {
+        "version": affordances.FORMAT_VERSION,
+        "key": json.loads(_key().text()),
+        "methods": methods,
+        "aims": {},
+        "evidence": ["content_changed"],
+        "state": state,
+    }
+    blob = codec.protect(json.dumps(payload).encode(), entropy=ENTRY_ENTROPY)
+    store._path(_key()).write_bytes(blob)
+
+
+def test_top_rung_is_ranked_by_ok_minus_miss(tmp_path: Path) -> None:
+    codec = Codec()
+    store = _store(tmp_path, codec)
+    _plant(store, codec, {"CLK": [4, 2, 0, 100], "ENT": [3, 0, 0, 100]}, "trusted")
+    assert store.order(_key(), ("INV", "CLK", "ENT"), risk="R1") == ("ENT", "INV", "CLK")
+
+
+def test_top_rung_tie_follows_the_seed_not_the_name(tmp_path: Path) -> None:
+    codec = Codec()
+    store = _store(tmp_path, codec)
+    _plant(store, codec, {"CLK": [3, 0, 0, 100], "INV": [3, 0, 0, 100]}, "trusted")
+    assert store.order(_key(), ("CLK", "INV"), risk="R1") == ("INV", "CLK")
+
+
+def test_a_secret_of_the_wrong_length_empties_the_store(tmp_path: Path) -> None:
+    codec = Codec()
+    _store(tmp_path, codec).learn(_key(), [_ok()], risk="R1")
+    (tmp_path / "secret.bin").write_bytes(codec.protect(b"s" * 16, entropy=SECRET_ENTROPY))
+    fresh = _store(tmp_path, codec)
+    assert fresh.lookup(_key(), risk="R1") is None
+    assert _entries(tmp_path) == []
+    secret = codec.unprotect((tmp_path / "secret.bin").read_bytes(), entropy=SECRET_ENTROPY)
+    assert len(secret) == 32
+
+
 # ---- the key ------------------------------------------------------------------------------------
 
 
@@ -567,6 +606,7 @@ def test_unreadable_or_wrong_version_entry_is_a_miss_and_deleted(tmp_path: Path)
         forged(version=affordances.FORMAT_VERSION + 1),
         forged(state="evicted"),
         forged(state="trusted"),
+        forged(state="trusted", methods={"CLK": [3, 1, 1, 100]}),
         forged(methods={"CLK": [1, 0, 1, 100]}),
         forged(methods={"CLK": [-1, 0, 0, 100]}),
         forged(methods={"CLK": [True, 0, 0, 100]}),
