@@ -152,6 +152,45 @@ def test_the_step_4_reads_refuse_another_thread(call: str) -> None:
     assert [getattr(e, "message", "") for e in seen] == ["wrong_thread"]
 
 
+def _elsewhere(run: Callable[[], object]) -> list[str]:
+    """`run` on another thread; the messages of the SteerErrors it raised."""
+    seen: list[str] = []
+
+    def call() -> None:
+        try:
+            run()
+        except SteerError as exc:
+            seen.append(exc.message)
+
+    other = threading.Thread(target=call)
+    other.start()
+    other.join(timeout=5.0)
+    return seen
+
+
+@pytest.mark.parametrize("call", ["read_editable", "read_pattern_facts", "read_raw_value"])
+def test_no_uia_or_window_read_runs_off_the_loop_thread(
+    call: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """LW-12: the thread is checked before the window read and before the world read."""
+    world, platform = _world()
+    reads = _reads(world)
+    called: list[object] = []
+    monkeypatch.setattr(world.world, call, called.append)
+    before = platform.identity_reads
+    assert _elsewhere(lambda: getattr(reads, call)(FIELD)) == ["wrong_thread"]
+    assert called == []
+    assert platform.identity_reads == before
+
+
+def test_an_off_thread_act_makes_no_window_read() -> None:
+    world, platform = _world()
+    ports = world.ports(task())
+    before = platform.identity_reads
+    assert _elsewhere(lambda: ports.act(_sent("R0"))) == ["wrong_thread"]
+    assert platform.identity_reads == before
+
+
 @pytest.mark.parametrize("call", ["read_pattern_facts", "read_raw_value"])
 def test_the_step_4_verdict_reads_refuse_a_changed_window(call: str) -> None:
     """[V2.214] (3), WIN-01: as the act port, the bound window is read first; a window that

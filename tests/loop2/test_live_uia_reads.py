@@ -192,6 +192,16 @@ def test_an_unsupported_availability_reads_uias_default_false() -> None:
     assert (read.invoke, read.toggle, read.selection, read.expand, read.value) == (False,) * 5
 
 
+def test_an_unmapped_control_type_reads_as_its_decimal_id_and_never_matches() -> None:
+    cached = _button(invoke=True)
+    cached.values[UIA_CONTROL_TYPE_ID] = 99999
+    read = UiaElements(Client(cached), BINDINGS).pattern_facts("h3")
+    assert read.role == "99999"
+    live = Live()
+    live.facts["h3"] = read
+    assert _ports(live, _page()).read_pattern_facts(GO) is None
+
+
 @pytest.mark.parametrize("prop", [UIA_CONTROL_TYPE_ID, UIA_NAME_ID, UIA_RUNTIME_ID])
 def test_an_identity_property_that_fails_fails_the_whole_read(prop: int) -> None:
     cached = _button()
