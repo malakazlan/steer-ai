@@ -175,6 +175,11 @@ class Desk(Protocol):
         """#383 blocker 2: an idle check just passed (the guard's re-read is timed from it)."""
         ...
 
+    def gated(self, after: Callable[[float], bool]) -> AbstractContextManager[None]:
+        """C3, [V2.180] Q4: for one gated act every send judges input since the gate's last
+        check (`after`, the armed key's rule), never the rolling idle window."""
+        ...
+
 
 class Executes(Protocol[A_contra]):
     def execute(self, action: A_contra, snapshot: Snapshot) -> ActionResult: ...
@@ -246,7 +251,7 @@ class ActPort:
             token = self._interrupted()
             if token is not None:  # nothing is sent after the key ([V2.40] Q4)
                 raise PortInterrupted(token)
-            return self._act(dispatch)
+            return self._act_in_mode(dispatch)
         except (PortInterrupted, WindowCovered) as stop:
             if self._gated and not self._started:  # SA-13: nothing activating was sent
                 return ActResult(_before_send(verb, stop), None)
@@ -271,6 +276,15 @@ class ActPort:
                 evidence=evidence,
             )
             return ActResult(failed, None)
+
+    def _act_in_mode(self, dispatch: Dispatch) -> ActResult:
+        """C3, [V2.180] Q4: a gated act runs inside the guard's gate mode (every send judges
+        input since the gate's last check, never the rolling idle window); any other act as
+        before."""
+        if self._gated and self._keys is not None:
+            with self._desk.gated(self._keys.input_after_check):
+                return self._act(dispatch)
+        return self._act(dispatch)
 
     def _uncertain(self, verb: str, code: ErrorCode, detail: str) -> ActionResult:
         """A gated act refused after an executor call that may have activated: delivery

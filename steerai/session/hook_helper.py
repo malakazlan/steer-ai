@@ -8,9 +8,11 @@ deviation from rev 2b §2.1): every failure, before or after ready, is published
 `state = failed` with an error code (`run_helper`), and only a failure to map the status section
 itself is an exit code alone.
 
-Steps: map the status words, map and check the config (F15), build the core, warm it (HH-04), ask
-for a working-set floor (not fatal), settle the GC, install the mouse then the keyboard hook,
-register the kill hot key, publish ready and wake Steer, then loop: wait for the parent, quit,
+Steps: map the status words, map and check the config (F15), make the process Per-Monitor-V2 DPI
+aware before any window, hot key or hook (4c.5d D1, [V2.193] AB-14), build the core over the live
+window reads (`window_reads`), warm it (HH-04), ask for a working-set floor (not fatal), settle
+the GC, register the kill hot key, install the mouse then the keyboard hook, publish ready and
+wake Steer, then loop: wait for the parent, quit,
 input or the heartbeat period; pump (hook callbacks and `WM_HOTKEY` run here); account the
 loop. On every path the hooks and the hot key are released on this thread (TK-34).
 """
@@ -35,7 +37,9 @@ from steerai.session.helper_core import (
     parse_helper_argv,
     warm_up,
 )
+from steerai.session.hook_classifier import WindowReads
 from steerai.session.hook_layout import (
+    ERROR_DPI,
     ERROR_HOOKS,
     ERROR_HOTKEY,
     ERROR_INTERNAL,
@@ -50,6 +54,7 @@ from steerai.session.hook_layout import (
     status_size,
     status_words,
 )
+from steerai.session.window_reads import Win32WindowReads, load_user32, per_monitor_v2
 
 HC_ACTION: Final = 0
 HOTKEY_ID: Final = 0x05EE
@@ -78,6 +83,14 @@ class HelperPlatform(Protocol):
     def unbiased(self) -> int: ...
     def pid(self) -> int: ...
     def set_ws_floor(self) -> bool: ...
+    def dpi_aware(self) -> None:
+        """Per-Monitor-V2 for this process, or `HelperStepError` (4c.5d D1)."""
+        ...
+
+    def window_reads(self) -> WindowReads:
+        """The answer bracket's live window reads at this edge ([V2.193], [V2.194])."""
+        ...
+
     def settle_gc(self) -> None: ...
     def install_hooks(
         self, keyboard: KeyboardSink, mouse: MouseSink, on_error: Callable[[], None]
@@ -176,10 +189,17 @@ def run_helper(args: list[str], platform: HelperPlatform) -> int:  # noqa: PLR09
         config = config_words(view)
         if config_error(config):
             raise HelperStepError("the config section is not usable")
+        step = ERROR_DPI  # before any window, hot key or hook ([V2.193] AB-14)
+        platform.dpi_aware()
         step = ERROR_INTERNAL
         freq = platform.freq()
         core = HelperCore(
-            config=config, status=status, freq=freq, started_qpc=platform.qpc(), pid=platform.pid()
+            config=config,
+            status=status,
+            freq=freq,
+            started_qpc=platform.qpc(),
+            pid=platform.pid(),
+            reads=platform.window_reads(),
         )
         warm_up(config, freq=freq)
         core.ws_floor(set_ok=platform.set_ws_floor())
@@ -322,6 +342,7 @@ class WindowsHelperPlatform:  # pragma: no cover - live, Windows only (tests/ses
     def __init__(self) -> None:
         self._k32: Any = ctypes.WinDLL("kernel32", use_last_error=True)  # Any: a ctypes DLL
         self._u32: Any = ctypes.WinDLL("user32", use_last_error=True)  # Any: a ctypes DLL
+        self._wr: Any = load_user32()  # Any: a ctypes DLL; the reads' own declared view
         self._views: list[Any] = []  # Any: ctypes arrays over mapped views; kept alive
         self._hooks: list[int] = []
         self._procs: list[Any] = []  # Any: WINFUNCTYPE objects must outlive the hooks
@@ -438,6 +459,13 @@ class WindowsHelperPlatform:  # pragma: no cover - live, Windows only (tests/ses
         floor = int(counters.WorkingSetSize) + WS_FLOOR_MARGIN
         flags = QUOTA_LIMITS_HARDWS_MIN_ENABLE | QUOTA_LIMITS_HARDWS_MAX_DISABLE
         return bool(self._k32.SetProcessWorkingSetSizeEx(me, floor, 2 * floor, flags))
+
+    def dpi_aware(self) -> None:
+        if not per_monitor_v2(self._wr):
+            raise HelperStepError(f"not Per-Monitor-V2 ({ctypes.get_last_error()})")
+
+    def window_reads(self) -> WindowReads:
+        return Win32WindowReads(self._wr)
 
     def settle_gc(self) -> None:
         """Rev 2 non-blocking note: no cyclic collection on the hook thread once running."""

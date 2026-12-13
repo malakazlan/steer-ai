@@ -157,14 +157,29 @@ def test_an_injected_key_up_of_the_held_answer_key_is_input() -> None:
     assert c.input_since_open() == TAKEOVER
 
 
-def test_steers_own_tagged_input_after_the_close_is_never_counted() -> None:
-    """C6: the raise after a yes carries the run tag: Steer's own, never the person's."""
+def test_steers_own_tagged_move_after_the_close_is_never_counted() -> None:
+    """C6, [V2.210] (2): the raise's nudge carries the run tag and is a bare move: never counted,
+    and Steer's own, never the person's."""
     c = _v2()
     c.open_bracket(TARGET)
     _answer_enter(c)
-    _key(c, A_KEY, injected=True, extra=RUN_TAG, at=30.0, seen=None)
-    _mouse(c, injected=True, extra=RUN_TAG, at=31.0, seen=None)
+    c.on_mouse(message=WM_MOUSEMOVE, flags=LLMHF_INJECTED, extra=RUN_TAG, pt=(3, 3), now=31.0)
     assert c.input_since_open() is None
+    assert c.last_user() is None
+
+
+@pytest.mark.parametrize("hook", ["key", "click"])
+def test_this_runs_tagged_key_or_click_after_the_close_is_counted(hook: str) -> None:
+    """[V2.210] (2): Steer sends nothing but its nudge between the close and the raise, so this
+    run's tag on anything but a bare move is counted (it stays Steer's own for the idle rule)."""
+    c = _v2()
+    c.open_bracket(TARGET)
+    _answer_enter(c)
+    if hook == "key":
+        _key(c, A_KEY, injected=True, extra=RUN_TAG, at=30.0, seen=None)
+    else:
+        _mouse(c, injected=True, extra=RUN_TAG, at=31.0, seen=None)
+    assert c.input_since_open() == TAKEOVER
     assert c.last_user() is None
 
 

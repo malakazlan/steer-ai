@@ -455,7 +455,9 @@ def test_input_during_the_gates_own_input_read_refuses_a_real_port_send(
         return read(self)
 
     monkeypatch.setattr(Gate, "_input", slow_read)
-    monkeypatch.setattr(PortDesk, "last_input", lambda _self: stamps[0])
+    # the key lands during the gate's LAST input read ([V2.210] (2) added one before the raise;
+    # the monitor's count since the close is cumulative, so earlier reads would see it there)
+    monkeypatch.setattr(PortDesk, "last_input", lambda _self: stamps[-1])
     press = PortExecutor(port_ok("press"))
     outcome = runner.run_task(_task(), _real_port(gate, press))
     assert press.calls == []

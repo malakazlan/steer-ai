@@ -9,6 +9,7 @@ fakes that record every executor call, so "nothing sent" is checkable.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
@@ -145,6 +146,8 @@ class Desk:
         self.root = 0x10
         """[V2.62]: the root window under any point (the fake snapshot's window)."""
         self.hit_points: list[tuple[int, int]] = []
+        self.gates: list[Callable[[float], bool]] = []
+        """C3: each gated act's rule, in order."""
 
     def tap_refusal(self) -> str | None:
         self.taps += 1
@@ -175,6 +178,10 @@ class Desk:
 
     def idle_checked(self) -> None:
         self.idle_stamps += 1
+
+    def gated(self, after: Callable[[float], bool]) -> AbstractContextManager[None]:
+        self.gates.append(after)
+        return contextlib.nullcontext()
 
     @contextmanager
     def _arm(self, focus: frozenset[tuple[int, ...]]) -> Iterator[None]:

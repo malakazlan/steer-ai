@@ -21,6 +21,7 @@ from steerai.session.helper_launch import CLOSE_TIMEOUT_MS
 from steerai.session.helper_monitor import WATCH_PERIOD_MS, HelperMonitor
 from steerai.session.hook_classifier import ASK_BRACKET_FAILED, TAKEOVER, WindowReads
 from steerai.session.hook_layout import (
+    BRACKET_NONE,
     HISTOGRAMS,
     KIND_OTHER_STEER,
     KIND_TAKEOVER,
@@ -29,9 +30,12 @@ from steerai.session.hook_layout import (
     Words,
     config_size,
     config_words,
+    pack_bracket_input,
     pack_last_user,
     status_size,
     status_words,
+    unpack_ask_bracket,
+    unpack_bracket_input,
 )
 
 FREQ = 10_000_000
@@ -161,13 +165,24 @@ class Rig:
             s.set(f"proof_{hook}", (self.probes[-1] if self.probes else 1) if seq is None else seq)
 
 
+def honest_ack(rig: Rig) -> None:
+    """4c.5d D1: what a quiet helper's loop does with an open (`HelperCore.loop`): publish
+    `bracket_input` with the open count and no input, once."""
+    count, _process = unpack_ask_bracket(rig.helper.config.get("ask_bracket"))
+    if count % 2 and unpack_bracket_input(rig.helper.status_w.get("bracket_input"))[0] < count:
+        rig.helper.status_w.set("bracket_input", pack_bracket_input(count, BRACKET_NONE))
+
+
 def _rig(
     *,
     probe_fails: bool = False,
     session: FakeSession | None = None,
     answers: bool = False,
     reads: WindowReads | None = None,
+    ack: Callable[[Rig], None] = honest_ack,
 ) -> Rig:
+    """`ack`: what the helper does while Steer waits for its acknowledgement of an open, once
+    per nap; each nap also moves both clocks on by its seconds."""
     helper = FakeHelper()
     session = FakeSession() if session is None else session
     t = [100.0]
@@ -182,6 +197,11 @@ def _rig(
             box[0].deliver("mouse", "keyboard", seq=seq)
 
     box: list[Rig] = []
+
+    def nap(seconds: float) -> None:
+        t[0] += seconds
+        ack(box[0])
+
     monitor = HelperMonitor(
         helper,
         session=session,
@@ -193,6 +213,7 @@ def _rig(
         terminate_self=lambda: ended.append(1),
         start_thread=False,
         reads=reads,
+        nap=nap,
     )
     rig = Rig(helper, session, monitor, t, probes, ended)
     box.append(rig)

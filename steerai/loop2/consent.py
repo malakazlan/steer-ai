@@ -73,6 +73,9 @@ out, so the window was not raised and nothing was dispatched; a refusal (world) 
 the task's end the second time in a row."""
 InputClass = Literal["takeover", "other_steer_input"]
 """[V2.58] (2): who made an input, as the monitor classes it (`hook_classifier.TAKEOVER_TOKENS`)."""
+INPUT_CLASSES: Final[frozenset[str]] = frozenset({"takeover", "other_steer_input"})
+ASK_BRACKET_FAILED: Final = "ask_bracket_failed"
+"""`hook_classifier.ASK_BRACKET_FAILED` (pinned equal by a test): the monitors' typed error."""
 PostCheck = Literal["none", "query_outcome", "strict_claim"]
 TextFrom = Literal["request", "agent"]
 
@@ -587,18 +590,61 @@ def _unanswered(answer: str, decision_id: str) -> GateEnd:
     return GateEnd("ended", "unanswered", "paused")
 
 
-def _after_yes(request: GateRequest, steps: GateSteps, *, in_front: bool) -> RefusalToken | None:
+def _after_yes(
+    request: GateRequest, steps: GateSteps, *, in_front: bool
+) -> RefusalToken | GateEnd | None:
     """[V2.97] (2): every key up first (`keys_held` otherwise); [V2.88] L4: the raise (only
     when the window was in front before the ask, once), then the fresh observe; any difference
-    from what the ask showed is `screen_changed_during_ask`."""
+    from what the ask showed is `screen_changed_during_ask`. [V2.210] (2): keys released is the
+    all-up scan FOLLOWED by a read of no counted input since the close, immediately before the
+    raise: input of any class ends the task stopped with that class, never relabelled; an
+    unread read or a bracket error is a takeover."""
     if not steps.keys_released(KEYS_UP_WAIT_S):
         return "keys_held"
+    if in_front:
+        who = _input_before_raise(steps)
+        if who is not None:
+            return GateEnd("ended", who, "stopped")
     if in_front and not steps.raise_window():
         return "not_foreground"
     fresh = steps.after_yes()
     if isinstance(fresh, GateRequest):
         return None if fresh == request else "screen_changed_during_ask"
     return fresh
+
+
+def _after_yes_end(
+    request: GateRequest,
+    steps: GateSteps,
+    consents: Consents,
+    *,
+    decision_id: str,
+    in_front: bool,
+) -> GateEnd | None:
+    """The after-yes steps; on a failure the yes is withdrawn and the pass ends: with the input's
+    class when input came before the raise ([V2.210] (2), nothing written), else as
+    `_failed_after_yes` rules. None: go on to the write-ahead."""
+    failed = _after_yes(request, steps, in_front=in_front)
+    if failed is None:
+        return None
+    consents.withdraw(decision_id)
+    if isinstance(failed, GateEnd):
+        return failed
+    return _failed_after_yes(failed, steps, again=consents._keys_held_last)
+
+
+def _input_before_raise(steps: GateSteps) -> InputClass | None:
+    """[V2.210] (2): the read right before the raise; a class the monitor does not name, or the
+    typed bracket error, is a takeover (fail closed)."""
+    try:
+        who = steps.input_since_answer()
+    except SteerError as exc:
+        if exc.code is ErrorCode.GATE_BLOCKED and exc.message == ASK_BRACKET_FAILED:
+            return "takeover"
+        raise
+    if who is None or who in INPUT_CLASSES:
+        return who
+    return "takeover"
 
 
 def _failed_after_yes(failed: RefusalToken, steps: GateSteps, *, again: bool) -> GateEnd:
@@ -703,10 +749,9 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     answer = steps.ask(ask)
     if not consents.grant(decision_id=decision_id, action_key=request.action_key, answer=answer):
         return _unanswered(answer, decision_id)
-    failed = _after_yes(request, steps, in_front=in_front)
-    if failed is not None:
-        consents.withdraw(decision_id)
-        return _failed_after_yes(failed, steps, again=consents._keys_held_last)
+    after = _after_yes_end(request, steps, consents, decision_id=decision_id, in_front=in_front)
+    if after is not None:
+        return after
     if not consents.spend(decision_id=decision_id, action_key=request.action_key):
         raise SteerError(ErrorCode.GATE_BLOCKED, "yes_not_spendable")
     decision = GateDecision(

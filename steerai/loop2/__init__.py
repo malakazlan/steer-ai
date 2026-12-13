@@ -36,6 +36,7 @@ def ready(step: int) -> bool:
         identity_cost,
         ime_gate,
         ladder,
+        layer_b2,
         ledger_start,
         listing,
         live_world,
