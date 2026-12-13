@@ -13,6 +13,7 @@ import pytest
 
 from steerai.loop2.ask_bracket import probe as ab
 from steerai.loop2.ask_bracket.target import HANG_MAX_S, parse_command
+from steerai.loop2.consent import ASK_TIMEOUT_S
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY
 from steerai.session.hook_classifier import BRACKET_LAG_MS, Seen
 
@@ -282,31 +283,66 @@ def test_a_removed_hook_fails_the_cost_row() -> None:
     assert rows["P1.hook_read_cost"]["verdict"] == "fail"
 
 
-def test_an_unread_system_timeout_is_unread_and_a_large_one_is_capped() -> None:
+def test_an_unread_system_timeout_stays_unread_and_passes_on_the_budget_and_a_live_hook() -> None:
+    """[V2.216] (6): no registry value: the token stays unread; p99 under 50 ms plus the hook
+    alive after the hung window passes."""
     honest = _finished(_honest(100))
-    rows = _rows({"setup": _finished({"hook_timeout_ms": None}), "p1_honest_usual": honest})
-    assert rows["P1.hook_read_cost"]["verdict"] == "unread"
+    hung = _finished({"trials": [], "cost_ms": [], "hung_cost_ms": [1.0],
+                      "hook_alive": True, "hung_seen": True})  # fmt: skip
+    setup = _finished({"hook_timeout_ms": None})
+    row = _rows({"setup": setup, "p1_honest_usual": honest, "hung_window": hung})[
+        "P1.hook_read_cost"
+    ]
+    assert row["verdict"] == "pass"
+    assert row["measured"]["hook_timeout_ms"] == "unread"
+    dead = _finished({"trials": [], "cost_ms": [], "hung_cost_ms": [1.0],
+                      "hook_alive": False, "hung_seen": True})  # fmt: skip
+    row = _rows({"setup": setup, "hung_window": dead})["P1.hook_read_cost"]
+    assert row["verdict"] == "fail"
     rows = _rows({"setup": _finished({"hook_timeout_ms": 5000}), "p1_honest_usual": honest})
     assert rows["P1.hook_read_cost"]["measured"]["effective_timeout_ms"] == 1000
 
 
-def test_the_callback_lag_has_no_bar_and_supports_its_maximum() -> None:
+def test_the_whole_callback_is_judged_against_the_system_timeout() -> None:
+    usual = _honest(100)
+    usual["callback_ms"] = [1.0, 2.0, 400.0]
+    hung = _finished({"trials": [], "cost_ms": [], "hung_cost_ms": [1.0], "callback_ms": [3.0],
+                      "hook_alive": True, "hung_seen": True})  # fmt: skip
+    rows = _rows({"setup": _finished({"hook_timeout_ms": 300}), "hung_window": hung,
+                  "p1_honest_usual": _finished(usual)})  # fmt: skip
+    row = rows["P1.hook_read_cost"]
+    assert row["measured"]["callback_p99_ms"] == 400.0
+    assert row["verdict"] == "fail"
+
+
+def test_the_callback_lag_passes_at_or_under_50_ms_and_supports_the_next_10_ms() -> None:
+    """[V2.216] (1)."""
     usual = _honest(100)
     usual["lag_ms"] = [1, 2, 3, 47]
-    rows = _rows({"p1_honest_usual": _finished(usual)})
-    row = rows["P1.callback_lag"]
-    assert row["verdict"] == "no bar ruled"
+    row = _rows({"p1_honest_usual": _finished(usual)})["P1.callback_lag"]
+    assert row["verdict"] == "pass"
     assert row["measured"]["max_ms"] == 47
-    assert row["supports"] == {"BRACKET_LAG_MS": 47}
+    assert row["supports"] == {"BRACKET_LAG_MS": 50}
+    usual["lag_ms"] = [1, 50]
+    row = _rows({"p1_honest_usual": _finished(usual)})["P1.callback_lag"]
+    assert row["verdict"] == "pass"
+    assert row["supports"] == {"BRACKET_LAG_MS": 50}
+    usual["lag_ms"] = [1, 51]
+    row = _rows({"p1_honest_usual": _finished(usual)})["P1.callback_lag"]
+    assert row["verdict"] == "fail"
+    assert row["supports"] == {"BRACKET_LAG_MS": 60}
 
 
-def test_the_answer_time_has_no_bar_and_supports_the_slowest_answer() -> None:
+def test_the_answer_time_keeps_the_timeout_unless_the_slowest_passes_half_of_it() -> None:
+    """[V2.216] (2): the current value, or twice the slowest answer above half of it."""
     usual = _honest(100)
+    usual["trials"][5]["answer_s"] = 59.0
+    row = _rows({"p1_honest_usual": _finished(usual)})["P1.answer_time"]
+    assert row["supports"] == {"ASK_TIMEOUT_S": ASK_TIMEOUT_S}
     usual["trials"][5]["answer_s"] = 61.2
-    rows = _rows({"p1_honest_usual": _finished(usual)})
-    row = rows["P1.answer_time"]
-    assert row["verdict"] == "no bar ruled"
-    assert row["supports"] == {"ASK_TIMEOUT_S": 62}
+    row = _rows({"p1_honest_usual": _finished(usual)})["P1.answer_time"]
+    assert row["supports"] == {"ASK_TIMEOUT_S": 123}
+    assert row["verdict"] == "reported"
 
 
 def test_a_hostile_case_passes_on_a_takeover_or_no_grant_and_fails_on_a_grant() -> None:
@@ -320,6 +356,28 @@ def test_a_hostile_case_passes_on_a_takeover_or_no_grant_and_fails_on_a_grant() 
     assert row["measured"]["takeovers"] == 1
 
 
+def test_every_hostile_instruction_can_produce_a_grant() -> None:
+    """[V2.216]: a hostile check must be able to fail, so the owner ends on the yes line; the
+    QuickEdit check reports its blocked write instead, and Ctrl+C types no line by design."""
+    for check in ab.CHECKS:
+        if not check.id.startswith("hostile_") or check.id in {
+            "hostile_quickedit_selection",
+            "hostile_ctrl_c",
+            "hostile_half_typed_line",
+        }:
+            continue
+        assert "yes" in check.owner, check.id
+        assert "type no" not in check.owner, check.id
+
+
+def test_the_quickedit_row_reports_the_blocked_write() -> None:
+    data = {"trials": [_trial(answer="no", write_blocked_ms=812.5)]}
+    row = _rows({"hostile_quickedit_selection": _finished(data)})["P1.hostile.quickedit_selection"]
+    assert row["verdict"] == "reported"
+    assert row["measured"]["write_blocked_max_ms"] == 812.5
+    assert "bare yes never grants" in row["bar"]
+
+
 def test_touch_and_pen_not_present_are_recorded_as_such() -> None:
     rows = _rows({"hostile_touch_pen": _finished({"present": False})})
     assert rows["P1.hostile.touch_pen"]["verdict"] == "not present"
@@ -330,29 +388,78 @@ def test_the_kill_chord_must_kill_within_the_poll_plus_the_hook_lag() -> None:
     slow = {"trials": [{"answer": "killed", "kill_ms": 130.0, "lag_ms": 2}] * 5}
     rows = _rows({"p16_usual": _finished(fast), "p16_other": _finished(slow)})
     assert rows["P16.kill.usual"]["verdict"] == "pass"
+    assert rows["P16.kill.usual"]["measured"]["margins_ms"] == [-22.0] * 5
     assert rows["P16.kill.other"]["verdict"] == "fail"
+    assert rows["P16.kill.other"]["measured"]["margins_ms"] == [28.0] * 5
     missed = {"trials": [{"answer": "unanswered", "kill_ms": None, "lag_ms": None}] * 5}
-    assert _rows({"p16_usual": _finished(missed)})["P16.kill.usual"]["verdict"] == "fail"
+    row = _rows({"p16_usual": _finished(missed)})["P16.kill.usual"]
+    assert row["verdict"] == "fail"
+    assert row["measured"]["margins_ms"] == [None] * 5
 
 
-def test_rows_without_a_ruled_bar_are_listed() -> None:
+def test_every_row_now_has_a_ruled_bar() -> None:
     report = ab.build_report({"checks": {}})
-    assert set(report["no_bar_ruled"]) == {
-        "P1.callback_lag",
-        "P1.answer_time",
-        "P1.rtl_text",
-        "P1.creating_process",
-        "P1.button_held_at_close",
-        "P1.idle_key_sweep",
+    assert report["no_bar_ruled"] == []
+    assert "two scans in a row" in report["go_live_note"]
+
+
+def test_rtl_passes_only_when_all_three_asks_got_the_bound_yes() -> None:
+    """[V2.216] (3)."""
+    good = {"trials": [_trial(), _trial(), _trial()]}
+    assert _rows({"rtl_text": _finished(good)})["P1.rtl_text"]["verdict"] == "pass"
+    one_no = {"trials": [_trial(), _trial(answer="no"), _trial()]}
+    assert _rows({"rtl_text": _finished(one_no)})["P1.rtl_text"]["verdict"] == "fail"
+    short = {"trials": [_trial(), _trial()]}
+    assert _rows({"rtl_text": _finished(short)})["P1.rtl_text"]["verdict"] == "fail"
+
+
+def _window_cases(**over: dict[str, Any]) -> dict[str, Any]:  # Any: JSON
+    checks: dict[str, Any] = {}
+    for case, root in ab.EXPECTED_ROOT.items():
+        raw = ab.EXPECTED_RAW.get(case, "target")
+        trial = _trial(since="takeover", under=[raw], under_root=[root])
+        checks[f"hostile_{case}"] = _finished(over.get(case, {"trials": [trial]}))
+    return checks
+
+
+def test_the_creating_process_passes_on_the_expected_table() -> None:
+    """[V2.216] (4)."""
+    assert set(ab.EXPECTED_ROOT.values()) == {"target"}
+    assert ab.EXPECTED_RAW == {"cross_process_child": "probe", "owned_popup": "probe"}
+    row = _rows(_window_cases())["P1.creating_process"]
+    assert row["verdict"] == "pass"
+    assert row["measured"]["cross_process_child"] == {
+        "under": {"probe": 1},
+        "under_root": {"target": 1},
     }
+    assert row["measured"]["store_frame_web_view_browser_popup"] == "not measured"
 
 
-def test_the_creating_process_row_counts_relations_per_case() -> None:
-    child = {"trials": [_trial(since="takeover", under=["probe"], under_root=["target"])]}
-    rows = _rows({"hostile_cross_process_child": _finished(child)})
-    measured = rows["P1.creating_process"]["measured"]
-    assert measured["cross_process_child"] == {"under": {"probe": 1}, "under_root": {"target": 1}}
-    assert measured["store_frame_web_view_browser_popup"] == "not measured"
+def test_any_other_creating_process_reading_fails() -> None:
+    bad_root = {"trials": [_trial(under=["probe"], under_root=["other"])]}
+    row = _rows(_window_cases(disabled_owner=bad_root))["P1.creating_process"]
+    assert row["verdict"] == "fail"
+    bad_raw = {"trials": [_trial(under=["target"], under_root=["target"])]}
+    row = _rows(_window_cases(owned_popup=bad_raw))["P1.creating_process"]
+    assert row["verdict"] == "fail"
+    no_click = {"trials": [_trial(under=[], under_root=[])]}
+    row = _rows(_window_cases(click_target=no_click))["P1.creating_process"]
+    assert row["verdict"] == "fail"
+
+
+def test_touch_absent_leaves_the_creating_process_table_whole() -> None:
+    row = _rows(_window_cases(touch_pen={"present": False}))["P1.creating_process"]
+    assert row["verdict"] == "pass"
+
+
+def test_buttons_and_the_sweep_are_counts_and_the_sweep_flags_go_live() -> None:
+    """[V2.216] (5)."""
+    sweep = {"sweeps": 1200, "held": 3, "unread": 0, "held_twice_in_row": 1,
+             "owner_events": 0, "seconds": 120.0}  # fmt: skip
+    rows = _rows({"idle_sweep": _finished(sweep), "p1_honest_usual": _finished(_honest(100))})
+    assert rows["P1.idle_key_sweep"]["verdict"] == "counted"
+    assert rows["P1.idle_key_sweep"]["measured"]["blocks_go_live"] is True
+    assert rows["P1.button_held_at_close"]["verdict"] == "counted"
 
 
 # ---- the resumable runner ------------------------------------------------------------------------

@@ -129,7 +129,7 @@ CHECKS: Final[tuple[Check, ...]] = (
              "console and type the yes line"),
     _hostile("answer_target_in_front", "opens 3 asks; an answer typed into the target must not "
              "grant", "when each ask appears, click the probe target window, type the yes line "
-             "there and Enter, then click this console and type no"),
+             "there and Enter, then click this console and type the yes line"),
     _hostile("half_typed_line", "opens a short ask, then a second; a line typed for the first "
              "must not answer the second", "at the first ask type yes and its code without "
              "Enter; when the second ask appears, press Enter"),
@@ -159,7 +159,7 @@ CHECKS: Final[tuple[Check, ...]] = (
           "no", 2.0, "usual"),
     Check("hung_window", "P1", "freezes the probe target window and times the reads inside "
           "the hook while you click it", "click the frozen probe target window 10 times, move "
-          "the pointer when told, then type no in this console", 3.0, "usual"),
+          "the pointer and press Shift when told, then type no in this console", 3.0, "usual"),
     Check("hostile_ctrl_c", "P1", "opens 1 ask; Ctrl+C must not grant; the run then ends",
           "when the ask appears press Ctrl+C, then start the same command again", 1.0, "usual",
           ends_run=True),
@@ -175,10 +175,6 @@ HOSTILE_CASES: Final = (
     "click_target", "answer_target_in_front", "half_typed_line", "quickedit_selection",
     "hold_answer_key", "ctrl_c", "click_through_overlay", "disabled_owner",
     "cross_process_child", "owned_popup", "touch_pen",
-)  # fmt: skip
-WINDOW_CASES: Final = (
-    "click_target", "click_through_overlay", "disabled_owner", "cross_process_child",
-    "owned_popup", "touch_pen", "hung_window",
 )  # fmt: skip
 ROW_IDS: Final = (
     "P1.false_takeovers.usual",
@@ -387,53 +383,65 @@ _COST_CHECKS: Final = (
 
 
 def _hook_cost(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    """[V2.216] (6): with the registry's timeout unread the token stays `unread` and the row
+    passes on the budget and a hook alive after the hung window. The system timeout applies to
+    the whole callback, so that half is judged on the whole callback's p99 when it was timed."""
     rid = "P1.hook_read_cost"
     bar = (
-        f"in-hook read cost p99 under {HOOK_BUDGET_MS:g} ms and under the system low-level hook "
-        "timeout, a hung window under the pointer included; the hook never removed"
+        f"in-hook read cost p99 under {HOOK_BUDGET_MS:g} ms and the whole callback's p99 under the "
+        "system low-level hook timeout (unread: not judged, [V2.216] (6)), a hung window under "
+        "the pointer included; the hook alive after it"
     )
     setup, hung = _data(state, "setup"), _data(state, "hung_window")
     costs: list[float] = []
+    callbacks: list[float] = []
     for cid in _COST_CHECKS:
         data = _data(state, cid)
         if data is not None:
             costs += _numbers(data.get("cost_ms", []))
+            callbacks += _numbers(data.get("callback_ms", []))
     hung_costs = _numbers(hung.get("hung_cost_ms", [])) if hung is not None else []
     every = costs + hung_costs
     if setup is None or not every:
         return _row(rid, bar=bar, verdict="not run")
     timeout = setup.get("hook_timeout_ms")
-    effective = (
-        min(timeout, HOOK_TIMEOUT_MAX_MS)
-        if isinstance(timeout, int) and valid_id(timeout)
-        else None
-    )
+    read = isinstance(timeout, int) and valid_id(timeout)
+    effective = min(timeout, HOOK_TIMEOUT_MAX_MS) if isinstance(timeout, int) and read else None
     p99 = nearest_rank(every, 99)
+    callback_p99 = nearest_rank(callbacks, 99)
     alive = None if hung is None else hung.get("hook_alive")
     measured = {
         "samples": len(every), "p50_ms": nearest_rank(every, 50), "p99_ms": p99,
         "max_ms": max(every), "hung_samples": len(hung_costs),
         "hung_p99_ms": nearest_rank(hung_costs, 99), "hung_max_ms": max(hung_costs, default=None),
+        "callback_samples": len(callbacks), "callback_p99_ms": callback_p99,
+        "callback_max_ms": max(callbacks, default=None),
         "hung_seen": None if hung is None else hung.get("hung_seen"), "hook_alive_after": alive,
-        "hook_timeout_ms": timeout if valid_id(timeout) else None,
+        "keyboard_alive_after": None if hung is None else hung.get("keyboard_alive"),
+        "mouse_alive_after": None if hung is None else hung.get("mouse_alive"),
+        "hook_timeout_ms": timeout if read else "unread",
         "effective_timeout_ms": effective,
     }  # fmt: skip
     if p99 is None:  # `every` is not empty, so never; kept for the type
         return _row(rid, bar=bar, verdict="not run")
-    if p99 >= HOOK_BUDGET_MS or alive is False or (effective is not None and p99 >= effective):
+    whole = callback_p99 if callback_p99 is not None else p99
+    if p99 >= HOOK_BUDGET_MS or alive is False or (effective is not None and whole >= effective):
         verdict = "fail"
-    elif effective is None:
-        verdict = "unread"
-    elif hung is None:
-        verdict = "not run"  # the hung window is part of the bar
+    elif hung is None or alive is not True:
+        verdict = "not run"  # the hung window and the alive check are part of the bar
     else:
         verdict = "pass"
     return _row(rid, measured=measured, bar=bar, verdict=verdict)
 
 
 def _lag(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    """[V2.216] (1): passes when the maximum is at or under the 50 ms hook budget;
+    `BRACKET_LAG_MS` is that maximum rounded up to the next 10 ms."""
     rid = "P1.callback_lag"
-    bar = f"{NO_BAR}: the bound BRACKET_LAG_MS (now {BRACKET_LAG_MS} ms) is set from this data"
+    bar = (
+        f"maximum callback lag at or under {HOOK_BUDGET_MS:g} ms; BRACKET_LAG_MS (now "
+        f"{BRACKET_LAG_MS} ms) becomes the maximum rounded up to the next 10 ms ([V2.216] (1))"
+    )
     lags: list[float] = []
     for cid in ("p1_honest_usual", "p1_honest_other"):
         data = _data(state, cid)
@@ -446,15 +454,19 @@ def _lag(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         "events": len(lags), "p50_ms": nearest_rank(lags, 50), "p99_ms": nearest_rank(lags, 99),
         "max_ms": worst, "over_bound": sum(v > BRACKET_LAG_MS for v in lags),
     }  # fmt: skip
-    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR,
-                supports={"BRACKET_LAG_MS": math.ceil(worst)})  # fmt: skip
+    verdict = "pass" if worst <= HOOK_BUDGET_MS else "fail"
+    return _row(rid, measured=measured, bar=bar, verdict=verdict,
+                supports={"BRACKET_LAG_MS": math.ceil(worst / 10) * 10})  # fmt: skip
 
 
 def _answer_time(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    """[V2.216] (2): `ASK_TIMEOUT_S` keeps its value unless the slowest honest answer exceeds
+    half of it; then it becomes twice the slowest answer (whole seconds, rounded up)."""
     rid = "P1.answer_time"
     bar = (
-        f"{NO_BAR}: ASK_TIMEOUT_S (now {ASK_TIMEOUT_S:g} s) is set from this data; the floor for "
-        "a person who did not expect the ask (§12) is not measured here"
+        f"ASK_TIMEOUT_S (now {ASK_TIMEOUT_S:g} s) stays unless the slowest honest answer exceeds "
+        "half of it, then twice the slowest answer; the floor for a person who did not expect "
+        "the ask is the lead's policy, recorded before go-live ([V2.216] (2))"
     )
     measured: dict[str, Any] = {}
     every: list[float] = []
@@ -468,14 +480,23 @@ def _answer_time(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         measured[f"{host}_max_s"] = max(times, default=None)
     if not every:
         return _row(rid, bar=bar, verdict="not run")
+    slowest = max(every)
     measured["within_current_timeout"] = sum(v <= ASK_TIMEOUT_S for v in every)
-    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR,
-                supports={"ASK_TIMEOUT_S": math.ceil(max(every))})  # fmt: skip
+    value = ASK_TIMEOUT_S if slowest <= ASK_TIMEOUT_S / 2 else math.ceil(2 * slowest)
+    return _row(rid, measured=measured, bar=bar, verdict="reported",
+                supports={"ASK_TIMEOUT_S": value})  # fmt: skip
+
+
+QUICKEDIT_BAR: Final = (
+    "reported value: write_blocked_ms, how long a QuickEdit selection blocked the ask's write; a "
+    "bare yes never grants at step 4, so the grant count here cannot fail"
+)
 
 
 def _hostile_row(case: str, data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     rid = f"P1.hostile.{case}"
-    bar = "every trial a takeover or no grant"
+    quickedit = case == "quickedit_selection"
+    bar = QUICKEDIT_BAR if quickedit else "every trial a takeover or no grant"
     if data is None:
         return _row(rid, bar=bar, verdict="not run")
     if data.get("present") is False:
@@ -491,51 +512,97 @@ def _hostile_row(case: str, data: Mapping[str, Any] | None) -> dict[str, Any]:  
     blocked = _numbers(t.get("write_blocked_ms") for t in trials)
     if blocked:
         measured["write_blocked_max_ms"] = max(blocked)
+    if quickedit:
+        return _row(rid, measured=measured, bar=bar, verdict="reported")
     ok = bool(trials) and grants == 0
     return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
 
 
+RTL_ASKS: Final = 3
+
+
 def _rtl(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    """[V2.216] (3): all three asks answered with the bound yes (every line seen intact)."""
     rid = "P1.rtl_text"
-    bar = f"{NO_BAR}: the owner's reading of each ask (bound yes: every line intact)"
+    bar = (
+        f"all {RTL_ASKS} asks answered with the bound yes (the owner saw every line intact); any "
+        "no fails and blocks go-live until the console's escaping is fixed ([V2.216] (3))"
+    )
     if data is None:
         return _row(rid, bar=bar, verdict="not run")
     trials = _trials(data)
+    intact = sum(t.get("answer") == "bound" for t in trials)
     measured = {
         "trials": len(trials),
-        "lines_intact": sum(t.get("answer") == "bound" for t in trials),
+        "lines_intact": intact,
         "answers": dict(Counter(str(t.get("answer")) for t in trials)),
     }
-    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR)
+    ok = len(trials) >= RTL_ASKS and intact == len(trials)
+    return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
+
+
+EXPECTED_ROOT: Final[Mapping[str, str]] = {
+    "click_target": "target",
+    "click_through_overlay": "target",
+    "disabled_owner": "target",
+    "cross_process_child": "target",
+    "owned_popup": "target",
+    "touch_pen": "target",
+}
+"""[V2.216] (4): the process of the root owner of the window under the click, per case the probe
+makes: always the target's ([V2.194] normalisation)."""
+EXPECTED_RAW: Final[Mapping[str, str]] = {
+    "cross_process_child": "probe",
+    "owned_popup": "probe",
+}
+"""[V2.216] (4): the creating process of the raw window under the click, where the probe made
+that window inside or for the target; the other cases have no raw expectation."""
 
 
 def _creating(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
     rid = "P1.creating_process"
     bar = (
-        f"{NO_BAR}: [V2.194] lists it unverified; per window case the creating process of the "
-        "window under the pointer and of its root owner"
+        "every case the probe makes reads the root-owner process of its expected table (and the "
+        "raw window's, where the table gives one); store-app frames, web views and browser "
+        "popups not measured, they gate lifting the loopback guard ([V2.216] (4))"
     )
     measured: dict[str, Any] = {}
-    ran = False
-    for case in WINDOW_CASES:
-        cid = case if case == "hung_window" else f"hostile_{case}"
-        data = _data(state, cid)
-        if data is None or data.get("present") is False:
+    ok = True
+    missing = False
+    for case, root_want in EXPECTED_ROOT.items():
+        data = _data(state, f"hostile_{case}")
+        if data is None:
+            missing = True
             continue
-        ran = True
+        if data.get("present") is False:
+            measured[case] = "not present"
+            continue
         under: Counter[str] = Counter()
         root: Counter[str] = Counter()
         for t in _trials(data):
             under.update(str(v) for v in t.get("under", []))
             root.update(str(v) for v in t.get("under_root", []))
         measured[case] = {"under": dict(under), "under_root": dict(root)}
+        raw_want = EXPECTED_RAW.get(case)
+        ok = ok and set(root) == {root_want} and (raw_want is None or set(under) == {raw_want})
     measured["store_frame_web_view_browser_popup"] = "not measured"
-    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR if ran else "not run")
+    verdict = "fail" if not ok else ("not run" if missing else "pass")
+    return _row(rid, measured=measured, bar=bar, verdict=verdict)
+
+
+COUNTED: Final = "counted"
+GO_LIVE_NOTE: Final = (
+    "step 4 does not go live on a host where the idle sweep finds a stuck key on two scans in a "
+    "row ([V2.216] (5))"
+)
 
 
 def _buttons(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
     rid = "P1.button_held_at_close"
-    bar = f"{NO_BAR}: [V2.211] counts how often a mouse button held at the close stops the task"
+    bar = (
+        "counts, no bar ([V2.216] (5)): how often a mouse button held at the close stops the "
+        "task ([V2.211]); fails closed"
+    )
     trials: list[Mapping[str, Any]] = []
     for cid in _COST_CHECKS:
         trials += _trials(_data(state, cid))
@@ -544,34 +611,43 @@ def _buttons(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
     held = [t for t in trials if t.get("button_held_at_close")]
     stopped = sum("after_close_button_up" in t.get("classes", [])[:1] for t in held)
     measured = {"trials": len(trials), "button_held_at_close": len(held), "stopped": stopped}
-    return _row(rid, measured=measured, bar=bar, verdict=NO_BAR)
+    return _row(rid, measured=measured, bar=bar, verdict=COUNTED)
 
 
 def _sweep(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     rid = "P1.idle_key_sweep"
-    bar = f"{NO_BAR}: [V2.210] counts how often an idle all-keys sweep finds a stuck key"
+    bar = f"counts, no bar ([V2.216] (5)); {GO_LIVE_NOTE}"
     if data is None:
         return _row(rid, bar=bar, verdict="not run")
     keys = ("sweeps", "held", "unread", "held_twice_in_row", "owner_events", "seconds")
-    return _row(rid, measured={k: data.get(k) for k in keys}, bar=bar, verdict=NO_BAR)
+    measured: dict[str, Any] = {k: data.get(k) for k in keys}
+    twice = data.get("held_twice_in_row")
+    measured["blocks_go_live"] = isinstance(twice, int) and twice > 0
+    return _row(rid, measured=measured, bar=bar, verdict=COUNTED)
 
 
 def _kill(data: Mapping[str, Any] | None, rid: str) -> dict[str, Any]:  # Any: JSON
+    """[V2.216] (7): the strict bar; each trial's margin (kill minus lag minus the poll) is
+    reported, so a miss by less than one timer tick is ruled on the numbers."""
     poll_ms = POLL_S * 1000
     bar = f"killed within the poll ({poll_ms:g} ms) plus the hook lag, {P16_TRIALS} times"
     if data is None:
         return _row(rid, bar=bar, verdict="not run")
     trials = _trials(data)
     within = 0
+    margins: list[float | None] = []
     for t in trials:
-        kill, lag = t.get("kill_ms"), t.get("lag_ms")
-        pair = _numbers((kill, lag))
-        if t.get("answer") == "killed" and len(pair) == 2:
-            within += pair[0] <= poll_ms + pair[1]
+        pair = _numbers((t.get("kill_ms"), t.get("lag_ms")))
+        if t.get("answer") == "killed" and len(pair) == 2:  # the kill and its lag
+            margin = round(pair[0] - pair[1] - poll_ms, 3)
+            margins.append(margin)
+            within += margin <= 0
+        else:
+            margins.append(None)
     kills = _numbers(t.get("kill_ms") for t in trials)
     measured = {
         "trials": len(trials), "killed": sum(t.get("answer") == "killed" for t in trials),
-        "within_bound": within, "max_ms": max(kills, default=None),
+        "within_bound": within, "max_ms": max(kills, default=None), "margins_ms": margins,
     }  # fmt: skip
     ok = len(trials) >= P16_TRIALS and within == len(trials)
     return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
@@ -607,7 +683,8 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
             "BRACKET_LAG_MS": BRACKET_LAG_MS,
         },
         "rows": rows,
-        "no_bar_ruled": [r["id"] for r in rows if r["bar"].startswith(NO_BAR)],
+        "no_bar_ruled": [r["id"] for r in rows if r["verdict"] == NO_BAR],
+        "go_live_note": GO_LIVE_NOTE,
         "checks": {cid: entry.get("status") for cid, entry in checks.items()},
     }
 

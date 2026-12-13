@@ -128,11 +128,13 @@ class TrialLog:
     lag_ms: list[int] = field(default_factory=list)
     cost_ms: list[float] = field(default_factory=list)
     hung_cost_ms: list[float] = field(default_factory=list)
+    callback_ms: list[float] = field(default_factory=list)
     flips: list[str] = field(default_factory=list)
     under: list[str] = field(default_factory=list)
     under_root: list[str] = field(default_factory=list)
     events: int = 0
     moves: int = 0
+    keys: int = 0
     chord: tuple[int, int] | None = None
     buttons_at_close: bool = False
 
@@ -195,12 +197,17 @@ class Edge:  # pragma: no cover - live, Windows only
 
         def wrap(body: Callable[[int, int], None]) -> Any:  # Any: the ctypes callback
             def proc(code: int, wparam: int, lparam: int) -> int:
+                entered = time.perf_counter_ns()
                 if code == HC_ACTION:
                     try:
                         body(wparam, lparam)
                     except Exception:  # noqa: BLE001 - counted and reported, never lost
                         self.callback_errors += 1
-                return int(u.CallNextHookEx(None, code, wparam, lparam))
+                result = int(u.CallNextHookEx(None, code, wparam, lparam))
+                log = self.log  # the whole callback: the system's timeout applies to it all
+                if log is not None and code == HC_ACTION:
+                    log.callback_ms.append(round((time.perf_counter_ns() - entered) / 1e6, 4))
+                return result
 
             callback = proc_type(proc)
             self._procs.append(callback)
@@ -257,6 +264,7 @@ class Edge:  # pragma: no cover - live, Windows only
         if log is None:
             return
         log.events += 1
+        log.keys += 1
         log.lag_ms.append(lag)
         if cost is not None:
             (log.hung_cost_ms if log.hung else log.cost_ms).append(round(cost, 4))
@@ -545,6 +553,7 @@ def _check_data(
         "lag_ms": [v for log in logs for v in log.lag_ms],
         "cost_ms": [v for log in logs for v in log.cost_ms],
         "hung_cost_ms": [v for log in logs for v in log.hung_cost_ms],
+        "callback_ms": [v for log in logs for v in log.callback_ms],
     }
 
 
@@ -586,7 +595,7 @@ class Checks:  # pragma: no cover - live, Windows only
             ("click_target", "click the probe target window once, then click this console and "
              "type the yes line"),
             ("answer_target_in_front", "click the probe target window, type the yes line there "
-             "and Enter, then click this console and type no"),
+             "and Enter, then click this console and type the yes line"),
             ("hold_answer_key", "type the yes line and hold Enter down for two seconds"),
         ):  # fmt: skip
             t[f"hostile_{case}"] = functools.partial(self.repeat, says)
@@ -827,16 +836,18 @@ class Checks:  # pragma: no cover - live, Windows only
              "this console and type no")  # fmt: skip
         trial, log = self.s.trial(timeout_s=HOSTILE_TIMEOUT_S, hung=True)
         _wait(max(0, HANG_S - 5), "waiting for the target to wake")
-        _say("move the pointer now, for three seconds")
+        _say("now move the pointer and press Shift a few times, for three seconds")
         probe = TrialLog(target=0)
         self.s.edge.log = probe
         time.sleep(4.0)
         self.s.edge.log = None
-        alive = probe.moves + probe.events > 0
+        keyboard, mouse = probe.keys > 0, probe.moves + probe.events - probe.keys > 0
+        alive = keyboard and mouse
         self.s.edge.stop()  # fresh hooks for what follows, whether or not these survived
         self.s.edge.start()
         data = _check_data([trial], [log])
-        data.update({"hook_alive": alive, "hung_seen": hung_seen})
+        data.update({"hook_alive": alive, "keyboard_alive": keyboard, "mouse_alive": mouse,
+                     "hung_seen": hung_seen})  # fmt: skip
         return data
 
     def ctrl_c(self) -> dict[str, Any]:
