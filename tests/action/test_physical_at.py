@@ -162,6 +162,13 @@ def test_a_point_outside_the_visible_part_is_clipped(at: tuple[int, int]) -> Non
     assert result.evidence["detail"] == "clipped"
 
 
+@pytest.mark.parametrize("at", [(10, 10), (109, 49)])
+def test_a_point_on_the_visible_parts_inner_edge_is_clicked(at: tuple[int, int]) -> None:
+    inputs = FakeInput()
+    _executor(inputs).execute(_click(at=at), _snapshot(FakeHandle()))
+    assert inputs.clicks == [at]
+
+
 def test_a_point_outside_the_window_is_clipped() -> None:
     inputs = FakeInput(window_box=(0, 0, 60, 800))
     result = _executor(inputs).execute(_click(at=(80, 30)), _snapshot(FakeHandle()))
