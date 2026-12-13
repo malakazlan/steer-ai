@@ -54,6 +54,7 @@ class Cached:
         self.values = values
         self.failing: set[int] = set()
         self.unsupported: set[int] = set()
+        self.broken: set[int] = set()
         self.reads: list[int] = []
 
     def GetCachedPropertyValue(self, prop: int) -> object:  # noqa: N802 - the COM name
@@ -63,6 +64,8 @@ class Cached:
         self.reads.append(prop)
         if prop in self.failing:
             raise com_error(UIA_E_ELEMENTNOTAVAILABLE)
+        if prop in self.broken:
+            raise TypeError("bug")
         if prop in self.unsupported:
             return SENTINEL if ignore else False
         return self.values[prop]
@@ -194,6 +197,14 @@ def test_a_programming_error_in_the_call_is_not_swallowed() -> None:
     client.fail = TypeError("bug")
     with pytest.raises(TypeError):
         UiaElements(client, BINDINGS).pattern_facts("h3")
+
+
+@pytest.mark.parametrize("prop", [AVAILABILITY_IDS[0], UIA_NAME_ID])
+def test_a_programming_error_in_a_property_read_is_not_swallowed(prop: int) -> None:
+    cached = _button()
+    cached.broken.add(prop)
+    with pytest.raises(TypeError):
+        UiaElements(Client(cached), BINDINGS).pattern_facts("h3")
 
 
 # ---- UiaElements.raw_value -------------------------------------------------------------------

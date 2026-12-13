@@ -1,6 +1,6 @@
 """D2, measured: the live pattern and raw value reads on a real Chrome page that this test
-serves itself (its own profile, its own window; no other window is read or touched, no input
-is sent).
+serves itself (its own profile and window, brought in front as every Chrome test does, at most
+with `acquire_foreground`'s tagged zero-distance move; no other window is read or touched).
 
 The measurement behind `UiaElements.pattern_facts` (Microsoft Learn is silent on it): for every
 pattern an element lacks, Chrome does not supply the availability property, so
@@ -23,17 +23,14 @@ from steerai.loop2.live_world import AVAILABILITY_IDS, UiaElements
 from steerai.loop2.world_ports import WorldPorts, WorldTimes
 from steerai.probes.chrome_a11y import CHROME_DEFAULT, launch_chrome, stop_chrome
 from steerai.probes.uia_snapshot import UiaClient
+from steerai.probes.win_input import acquire_foreground
 from steerai.probes.windows import wait_window_for_pid
 from steerai.world.effects import poll_tier, value_fact
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot, WorldModel
 from steerai.world.observe2 import FirstTouches
 
-pytestmark = [
-    pytest.mark.windows,
-    pytest.mark.skipif(not CHROME_DEFAULT.is_file(), reason="Chrome is not installed"),
-    pytest.mark.usefixtures("warm_chrome"),
-]
+pytestmark = pytest.mark.windows
 PAGE = """<!doctype html><title>Reads page</title>
 <p>plain paragraph text</p>
 <button>Press me</button>
@@ -82,6 +79,8 @@ def _ports(client: UiaClient, snapshot: Snapshot) -> WorldPorts:
     return ports
 
 
+@pytest.mark.skipif(not CHROME_DEFAULT.is_file(), reason="Chrome is not installed")
+@pytest.mark.usefixtures("warm_chrome")
 def test_live_pattern_and_raw_value_reads_on_a_real_page(tmp_path: Path) -> None:
     page = tmp_path / "reads.html"
     page.write_text(PAGE, encoding="utf-8")
@@ -91,6 +90,7 @@ def test_live_pattern_and_raw_value_reads_on_a_real_page(tmp_path: Path) -> None
         window = wait_window_for_pid(
             proc.pid, title_contains="Google Chrome", image="chrome.exe", process=proc
         )
+        acquire_foreground(window.hwnd)  # this test's own window, as every Chrome test does
         client = UiaClient()
         snapshot = _ready(WorldModel(client), window.hwnd)
         ports = _ports(client, snapshot)
