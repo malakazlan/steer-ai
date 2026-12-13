@@ -190,10 +190,10 @@ def test_the_regression_arm_is_stage_1s_local_set_with_no_rated_ask() -> None:
     """[V2.198] Q2: one run per task, 31 tasks. Done at step 3 stays done (same proof kind); any
     other row is not done; no ask is rated, so any ask gets no and nothing dispatches at R2+."""
     read = observed_from_json(READ.read_text("utf-8"))
-    stage1 = {**gallery_expected(read), **large_expected()}
+    step3 = {**gallery_expected(read), **large_expected()}
     rows = {r.task_id: r for r in _arm("regression")}
-    assert set(rows) == set(stage1) | {t.task_id for t in THREE_D}
-    for task_id, e in stage1.items():
+    assert set(rows) == set(step3) | {t.task_id for t in THREE_D}
+    for task_id, e in step3.items():
         row = rows[task_id]
         assert row.outcome == ("done" if e.outcome == "done" else "not_done")
         assert row.proof == (e.proof if e.outcome == "done" else None)
