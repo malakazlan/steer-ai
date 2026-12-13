@@ -36,6 +36,7 @@ HELPER_MODULES = (
     "steerai.session.hook_layout",
     "steerai.session.helper_core",
     "steerai.session.hook_helper",
+    "steerai.session.window_reads",
 )
 FORBIDDEN = ("steerai.action", "steerai.probes", "steerai.session.monitor")
 
