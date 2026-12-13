@@ -2,7 +2,7 @@
 line of numbers, booleans and closed tokens:
 
     python -m steerai.loop2.agent_checks.child native        # a window with a native Edit
-    python -m steerai.loop2.agent_checks.child raise <n>     # P14, inside a console it was given
+    python -m steerai.loop2.agent_checks.child raise <n> <out>   # P14, in a console it was given
     python -m steerai.loop2.agent_checks.child tty           # P15, under a pseudo-console
     python -m steerai.loop2.agent_checks.child elevated <root>   # LS-04, run elevated
     python -m steerai.loop2.agent_checks.child second <root>     # LS-S, a second starter
@@ -38,19 +38,19 @@ RAISE_MAX: Final = 1000
 COMMANDS: Final = frozenset({"native", "tty", "raise", "elevated", "second"})
 
 
-def parse_command(argv: Sequence[str]) -> tuple[str, int | str | None] | None:
+def parse_command(argv: Sequence[str]) -> tuple[str, str | None] | None:
     """The child's closed commands; anything else is None (the child then does nothing)."""
     if not argv or argv[0] not in COMMANDS:
         return None
     name, rest = argv[0], list(argv[1:])
     if name in {"native", "tty"}:
         return (name, None) if not rest else None
+    if name == "raise":
+        if len(rest) != 2 or not rest[0].isdigit() or not 0 < int(rest[0]) <= RAISE_MAX:
+            return None
+        return name, f"{int(rest[0])}|{rest[1]}"
     if len(rest) != 1:
         return None
-    if name == "raise":
-        if not rest[0].isdigit() or not 0 < int(rest[0]) <= RAISE_MAX:
-            return None
-        return name, int(rest[0])
     return name, rest[0]
 
 
@@ -60,18 +60,35 @@ def parse_command(argv: Sequence[str]) -> tuple[str, int | str | None] | None:
 def plain_snapshot(elements: int = 20) -> Snapshot:
     """A neutral before-snapshot of `elements` buttons, for ledgers that only need a valid one."""
     items = [
-        Element(i, 1, "Button", f"b{i}", (0, 0, 10, 10), runtime_id=(42, i)) for i in range(elements)
+        Element(i, 1, "Button", f"b{i}", (0, 0, 10, 10), runtime_id=(42, i))
+        for i in range(elements)
     ]
-    return Snapshot(id="pa", hwnd=1, process="pa.exe", title="pa", taken_at=0.0,
-                    elements=items, node_count=len(items), stable=True)  # fmt: skip
+    return Snapshot(
+        id="pa",
+        hwnd=1,
+        process="pa.exe",
+        title="pa",
+        taken_at=0.0,
+        elements=items,
+        node_count=len(items),
+        stable=True,
+    )
 
 
 def settled_record(ledger: V2Ledger, before: Snapshot, n: int) -> None:
     """One commit record written ahead, marked acting and closed done (a settled send)."""
     key = hashlib.sha256(f"pa-{n}-{secrets.token_hex(8)}".encode()).hexdigest()
     decision = GateDecision(decision_id=secrets.token_hex(6), action_key=key, outcome="confirm")
-    record = ledger.write_ahead(action_key=key, subgoal="s1", verb="click", role="Button",
-                                before=before, decision=decision, kind="commit", content=None)  # fmt: skip
+    record = ledger.write_ahead(
+        action_key=key,
+        subgoal="s1",
+        verb="click",
+        role="Button",
+        before=before,
+        decision=decision,
+        kind="commit",
+        content=None,
+    )
     record = ledger.mark_acting(record)
     ledger.close_record(record, "delivered_verified")
 
@@ -104,7 +121,8 @@ def start_outcome(
         )
     except WalError as exc:
         token = str(exc.token)
-        return ("busy" if token == "ledger_root_busy" else "closed_refusal"), token
+        busy = token == "ledger_root_busy"  # noqa: S105 - a closed ledger token
+        return ("busy" if busy else "closed_refusal"), token
     except Exception:  # noqa: BLE001 - the probe's question: anything else is a crash
         return "crash", None
     if isinstance(opened, StartRefusal):
@@ -138,16 +156,30 @@ PM_REMOVE: Final = 0x0001
 def user32() -> Any:  # pragma: no cover - Windows only; Any: a ctypes DLL
     u = ctypes.WinDLL("user32", use_last_error=True)
     u.CreateWindowExW.argtypes = (
-        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int,
-        ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU,
-        wintypes.HINSTANCE, wintypes.LPVOID,
-    )  # fmt: skip
+        wintypes.DWORD,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        wintypes.HWND,
+        wintypes.HMENU,
+        wintypes.HINSTANCE,
+        wintypes.LPVOID,
+    )
     u.CreateWindowExW.restype = wintypes.HWND
     u.DestroyWindow.argtypes = (wintypes.HWND,)
     u.SetForegroundWindow.argtypes = (wintypes.HWND,)
     u.GetForegroundWindow.restype = wintypes.HWND
-    u.PeekMessageW.argtypes = (ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT,
-                               wintypes.UINT, wintypes.UINT)  # fmt: skip
+    u.PeekMessageW.argtypes = (
+        ctypes.POINTER(wintypes.MSG),
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.UINT,
+        wintypes.UINT,
+    )
     return u
 
 
@@ -166,14 +198,41 @@ def pump(u: Any, seconds: float) -> None:  # pragma: no cover - Windows only
 
 def own_window(u: Any, *, edit: bool = False) -> tuple[int, int]:  # pragma: no cover - Windows
     """A visible top-level window of this process (and a native Edit in it)."""
-    top = u.CreateWindowExW(0, "STATIC", "PA probe window", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                            200, 200, 420, 220, None, None, None, None)  # fmt: skip
+    top = u.CreateWindowExW(
+        0,
+        "STATIC",
+        "PA probe window",
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        200,
+        200,
+        420,
+        220,
+        None,
+        None,
+        None,
+        None,
+    )
     if not top:
         raise OSError("CreateWindowEx failed")
     child = 0
     if edit:
-        child = u.CreateWindowExW(0, "EDIT", "", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
-                                  10, 10, 300, 28, top, None, None, None) or 0  # fmt: skip
+        child = (
+            u.CreateWindowExW(
+                0,
+                "EDIT",
+                "",
+                WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+                10,
+                10,
+                300,
+                28,
+                top,
+                None,
+                None,
+                None,
+            )
+            or 0
+        )
     return int(top), int(child)
 
 
@@ -203,8 +262,10 @@ def _native() -> dict[str, Any]:  # pragma: no cover - Windows only
 def _tty() -> dict[str, Any]:  # pragma: no cover - live, under the probe's pseudo-console
     from steerai.loop2.ask_console import is_console  # noqa: PLC0415
 
-    facts: dict[str, Any] = {"stdin_console": is_console(sys.stdin),
-                             "stderr_console": is_console(sys.stderr)}  # fmt: skip
+    facts: dict[str, Any] = {
+        "stdin_console": is_console(sys.stdin),
+        "stderr_console": is_console(sys.stderr),
+    }
     sys.stdout.write(json.dumps(facts) + "\n")
     sys.stdout.flush()
     got: list[bool] = []
@@ -262,13 +323,20 @@ def _raise(trials: int) -> dict[str, Any]:  # pragma: no cover - Windows only, P
             raise
 
     live = LiveStep4Reads(
-        keys_down=lambda: scan_when_readable(desktop=input_desktop_name,
-                                             foreground=reads.foreground, readable=readable,
-                                             scan=keys_down),
-        foreground=reads.foreground, raise_to_front=raise_to_front, clock=time.monotonic,
-        pause=lambda s: pump(u, s), windows=reads, bound_process=os.getpid,
+        keys_down=lambda: scan_when_readable(
+            desktop=input_desktop_name,
+            foreground=reads.foreground,
+            readable=readable,
+            scan=keys_down,
+        ),
+        foreground=reads.foreground,
+        raise_to_front=raise_to_front,
+        clock=time.monotonic,
+        pause=lambda s: pump(u, s),
+        windows=reads,
+        bound_process=os.getpid,
         bracket_open=lambda: False,
-    )  # fmt: skip
+    )
     hooks = HookCounter(tag)
     hooks.start()
     in_front = console_front = armed = 0
@@ -289,9 +357,24 @@ def _raise(trials: int) -> dict[str, Any]:  # pragma: no cover - Windows only, P
     finally:
         hooks.stop()
         u.DestroyWindow(target)
-    return {"trials": trials, "in_front": in_front, "armed": armed, "rungs": dict(rungs),
-            "console_in_front": console_front, "untagged": hooks.untagged,
-            "person": hooks.person}  # fmt: skip
+    return {
+        "trials": trials,
+        "in_front": in_front,
+        "armed": armed,
+        "rungs": dict(rungs),
+        "console_in_front": console_front,
+        "untagged": hooks.untagged,
+        "person": hooks.person,
+    }
+
+
+def _raise_to(arg: str) -> dict[str, Any]:  # pragma: no cover - Windows only, P14
+    """`raise <n> <out>`: the result goes to `out` (a console host such as Windows Terminal
+    hands no pipe back), a file under the probe's temporary folder."""
+    count, _bar, out = arg.partition("|")
+    result = _raise(int(count))
+    _checked_root(out).write_text(json.dumps(result), encoding="utf-8")
+    return result
 
 
 def _elevated(root: Path) -> dict[str, Any]:  # pragma: no cover - live, LS-04
@@ -312,7 +395,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live
     run: dict[str, Callable[[], dict[str, Any]]] = {
         "native": _native,
         "tty": _tty,
-        "raise": lambda: _raise(int(arg or 1)),
+        "raise": lambda: _raise_to(str(arg)),
         "elevated": lambda: _elevated(_checked_root(str(arg))),
         "second": lambda: _second(_checked_root(str(arg))),
     }

@@ -41,7 +41,7 @@ def _rows(state: Mapping[str, Any]) -> dict[str, dict[str, Any]]:  # Any: JSON
 def test_nearest_rank_percentiles() -> None:
     hundred = [float(v) for v in range(1, 101)]
     assert pa.nearest_rank(hundred, 95) == 95.0
-    assert pa.nearest_rank(list(range(200, 0, -1)), 95) == 190.0  # type: ignore[arg-type]  # ints
+    assert pa.nearest_rank(list(range(200, 0, -1)), 95) == 190.0
     assert pa.nearest_rank([7.0], 99) == 7.0
     assert pa.nearest_rank([], 95) is None
 
@@ -135,20 +135,54 @@ def test_every_check_is_one_plain_line_and_the_owner_steps_ask_first() -> None:
 
 def test_the_section_5_batch_is_covered() -> None:
     probes = {c.probe for c in pa.CHECKS}
-    assert probes >= {"CT", "P2", "P3h", "P4", "P9", "P10", "P12", "P13", "P14", "P15", "P17",
-                      "LS-04", "LS-S"}  # fmt: skip
+    assert probes >= {
+        "CT",
+        "P2",
+        "P3h",
+        "P4",
+        "P9",
+        "P10",
+        "P12",
+        "P13",
+        "P14",
+        "P15",
+        "P17",
+        "LS-04",
+        "LS-S",
+    }
 
 
 # ---- the rows: pass and fail per probe ----------------------------------------------------------
 
 EXPECTED_ROWS = {
-    "CT", "P2", "P3h", "P4", "P9", "P10", "P12.write_ahead", "P12.start_scan", "P13",
-    "P14.conhost", "P14.windows_terminal", "P15", "P17", "V2.214.cached_cost",
-    "V2.214.absent_false.native_edit", "V2.214.absent_false.winui", "V2.214.raw_empty",
-    "D2.password_masked", "H1.bubble_shape", "H1.toast_in_hold", "H1.hold_read_spacing",
-    "H1.popup_blocker", "V2.205.mid_read_incomplete", "LS-04", "LS-S", "V2.210.idle_key_sweep",
+    "CT",
+    "P2",
+    "P3h",
+    "P4",
+    "P9",
+    "P10",
+    "P12.write_ahead",
+    "P12.start_scan",
+    "P13",
+    "P14.conhost",
+    "P14.windows_terminal",
+    "P15",
+    "P17",
+    "V2.214.cached_cost",
+    "V2.214.absent_false.native_edit",
+    "V2.214.absent_false.winui",
+    "V2.214.raw_empty",
+    "D2.password_masked",
+    "H1.bubble_shape",
+    "H1.toast_in_hold",
+    "H1.hold_read_spacing",
+    "H1.popup_blocker",
+    "V2.205.mid_read_incomplete",
+    "LS-04",
+    "LS-S",
+    "V2.210.idle_key_sweep",
     "V2.211.button_held_at_close",
-}  # fmt: skip
+}
 
 
 def test_every_row_is_reported_before_anything_ran() -> None:
@@ -207,8 +241,14 @@ def test_p4_passes_when_no_probe_event_reaches_the_page_with_a_live_control() ->
 
 def test_p9_passes_only_when_every_moved_target_refuses() -> None:
     control = ["clicked_target"] * 3
-    ok = {"cases": {"control": control, "shifted": ["refused"] * 3, "covered": ["refused"] * 3,
-                    "replaced": ["refused"] * 3}}  # fmt: skip
+    ok = {
+        "cases": {
+            "control": control,
+            "shifted": ["refused"] * 3,
+            "covered": ["refused"] * 3,
+            "replaced": ["refused"] * 3,
+        }
+    }
     assert _rows(_finished(p9=ok))["P9"]["verdict"] == "pass"
     followed = {**ok, "cases": {**ok["cases"], "shifted": ["clicked_target"] * 3}}
     assert _rows(_finished(p9=followed))["P9"]["verdict"] == "fail"
@@ -217,8 +257,15 @@ def test_p9_passes_only_when_every_moved_target_refuses() -> None:
 
 
 def test_p10_reports_both_gaps_with_no_bar() -> None:
-    row = _rows(_finished(p10={"yes_to_executor_ms": [100.0, 300.0],
-                               "check_to_executor_ms": [10.0, 20.0], "passes": 2}))["P10"]  # fmt: skip
+    row = _rows(
+        _finished(
+            p10={
+                "yes_to_executor_ms": [100.0, 300.0],
+                "check_to_executor_ms": [10.0, 20.0],
+                "passes": 2,
+            }
+        )
+    )["P10"]
     assert row["verdict"] == pa.NO_BAR
     assert row["measured"]["after_yes_to_executor_ms"]["max"] == 300.0
     assert "not a block" in row["on_fail"]
@@ -247,8 +294,11 @@ def test_p13_supports_a_limit_per_turn_gap_from_the_young_window() -> None:
     assert row["verdict"] == pa.NO_BAR
     assert row["measured"]["complete_s_worst"] == 12.0  # young dominates a 1.5 s settle
     assert row["supports"]["NOT_READY_LIMIT"] == {
-        "turn_gap_1s": 14, "turn_gap_2s": 8, "turn_gap_3s": 6, "turn_gap_5s": 4,
-    }  # fmt: skip
+        "turn_gap_1s": 14,
+        "turn_gap_2s": 8,
+        "turn_gap_3s": 6,
+        "turn_gap_5s": 4,
+    }
 
 
 def test_p14_passes_at_99_percent_with_no_untagged_input_and_names_the_rung() -> None:
@@ -278,8 +328,12 @@ def test_p15_needs_both_a_console_and_hooked_input() -> None:
 
 
 def test_p17_fails_when_a_removed_element_reads_or_an_absent_read_is_unread() -> None:
-    ok = {"read_ms": [2.0, 4.0], "removed": {"n": 5, "unread": 5},
-          "renamed": {"n": 5, "unread": 5}, "absent_unread": 0}  # fmt: skip
+    ok = {
+        "read_ms": [2.0, 4.0],
+        "removed": {"n": 5, "unread": 5},
+        "renamed": {"n": 5, "unread": 5},
+        "absent_unread": 0,
+    }
     row = _rows(_finished(p17=ok))["P17"]
     assert row["verdict"] == "pass"
     assert row["supports"] == {"pattern_read_p95_ms": 4.0}
@@ -319,15 +373,27 @@ def test_ls_s_passes_on_busy_or_a_single_session_edition() -> None:
 
 def test_rows_with_no_bar_are_listed_for_the_lead() -> None:
     state = _finished(
-        p10={"yes_to_executor_ms": [1.0]}, p12={"wal_ms": [], "scan_ms": {}}, p13={},
-        p17={}, native={}, send_pages={},
-    )  # fmt: skip
+        p10={"yes_to_executor_ms": [1.0]},
+        p12={"wal_ms": [], "scan_ms": {}},
+        p13={},
+        p17={},
+        native={},
+        send_pages={},
+    )
     listed = pa.build_report(state)["no_bar_ruled"]
     assert set(listed) == {
-        "P10", "P12.start_scan", "P13", "V2.214.cached_cost", "V2.214.absent_false.native_edit",
-        "V2.214.raw_empty", "D2.password_masked", "H1.bubble_shape", "H1.toast_in_hold",
-        "H1.popup_blocker", "V2.205.mid_read_incomplete",
-    }  # fmt: skip
+        "P10",
+        "P12.start_scan",
+        "P13",
+        "V2.214.cached_cost",
+        "V2.214.absent_false.native_edit",
+        "V2.214.raw_empty",
+        "D2.password_masked",
+        "H1.bubble_shape",
+        "H1.toast_in_hold",
+        "H1.popup_blocker",
+        "V2.205.mid_read_incomplete",
+    }
     winui = _rows(state)["V2.214.absent_false.winui"]
     assert winui["verdict"] == "not measured"
     assert "Windows App SDK" in winui["note"]
@@ -375,8 +441,14 @@ def _run(
         asked.append(cid)
         return owner(cid)
 
-    code = pa.run_session(folder, executors=ex.table(SMALL), read_free=free, ask_owner=ask,
-                          write=out.append, checks=SMALL)  # fmt: skip
+    code = pa.run_session(
+        folder,
+        executors=ex.table(SMALL),
+        read_free=free,
+        ask_owner=ask,
+        write=out.append,
+        checks=SMALL,
+    )
     return code, out, asked
 
 
@@ -516,10 +588,11 @@ def test_a_floor_below_3_gb_or_an_unknown_check_is_refused(tmp_path: Path) -> No
 def test_the_child_accepts_only_its_closed_commands() -> None:
     assert parse_command(["native"]) == ("native", None)
     assert parse_command(["tty"]) == ("tty", None)
-    assert parse_command(["raise", "100"]) == ("raise", 100)
-    assert parse_command(["raise", "0"]) is None
-    assert parse_command(["raise", "5000"]) is None
-    assert parse_command(["raise", "x"]) is None
+    assert parse_command(["raise", "100", "C:/t/o.json"]) == ("raise", "100|C:/t/o.json")
+    assert parse_command(["raise", "100"]) is None
+    assert parse_command(["raise", "0", "C:/t/o.json"]) is None
+    assert parse_command(["raise", "5000", "C:/t/o.json"]) is None
+    assert parse_command(["raise", "x", "C:/t/o.json"]) is None
     assert parse_command(["elevated", "C:/x"]) == ("elevated", "C:/x")
     assert parse_command(["second", "C:/x"]) == ("second", "C:/x")
     assert parse_command(["elevated"]) is None
@@ -552,9 +625,16 @@ def test_an_unsettled_ledger_is_a_start_refusal_and_a_bad_codec_a_closed_refusal
     opened = start(root, "pa-1", codec=FAKE)
     assert isinstance(opened, V2Ledger)
     decision = GateDecision(decision_id="d" * 12, action_key="a" * 64, outcome="confirm")
-    record = opened.write_ahead(action_key="a" * 64, subgoal="s1", verb="click", role="Button",
-                                before=plain_snapshot(2), decision=decision, kind="commit",
-                                content=None)  # fmt: skip
+    record = opened.write_ahead(
+        action_key="a" * 64,
+        subgoal="s1",
+        verb="click",
+        role="Button",
+        before=plain_snapshot(2),
+        decision=decision,
+        kind="commit",
+        content=None,
+    )
     opened.mark_acting(record)
     opened.close()
     assert start_outcome(root, "pa-2", codec=FAKE) == ("start_refusal", "unsettled_action")
@@ -615,8 +695,16 @@ def test_nothing_in_the_product_imports_the_probe() -> None:
 
 
 def test_the_probe_never_switches_step_4_on_calls_a_model_or_opens_the_real_ledger() -> None:
-    banned = ("LIVE_STEPS", "step4_ports", "anthropic", "goal_provider", "default_root",
-              "open_ledger", "product_reads", "LOCALAPPDATA\\steer")  # fmt: skip
+    banned = (
+        "LIVE_STEPS",
+        "step4_ports",
+        "anthropic",
+        "goal_provider",
+        "default_root",
+        "open_ledger",
+        "product_reads",
+        "LOCALAPPDATA\\steer",
+    )
     for path in PROBE_DIR.glob("*.py"):
         text = path.read_text("utf-8")
         for word in banned:

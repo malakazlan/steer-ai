@@ -109,7 +109,7 @@ class Fixtures:
         body = {f"/{name}": html.encode("utf-8") for name, html in pages.items()}
 
         class _Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802 - the stdlib's name
+            def do_GET(self) -> None:
                 page = body.get(self.path)
                 if page is None:
                     self.send_error(404)
@@ -120,7 +120,7 @@ class Fixtures:
                 self.end_headers()
                 self.wfile.write(page)
 
-            def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - stdlib
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002, ARG002 - stdlib
                 return
 
         self._names = frozenset(pages)
