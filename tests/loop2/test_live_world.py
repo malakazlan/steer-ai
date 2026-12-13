@@ -173,6 +173,9 @@ class Platform:
         self.counted = 0
         self.count_answer: int | None = None
         self.click_named: str | None = None
+        self.goal_answer = '{"verdicts": [{"n": 1, "verdict": "serves"}]}'
+        self.goal_prompts: list[list[str]] = []
+        self.goal_call: Any = None  # Any: a test's own goal provider call
         self.screen = snapshot(PAGE)
         self.fake_input = FakeInput()
         self.handles: list[FakeHandle] | None = None
@@ -419,6 +422,13 @@ class Platform:
 
     def counter(self) -> Any:  # Any: the decide port's Counter
         return self.count
+
+    def goal_provider(self) -> Any:  # Any: the goal check's Call
+        return self.goal_reply if self.goal_call is None else self.goal_call
+
+    def goal_reply(self, _system: list[str], blocks: list[str]) -> Reply:
+        self.goal_prompts.append(blocks)
+        return Reply(self.goal_answer, "end_turn", TokenUsage(1, 1))
 
     def count(self, _system: list[str], _blocks: list[str]) -> int | None:
         self.counted += 1

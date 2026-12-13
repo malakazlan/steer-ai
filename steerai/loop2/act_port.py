@@ -258,7 +258,7 @@ class ActPort:
         except Exception as exc:  # noqa: BLE001 - [V2.51] (2): fail closed, never raise
             code, _extra = code_for(exc)  # AP-27: a raw COMError keeps its taxonomy code
             if self._gated and not self._started:  # SA-13, AG-12: nothing activating was sent
-                return ActResult(_error_before_send(verb, exc, code), None)
+                return ActResult(error_before_send(verb, exc, code), None)
             evidence = {"detail": "port_error", "error": type(exc).__name__}
             if code is not None:
                 evidence["code"] = code.value
@@ -604,7 +604,7 @@ def _before_send(verb: str, stop: PortInterrupted | WindowCovered) -> ActionResu
     return _not_sent(verb, ErrorCode.GATE_BLOCKED, INTERRUPTED_BEFORE_SEND)
 
 
-def _error_before_send(verb: str, exc: Exception, code: ErrorCode | None) -> ActionResult:
+def error_before_send(verb: str, exc: Exception, code: ErrorCode | None) -> ActionResult:
     """[V2.158] (7) AG-12: a gated act's error before any executor call: not delivered (the
     record is released), its class and taxonomy code kept for the count."""
     evidence = {"detail": ERROR_BEFORE_SEND, "error": type(exc).__name__}

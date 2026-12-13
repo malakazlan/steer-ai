@@ -53,7 +53,7 @@ from steerai.debug_trace import BufferedDebugSink, DebugSink, NullDebugSink
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2._stub import stub
 from steerai.loop2.act_guards import GuardDesk, InputGuard, ToggleGuard
-from steerai.loop2.act_port import ActPort
+from steerai.loop2.act_port import ActPort, error_before_send
 from steerai.loop2.controller import (
     AUDIT_PROMPT_VERSION_BY_STEP,
     INTAKE_PROMPT_VERSION,
@@ -61,14 +61,30 @@ from steerai.loop2.controller import (
 )
 from steerai.loop2.decide_port import Call, Counter, DecideCalls, TaskGenerations
 from steerai.loop2.focus_hit import ACTING_PATTERN_IDS, UIA_TEXT_PATTERN
+from steerai.loop2.gate_key import GATED_RISKS, GateKeys
 from steerai.loop2.ledger_start import LedgerRoot, LedgerStart, open_ledger
 from steerai.loop2.listing import LISTING_CAP
-from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports, Step4Ports
-from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
+from steerai.loop2.loop import (
+    ActResult,
+    Dispatch,
+    GoalCheckPort,
+    PatternRead,
+    PortInterrupted,
+    Ports,
+    RawValueRead,
+    Step4Ports,
+)
+from steerai.loop2.prompt_inputs import make_audit, make_decide, make_goal_check, make_intake
 from steerai.loop2.task import Step, Task
 from steerai.loop2.turn_trace import TURN_FACTS
 from steerai.loop2.wal import V2Ledger
-from steerai.loop2.world_ports import KILL_POLL_S, WorldPorts, WorldTimes, kill_sleep
+from steerai.loop2.world_ports import (
+    KILL_POLL_S,
+    RawValueFacts,
+    WorldPorts,
+    WorldTimes,
+    kill_sleep,
+)
 from steerai.orchestrator.loop import IDLE_S, WAIT_POLL_S
 from steerai.orchestrator.trace import Trace
 from steerai.planner.claude_planner import DEFAULT_MODEL, EFFORT
@@ -293,6 +309,10 @@ class Platform(Protocol):
     def window_state(self) -> WindowState: ...
     def provider(self) -> Call: ...
     def counter(self) -> Counter: ...
+    def goal_provider(self) -> Call:
+        """[V2.113] (d): the goal check's own provider call, on a client with
+        `GOAL_TIMEOUT_S` and `GOAL_MAX_RETRIES` (packet 4c.5 A6)."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -394,6 +414,22 @@ def enter_mta(co_initialize_ex: Callable[[int], int]) -> None:
 
 T = TypeVar("T")
 
+UIA_RUNTIME_ID: Final = 30000
+UIA_CONTROL_TYPE_ID: Final = 30003
+UIA_NAME_ID: Final = 30005
+IS_PASSWORD_ID: Final = 30019
+VALUE_VALUE_ID: Final = 30045
+"""UIAutomationClient.h property ids (Microsoft Learn, Automation Element Property Identifiers
+and Value; equal to the typelib's `UIA_*PropertyId`, read 2026-12-14)."""
+AVAILABILITY_IDS: Final = (30031, 30041, 30036, 30028, 30043)
+"""[V2.172] (3): IsInvoke, IsToggle, IsSelectionItem, IsExpandCollapse and IsValue pattern
+availability (Microsoft Learn, Control Pattern Availability Property Identifiers: VT_BOOL,
+default FALSE), in `PatternRead`'s order."""
+VALUE_AVAILABLE_ID: Final = AVAILABILITY_IDS[4]
+_IDENTITY_IDS: Final = (UIA_CONTROL_TYPE_ID, UIA_NAME_ID, UIA_RUNTIME_ID)
+PATTERN_READ_IDS: Final = (*_IDENTITY_IDS, *AVAILABILITY_IDS)
+RAW_VALUE_IDS: Final = (*_IDENTITY_IDS, IS_PASSWORD_ID, VALUE_AVAILABLE_ID, VALUE_VALUE_ID)
+
 
 class UiaElements:
     """`world_ports.LiveElements` over UIA: v1's live reads plus the identity read (role, name,
@@ -459,6 +495,55 @@ class UiaElements:
         """[V2.125] FH-06/FH-08: the raw-view parent's RuntimeId, now."""
         return self._focus_read(lambda: self._client.raw_parent_runtime_id(handle))
 
+    def pattern_facts(self, handle: Any) -> PatternRead:  # Any: a COM element
+        """[V2.172] (3), packet 4c.5 A3: one cached call on the handle (`PATTERN_READ_IDS`).
+        Unreadable versus absent (Microsoft Learn, IUIAutomationElement::
+        GetCachedPropertyValueEx): a read that fails returns an HRESULT error, so that property
+        is None (unread); a property the provider does not supply gives UI Automation's default
+        with ignoreDefaultValue FALSE, which for an availability is FALSE (not available).
+        Measured on Chrome (`test_live_uia_reads_live.py`): every pattern an element lacks is
+        exactly the one the provider does not supply. Only a VT_BOOL is a read; any other value
+        is None. A failed call or an unreadable identity raises (`patterns_unread`,
+        `identity_unread`): the read is unread as a whole."""
+        cached = self._focus_read(lambda: self._client.cached_properties(handle, PATTERN_READ_IDS))
+        role, name, runtime_id = self._cached_identity(cached)
+        invoke, toggle, selection, expand, value = (
+            _cached_bool(cached, prop, ignore_default=False) for prop in AVAILABILITY_IDS
+        )
+        return PatternRead(role, name, runtime_id, invoke, toggle, selection, expand, value)
+
+    def raw_value(self, handle: Any) -> RawValueFacts:  # Any: a COM element
+        """[V2.172] (2), [V2.196] (3), packet 4c.5 A4: one cached call (`RAW_VALUE_IDS`):
+        identity, IsPassword, Value availability and the value. IsPassword is read ignoring the
+        default ([V2.26] (2)): a provider that does not supply it is unread, never False. The
+        value is read only when IsPassword reads False and the Value pattern reads available;
+        it stays in memory."""
+        cached = self._focus_read(lambda: self._client.cached_properties(handle, RAW_VALUE_IDS))
+        role, name, runtime_id = self._cached_identity(cached)
+        secure = _cached_bool(cached, IS_PASSWORD_ID, ignore_default=True)
+        text: str | None = None
+        if secure is False and _cached_bool(cached, VALUE_AVAILABLE_ID, ignore_default=False):
+            raw = _cached(cached, VALUE_VALUE_ID, ignore_default=False)
+            text = raw if isinstance(raw, str) else None
+        return RawValueFacts(role, name, runtime_id, secure, text)
+
+    def _cached_identity(self, cached: Any) -> tuple[str, str, tuple[int, ...]]:  # Any: COM
+        """The control-type role, the raw name and the RuntimeId of a cached element; a failed
+        or malformed read raises (`identity_unread`)."""
+        type_id, name, runtime_id = (
+            self._focus_read(partial(cached.GetCachedPropertyValue, prop)) for prop in _IDENTITY_IDS
+        )
+        ids = tuple(runtime_id) if isinstance(runtime_id, tuple | list) else ()
+        if (
+            not isinstance(type_id, int)
+            or isinstance(type_id, bool)
+            or not isinstance(name, str)
+            or not ids
+            or not all(isinstance(v, int) and not isinstance(v, bool) for v in ids)
+        ):
+            raise SteerError(ErrorCode.PERCEPTION_DEGRADED, "identity_unread")
+        return self._bindings.control_types.get(type_id, str(type_id)), name, ids
+
     def _focus_read(self, read: Callable[[], T]) -> T:
         """A focus rule read: a COM failure raises its taxonomy code (`patterns_unread`), never
         a value."""
@@ -471,6 +556,58 @@ class UiaElements:
             if code is None:
                 raise
             raise SteerError(code, "patterns_unread") from exc
+
+
+def _cached(cached: Any, prop: int, *, ignore_default: bool) -> Any:  # Any: COM; a VARIANT
+    """One cached property (`GetCachedPropertyValueEx`); a COM failure is None (unread), a
+    programming error raises."""
+    try:
+        return cached.GetCachedPropertyValueEx(prop, ignore_default)
+    except Exception as exc:  # a COMError has no stubs: mapped by its code, or re-raised
+        code, _extra = code_for(exc)
+        if code is None:
+            raise
+        return None
+
+
+def _cached_bool(cached: Any, prop: int, *, ignore_default: bool) -> bool | None:  # Any: COM
+    """A cached VT_BOOL property: its value; None when the read failed or gave anything else
+    (with `ignore_default`, UI Automation's reserved not-supported value is not a bool)."""
+    value = _cached(cached, prop, ignore_default=ignore_default)
+    return value if isinstance(value, bool) else None
+
+
+@dataclass(frozen=True)
+class Step4Reads:
+    """`LiveWorld.step4_reads`: the goal check and the live reads `Step4Ports` takes."""
+
+    goal_check: GoalCheckPort
+    read_editable: Callable[[Element], bool | None]
+    read_pattern_facts: Callable[[Element], PatternRead | None]
+    read_raw_value: Callable[[Element], RawValueRead]
+
+
+def act_checked(
+    act: Callable[[Dispatch], ActResult],
+    dispatch: Dispatch,
+    *,
+    checks: Callable[[], None],
+    keys: GateKeys | None,
+) -> ActResult:
+    """The act port behind `checks` (the loop thread, the bound window). Packet 4c.5 A7,
+    [V2.158] AG-04, AG-12: with the task's `keys` (step 4), an R2 or R3 act that `checks` stops
+    is not delivered with the act port's own closed detail for an error before any executor
+    call (`error_before_send`: its class and taxonomy code kept), never a raise, so the gate
+    releases its record; the next read sees the same change. Without keys (step 3) or below R2,
+    the stop raises as before."""
+    try:
+        checks()
+    except Exception as exc:
+        if keys is None or dispatch.risk not in GATED_RISKS:
+            raise
+        code, _extra = code_for(exc)
+        return ActResult(error_before_send(dispatch.action.verb, exc, code), None)
+    return act(dispatch)
 
 
 @stub(4)
@@ -1184,20 +1321,13 @@ class LiveWorld:
             wall_left=lambda: task.budgets.max_wall_s - (clock() - started),
             pause=self._pause,
         )
-        calls = DecideCalls(
-            self._platform.provider(),
-            interrupted=self.interrupted,
-            generations=config.generations,
-            late_error=self.late_error,
-            counter=self._platform.counter(),
-        )
+        calls = self._calls(self._platform.provider(), counter=self._platform.counter())
+        self.decide_calls = calls
         world = self.world
         check = self._on_loop_thread
 
         def act_here(dispatch: Dispatch) -> ActResult:
-            check()
-            self._same_window(None)  # #361 H7: the window may be replaced after the last read
-            return act.act(dispatch)
+            return act_checked(act.act, dispatch, checks=self._before_port, keys=None)
 
         def read_value_here(element: Element) -> ValueFact | None:
             check()
@@ -1230,6 +1360,50 @@ class LiveWorld:
             fact_of=world.fact_of,
             turn_trace=self._write,  # [V2.67] D: each turn, closed, at every trace level
         )
+
+    def _calls(self, call: Call, *, counter: Counter | None = None) -> DecideCalls:
+        """One `DecideCalls` on the world's switch and the task's shared generations; the
+        decide calls and the goal check's are both built here (packet 4c.5 A6)."""
+        return DecideCalls(
+            call,
+            interrupted=self.interrupted,
+            generations=self._config.generations,
+            late_error=self.late_error,
+            counter=counter,
+        )
+
+    def _before_port(self) -> None:
+        """The checks before the act port: the loop thread (LW-12), then the bound window still
+        the one read last (#361 H7: it may be replaced after the last read)."""
+        self._on_loop_thread()
+        self._same_window(None)
+
+    # ---- the step 4 reads (D2, 4c.5d part 2) ----------------------------------------------------
+
+    def step4_reads(self, task: Task) -> Step4Reads:
+        """The live parts of `Step4Ports` this world owns, for the go-live builder (4c.5f):
+        the goal check on its own `DecideCalls` over the platform's goal provider, sharing the
+        decide calls' switch and generations (A6, [V2.113]), and the three live reads, each on
+        the loop thread only. Nothing here sets `Ports.step4`; `step4_ports` still refuses."""
+        self.goal_calls = self._calls(self._platform.goal_provider())
+        return Step4Reads(
+            goal_check=make_goal_check(self.goal_calls, goal=task.goal),
+            read_editable=self._read_editable,
+            read_pattern_facts=self._read_pattern_facts,
+            read_raw_value=self._read_raw_value,
+        )
+
+    def _read_editable(self, element: Element) -> bool | None:
+        self._on_loop_thread()
+        return self.world.read_editable(element)
+
+    def _read_pattern_facts(self, element: Element) -> PatternRead | None:
+        self._on_loop_thread()
+        return self.world.read_pattern_facts(element)
+
+    def _read_raw_value(self, element: Element) -> RawValueRead:
+        self._on_loop_thread()
+        return self.world.read_raw_value(element)
 
     def __enter__(self) -> LiveWorld:
         return self
@@ -1845,6 +2019,21 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
         )
 
         return anthropic_count(anthropic.Anthropic(timeout=COUNT_TIMEOUT_S, max_retries=0))
+
+    def goal_provider(self) -> Call:
+        """[V2.113] (d): v1's goal matcher client timeout and one retry (`GOAL_TIMEOUT_S`,
+        `GOAL_MAX_RETRIES`), the goal call's effort, cap and output format
+        (`goal_check_call`); the key comes from the SDK's own environment variables."""
+        import anthropic  # noqa: PLC0415 - the SDK, only when a real task runs
+
+        from steerai.loop2.prompt_inputs import (  # noqa: PLC0415
+            GOAL_MAX_RETRIES,
+            GOAL_TIMEOUT_S,
+            goal_check_call,
+        )
+
+        client = anthropic.Anthropic(timeout=GOAL_TIMEOUT_S, max_retries=GOAL_MAX_RETRIES)
+        return goal_check_call(client)
 
 
 def _ole32() -> Any:  # pragma: no cover - live, Windows only; Any: the ctypes DLL

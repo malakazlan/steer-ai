@@ -16,11 +16,19 @@ from collections.abc import Callable
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
-from steerai.loop2.loop import TRIGGER_CLASSES, Dispatch, PortInterrupted, action_class, watch_kind
+from steerai.loop2.loop import (
+    TRIGGER_CLASSES,
+    Dispatch,
+    PatternRead,
+    PortInterrupted,
+    action_class,
+    watch_kind,
+)
 from steerai.loop2.runner import LOAD_GUARD_S, run_task
 from steerai.loop2.world_ports import (
     KILL_POLL_S,
     WAIT_S,
+    RawValueFacts,
     WorldPorts,
     WorldTimes,
     kill_sleep,
@@ -409,6 +417,12 @@ class Live:
     def raw_parent(self, handle: object) -> tuple[int, ...]:
         self._log("parent", handle)
         return self.parents.get(handle, ())
+
+    def pattern_facts(self, handle: object) -> PatternRead:
+        raise AssertionError(f"the step 4 pattern read is tested apart: {handle}")
+
+    def raw_value(self, handle: object) -> RawValueFacts:
+        raise AssertionError(f"the step 4 raw value read is tested apart: {handle}")
 
 
 BOX = element(42, "CheckBox", "Shop", (9, 42), 1)

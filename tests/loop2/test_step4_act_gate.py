@@ -12,7 +12,7 @@ from typing import NoReturn
 import pytest
 
 from steerai.action.dispositions import ActionResult, Delivery
-from steerai.errors import ErrorCode
+from steerai.errors import ErrorCode, SteerError
 from steerai.loop2 import runner
 from steerai.loop2.act_port import ActPort
 from steerai.loop2.consent import InputClass
@@ -23,6 +23,7 @@ from steerai.loop2.gate_key import (
     INTERRUPTED_BEFORE_SEND,
 )
 from steerai.loop2.gate_ledger import GateRecordLedger
+from steerai.loop2.live_world import act_checked
 from steerai.loop2.loop import ActResult, Dispatch, PortInterrupted, Ports, TaskOutcome
 from steerai.loop2.record import V2Record
 from steerai.loop2.wal import V2Ledger, WalError
@@ -374,6 +375,40 @@ def test_a_real_port_killed_before_the_send_releases_the_record(tmp_path: Path) 
     assert press.calls == []
     assert (outcome.status, outcome.reason) == ("stopped", "killed")
     assert dict(_s4(outcome).port_details) == {INTERRUPTED_BEFORE_SEND: 1}
+    _released(gate, tmp_path)
+
+
+def test_a_window_change_before_the_port_releases_the_record(tmp_path: Path) -> None:
+    """R23, packet 4c.5 A7: the live pre-port check (`act_checked`) sees the window replaced
+    between the gate's last check and the act: nothing reaches the act port, the gated act
+    comes back not delivered (`error_before_send`), the record is released and the next start
+    is accepted; the next read sees the change and ends the task as a window change ends any
+    task (`stopped/port_app_crashed`, the read's taxonomy code)."""
+    gate = _enter(tmp_path)
+    ports = gate.full()
+    base_act, base_observe = ports.act, ports.observe
+    changed: list[bool] = []
+
+    def checks() -> None:
+        changed.append(True)
+        raise SteerError(ErrorCode.APP_CRASHED, "window_changed")
+
+    def act(sent: Dispatch) -> ActResult:
+        if sent.risk in ("R2", "R3"):
+            return act_checked(base_act, sent, checks=checks, keys=gate.armed)
+        return base_act(sent)
+
+    def observe() -> Observed:
+        if changed:  # the live poll read checks the same identity (`LiveWorld._same_window`)
+            raise SteerError(ErrorCode.APP_CRASHED, "window_changed")
+        return base_observe()
+
+    outcome = runner.run_task(_task(), dataclasses.replace(ports, act=act, observe=observe))
+    assert _sends(gate.world) == []
+    assert changed
+    assert dict(_s4(outcome).port_details) == {ERROR_BEFORE_SEND: len(changed)}
+    assert _s4(outcome).send_outcome == "not_dispatched"
+    assert (outcome.status, outcome.reason) == ("stopped", "port_app_crashed")  # as any read
     _released(gate, tmp_path)
 
 
