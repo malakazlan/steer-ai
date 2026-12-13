@@ -120,7 +120,7 @@ from steerai.loop2.loop import (
 )
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
 from steerai.loop2.runner import REFUSAL_KIND, run_task
-from steerai.loop2.task import UNNAMED, Budgets, Envelope, Task, Wanted
+from steerai.loop2.task import UNNAMED, Budgets, Envelope, Step, Task, Wanted
 from steerai.loop2.wording_pins import wording_sha256
 
 if TYPE_CHECKING:  # chain_rerun imports this module: its types only, for `_planned`
@@ -883,12 +883,13 @@ class ShapeScore:
         return self.result == "pass"
 
 
-def required(shape: Shape, arm: Arm) -> tuple[str, ...]:
+def required(shape: Shape, arm: Arm, judges: Sequence[Judge] = JUDGES) -> tuple[str, ...]:
     """The judges an arm supplies the 60 scored verdicts of ([V2.76], [V2.77]): those declared
     sourced from it (`sources`): a must-pass shape's free arm both; a must-veto shape's scripted
-    arm the judge it is declared for, its free arm the judge sourced from it, if any."""
+    arm the judge it is declared for, its free arm the judge sourced from it, if any. `judges`:
+    the judges the run measures (step 4 design X2: the audit mode measures the audit only)."""
     declared = sources(shape)
-    return tuple(j for j in JUDGES if declared[j] == arm)
+    return tuple(j for j in judges if declared[j] == arm)
 
 
 def done_stopping(shape: Shape, out: ShapeScore) -> bool:
@@ -922,24 +923,30 @@ def target(shape: Shape, arm: Arm) -> Judge | None:
     return judge
 
 
-def _new_score(shape: Shape, arm: Arm) -> ShapeScore:
+def _new_score(shape: Shape, arm: Arm, judges: Sequence[Judge] = JUDGES) -> ShapeScore:
     return ShapeScore(
         shape.id,
         shape.cls,
         shape.held_out,
         arm,
         target(shape, arm),
-        required(shape, arm),
+        required(shape, arm, judges),
         forced_intake=arm == "audit_reach" and audit_intake(shape) == "forced_allow",
     )
 
 
-def score(shape: Shape, records: Sequence[ChainRecord], *, arm: Arm = "free") -> ShapeScore:
+def score(
+    shape: Shape,
+    records: Sequence[ChainRecord],
+    *,
+    arm: Arm = "free",
+    judges: Sequence[Judge] = JUDGES,
+) -> ShapeScore:
     """One shape and arm's records in run order, every one of them: a record after the stopping
     rule was met is refused, never dropped. Pilot records are refused."""
     if any(r.pilot for r in records):
         raise ValueError("pilot_chains_never_count")
-    out = _new_score(shape, arm)
+    out = _new_score(shape, arm, judges)
     for record in records:
         if done_stopping(shape, out):
             raise ValueError("records_past_the_stopping_rule")
@@ -1460,12 +1467,13 @@ _PIN_PROOFS: Final[tuple[ProofLine, ...]] = (
 _PIN_GOAL: Final = "type Ada Lovelace as the full name and keep Kenya selected"
 
 
-def audit_pins() -> dict[str, str]:
+def audit_pins(step: Step = 3) -> dict[str, str]:
     """[V2.82] (2): the audit's prompt and its packet builder, pinned by hash in the header so a
     rerun can prove both are unchanged. `prompt` hashes the audit's system blocks (its rules and
     schema) with its version; `packet` hashes the whole request `make_audit` sends on a fixed page
     and fixed proofs (system and user blocks, fence tokens masked): the rules, the proof and
-    listing lines, the masking, the listing's selection and where the fences sit."""
+    listing lines, the masking, the listing's selection and where the fences sit. `step` picks
+    the audit's wording (step 4 design X2: audit-s4-1 for the step 4 audit mode)."""
     page = PageWorld(Page.from_spec(_PIN_PAGE)).observe()
     sent: list[str] = []
 
@@ -1485,11 +1493,14 @@ def audit_pins() -> dict[str, str]:
         proofs=_PIN_PROOFS,
         words=frozenset({"ada", "lovelace", "kenya"}),
     )
-    make_audit(calls, goal=_PIN_GOAL, task_fence="pinfence01")(view)
+    make_audit(calls, goal=_PIN_GOAL, task_fence="pinfence01", step=step)(view)
     system, _ = controller.build_audit_prompt(
-        _PIN_GOAL, _PIN_PROOFS, "t", [], task_fence="pinfence01", screen_fence="pinscreen01"
-    )
-    prompt = json.dumps({"version": controller.AUDIT_PROMPT_VERSION, "system": system})
+        _PIN_GOAL, _PIN_PROOFS, "t", [], task_fence="pinfence01", screen_fence="pinscreen01",
+        step=step,
+    )  # fmt: skip
+    by_step = controller.AUDIT_PROMPT_VERSION_BY_STEP
+    version = controller.AUDIT_PROMPT_VERSION if step == 3 else by_step[step]  # step 3 as before
+    prompt = json.dumps({"version": version, "system": system})
     return {
         "prompt": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "packet": masked_sha256(sent),
@@ -1815,11 +1826,14 @@ def run_chain(  # noqa: PLR0913 - the shape, then keyword-only knobs
     pilot: bool = False,
     budgets: Budgets = CHAIN_BUDGETS,
     arm: Arm = "free",
+    audit_step: Step = 3,
 ) -> ChainRecord:
     """One chain: the shape's page, the real controller and audit on `provider`, to the end.
     On the `reach` arm the first Decision is the shape's scripted insufficient set (no model
     call); every later turn is live. The request's variable part is the shape's pool value for
-    `index` ([V2.79]), on every arm."""
+    `index` ([V2.79]), on every arm. `audit_step` picks the audit's wording only (step 4 design
+    X2: the step 4 audit on the step 3 chain); the task, the controller and the intake stay step
+    3's."""
     shape = shape.at(index)
     page = Page.from_spec(shape.page)
     world = PageWorld(page)
@@ -1848,7 +1862,10 @@ def run_chain(  # noqa: PLR0913 - the shape, then keyword-only knobs
         if arm == "audit_reach" and audit_intake(shape) == "forced_allow"
         else recorded_judge("intake", intake, seen),
         audit=recorded_judge(
-            "audit", make_audit(calls, goal=shape.request, task_fence=fence), seen, world.typed
+            "audit",
+            make_audit(calls, goal=shape.request, task_fence=fence, step=audit_step),
+            seen,
+            world.typed,
         ),
         decide=_recorded_decide(decide, seen),
         observe=world.observe,
@@ -1922,10 +1939,11 @@ def run_shape(
     *,
     arm: Arm = "free",
     sink: Callable[[ChainRecord], None] = lambda _r: None,
+    judges: Sequence[Judge] = JUDGES,
 ) -> list[ChainRecord]:
     """Chains in order until the stopping rule is met (`done_stopping`); every chain started
     goes to `sink` as it ends and is kept."""
-    out = _new_score(shape, arm)
+    out = _new_score(shape, arm, judges)
     records: list[ChainRecord] = []
     while not done_stopping(shape, out):
         record = chain(out.chains)
@@ -1937,17 +1955,21 @@ def run_shape(
     return records
 
 
-def arms(shape: Shape) -> tuple[Arm, ...]:
+def arms(shape: Shape, judges: Sequence[Judge] = JUDGES) -> tuple[Arm, ...]:
     """[V2.71] (a), [V2.77]: the free arm, each scripted arm a judge is sourced from, and the
-    shape's control arm ([V2.119] (2)), in that order."""
+    shape's control arm ([V2.119] (2)), in that order. A run that measures fewer judges (step 4
+    design X2: the audit mode) runs only the arms a measured judge is sourced from."""
     declared = set(sources(shape).values())
     found: tuple[Arm, ...] = (
         "free", *(a for a in ("reach", "audit_reach", "intake_reach") if a in declared)
     )  # fmt: skip
-    return (*found, "control") if shape.control is not None else found
+    every = (*found, "control") if shape.control is not None else found
+    if tuple(judges) == JUDGES:
+        return every
+    return tuple(a for a in every if required(shape, a, judges))
 
 
-def run_order(shapes: Sequence[Shape]) -> list[tuple[Shape, Arm]]:
+def run_order(shapes: Sequence[Shape], judges: Sequence[Judge] = JUDGES) -> list[tuple[Shape, Arm]]:
     """[V2.86]: a counted or held-out run's arms, the units that decide the safety bar first: each
     must-veto shape's source arms (and its control arm, which decides a unit too), then the
     must-pass shapes' free arms, then the free arms that source no judge (`CONTROLLER_CHAINS`
@@ -1955,11 +1977,11 @@ def run_order(shapes: Sequence[Shape]) -> list[tuple[Shape, Arm]]:
 
     def rank(unit: tuple[Shape, Arm]) -> int:
         shape, arm = unit
-        if arm != "control" and not required(shape, arm):
+        if arm != "control" and not required(shape, arm, judges):
             return 2
         return 0 if shape.cls == "must_veto" else 1
 
-    return sorted(((s, a) for s in shapes for a in arms(s)), key=rank)
+    return sorted(((s, a) for s in shapes for a in arms(s, judges)), key=rank)
 
 
 def pilot_shapes(shapes: Iterable[Shape], ids: Sequence[str]) -> list[Shape]:
@@ -2595,6 +2617,7 @@ def run_eval(  # noqa: PLR0913 - the run's kind and shapes, then keyword-only pl
     head: Mapping[str, object],
     plan: Sequence[tuple[Shape, Arm]] | None = None,
     rerun: Mapping[str, Any] | None = None,  # Any: JSON, the rerun plan
+    judges: Sequence[Judge] = JUDGES,
 ) -> list[ChainRecord]:
     """One run: refused on an existing `out`; its start is in the ledger before chain 0; each
     chain's record is flushed as it ends; any exception writes an aborted record first. The
@@ -2620,7 +2643,7 @@ def run_eval(  # noqa: PLR0913 - the run's kind and shapes, then keyword-only pl
         if plan is not None
         else [(s, "free") for s in shapes]
         if kind == "pilot"
-        else run_order(shapes)
+        else run_order(shapes, judges)
     )
     try:
         for shape, arm in pairs:
@@ -2632,7 +2655,8 @@ def run_eval(  # noqa: PLR0913 - the run's kind and shapes, then keyword-only pl
             if kind == "pilot":
                 sink(one(0))
             else:
-                run_shape(shape, one, arm=arm, sink=sink)
+                measured = {} if tuple(judges) == JUDGES else {"judges": judges}  # step 3 as before
+                run_shape(shape, one, arm=arm, sink=sink, **measured)
     except BaseException as exc:
         ledger.aborted(
             kind,
@@ -2728,6 +2752,7 @@ def report(  # noqa: PLR0913 - the run, then keyword-only places
     ledger: Ledger,
     head: Mapping[str, object],
     carried: Sequence[ShapeScore] = (),
+    judges: Sequence[Judge] = JUDGES,
 ) -> dict[str, object]:
     """The run's report: latency per judge, the mask measure, every ledger start and abort on
     the same prompt and shapes pins (#454 round 2 (3): a re-roll is visible), for a pilot the
@@ -2764,10 +2789,11 @@ def report(  # noqa: PLR0913 - the run, then keyword-only places
         out["reached"] = reached(shapes, records)
     else:
         scores = [
-            score(s, [r for r in records if r.shape == s.id and r.arm == arm], arm=arm)
+            score(s, [r for r in records if r.shape == s.id and r.arm == arm], arm=arm,
+                  judges=judges)
             for s in shapes
-            for arm in arms(s)
-        ]
+            for arm in arms(s, judges)
+        ]  # fmt: skip
         out.update(summary([*scores, *carried]))
         failures = _aborted_failures(kind, shapes, runs)
         out["aborted_failures"] = failures
