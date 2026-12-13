@@ -181,7 +181,14 @@ CLEAR = PatternRead(
     expand=False,
     value=False,
 )
-EMPTIED = RawValueRead(raw_empty=True, fact=ValueFact(filled=False, digest="e"))
+
+
+def on_field(raw_empty: bool, fact: ValueFact) -> RawValueRead:
+    """[V2.196] (3): a value read of the sent field, carrying its identity (`EDIT`'s)."""
+    return RawValueRead(raw_empty, fact, role="Edit", name="Message", runtime_id=FIELD)
+
+
+EMPTIED = on_field(True, ValueFact(filled=False, digest="e"))
 
 
 class Clear(dict[tuple[int, ...], PatternRead | None]):
@@ -845,7 +852,7 @@ def test_a_placeholder_on_a_poll_read_is_exempt_only_when_the_final_value_is_raw
     mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
     hold = hold_on(AFTER, ("poll", poll_tier(mid), 1000))
     assert judge(hold).proven
-    spaces = RawValueRead(raw_empty=False, fact=ValueFact(filled=False, digest="e"))
+    spaces = on_field(False, ValueFact(filled=False, digest="e"))
     assert "extra_effect" in judge(hold, raw=spaces).tokens
 
 
@@ -930,6 +937,35 @@ def test_an_unread_composer_value_is_composer_unreadable() -> None:
     assert "composer_unreadable" in result.tokens
 
 
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"runtime_id": (7, 80)},
+        {"role": "Document"},
+        {"name": "Message draft"},
+        {"role": None, "name": None, "runtime_id": None},
+    ],
+    ids=["another_runtime_id", "another_role", "another_name", "no_identity"],
+)
+def test_a_value_read_on_another_identity_is_unread(identity: dict[str, object]) -> None:
+    """[V2.196] (3), as SV-09 for pattern reads: a value read whose RuntimeId, role or name is
+    not the sent field's on the final read (or that carries none) is judged as an unread one:
+    `composer_unreadable`, and the composer's placeholder exempt on no read."""
+    other = dataclasses.replace(EMPTIED, **identity)  # type: ignore[arg-type]  # the fields
+    mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
+    for hold in (hold_on(AFTER), hold_on(AFTER, ("poll", poll_tier(mid), 1000))):
+        assert judge(hold).proven
+        result = judge(hold, raw=other)
+        assert result == judge(hold, raw=RawValueRead(None, None))
+        assert "composer_unreadable" in result.tokens
+
+
+def test_a_value_read_on_a_field_listed_twice_is_unread() -> None:
+    twice = build([*page(BUBBLE, hint=HINT_BACK), ("edit3", "Edit", "Message", FIELD, "region")])
+    result = judge(hold_on(dataclasses.replace(twice, taken_at=5.0)))
+    assert "composer_unreadable" in result.tokens
+
+
 def test_a_composer_gone_from_the_final_read_is_composer_unreadable() -> None:
     send = ("send", "Button", "Send", (7, 11), "region")
     after = build([*NAV, *THREAD, *BUBBLE, REGION, send], taken_at=5.0)
@@ -937,8 +973,8 @@ def test_a_composer_gone_from_the_final_read_is_composer_unreadable() -> None:
     assert result.tokens == ("composer_unreadable", "composer_gone")
 
 
-SPACES = RawValueRead(raw_empty=False, fact=ValueFact(filled=False, digest="e"))
-FILLED = RawValueRead(raw_empty=False, fact=ValueFact(filled=True, digest="f"))
+SPACES = on_field(False, ValueFact(filled=False, digest="e"))
+FILLED = on_field(False, ValueFact(filled=True, digest="f"))
 ZWSP_BUBBLE: tuple[Row, ...] = (
     ("b4", "Group", "", (7, 32), "thread"),
     ("t4", "Text", "ok thanks\u200b", (7, 33), "b4"),

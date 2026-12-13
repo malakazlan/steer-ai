@@ -41,6 +41,7 @@ from steerai.world.watch import watch as world_watch
 from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, on_disk, r2_spy
 from tests.loop2.step4_send_pages import (
     BUBBLE_TEXT,
+    EMPTY_RAW,
     OLD,
     OLD_TEXT,
     SENT_REPORT,
@@ -715,6 +716,26 @@ def test_a_step_4_ending_counts_the_send_text_left_in_its_field(
             gate.raw_values[MESSAGE.runtime_id] = raw
     outcome = _out(_run(gate))
     assert outcome.text_left_in_field == left
+
+
+@pytest.mark.parametrize("how", HOWS)
+def test_a_raw_value_read_on_another_identity_is_unread_and_the_send_not_proven(
+    tmp_path: Path, how: str
+) -> None:
+    """[V2.196] (3): the read carries the identity it was made on; one made on another element
+    is unread, so the composer is `composer_unreadable` and the text left is `unknown`."""
+    gate = send_gate(tmp_path, how)
+    field = composer(how)
+    gate.raw_values[field.runtime_id] = dataclasses.replace(
+        EMPTY_RAW, role=field.role, name=field.name, runtime_id=(9, 999)
+    )
+    run = _run(gate)
+    ((_, verdict),) = run.verdicts.values()
+    assert "composer_unreadable" in verdict.tokens
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == ("blocked", "send_not_confirmed")
+    assert outcome.text_left_in_field == "unknown"
+    assert dict(outcome.verdict_tokens)["composer_unreadable"] == 1
 
 
 def test_a_step_4_task_that_typed_no_send_text_does_not_count_it(tmp_path: Path) -> None:

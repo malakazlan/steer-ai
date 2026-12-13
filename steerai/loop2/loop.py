@@ -600,10 +600,16 @@ class RawValueRead:
     """[V2.171] Q-G, [V2.172] (2): one live read of a field's value. `raw_empty`: the text has
     length zero, with no fold (a newline or a space alone is not raw-empty, though its `fact`
     reads not filled); `fact` is the keyed value fact of the same text, as `Ports.read_value`
-    gives it. Both None when unread. Nothing reads it in 4c.4d1."""
+    gives it. Both None when unread. [V2.196] (3): `role`, `name` and `runtime_id` are the
+    identity the read was made on, read in the same call (the name raw, as the snapshot holds
+    it); the verdict treats a read whose identity is not the sent field's, or that carries
+    none, as unread (`send_verdict.raw_on`)."""
 
     raw_empty: bool | None
     fact: ValueFact | None
+    role: str | None = None
+    name: str | None = None
+    runtime_id: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
         if (self.raw_empty is None) != (self.fact is None):
@@ -615,8 +621,9 @@ class RawValueRead:
 class ReadRawValuePort(Protocol):
     """[V2.172] (2): the one value read of the sent field after the hold's final full read,
     through its live handle with the role and name re-check; unread when that fails (the
-    verdict then ends `composer_unreadable`). Never called on a secure or unread-secure field.
-    Live implementation: 4c.5."""
+    verdict then ends `composer_unreadable`). The read returns the RuntimeId, role and name it
+    was made on ([V2.196] (3)); the verdict compares them again and can only fail closed.
+    Never called on a secure or unread-secure field. Live implementation: 4c.5."""
 
     def __call__(self, element: Element, /) -> RawValueRead: ...
 

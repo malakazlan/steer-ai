@@ -23,7 +23,14 @@ from steerai.loop2.loop import (
     ReadPatternFactsPort,
     ReadRawValuePort,
 )
-from steerai.loop2.send_verdict import MIN_GUARD_MS, SendVerdict, pattern_targets, send_verdict
+from steerai.loop2.send_verdict import (
+    MIN_GUARD_MS,
+    RAW_UNREAD,
+    SendVerdict,
+    pattern_targets,
+    raw_on,
+    send_verdict,
+)
 from steerai.loop2.task import GoalSpan
 from steerai.world.effects import Observed
 from steerai.world.watch import HeldWatch
@@ -32,13 +39,14 @@ from steerai.world.watch import HeldWatch
 @dataclass(frozen=True)
 class JudgedSend:
     """The verdict and the raw value read it was given (what the field held after the hold,
-    counted on the outcome as text left in the field, never the text)."""
+    counted on the outcome as text left in the field, never the text), unread when it was made
+    on another identity ([V2.196] (3), `send_verdict.raw_on`)."""
 
     verdict: SendVerdict
     raw: RawValueRead
 
 
-UNREAD = RawValueRead(raw_empty=None, fact=None)
+UNREAD = RAW_UNREAD
 """The raw value read not made: the sent field is not listed on the final read, or is secure."""
 
 
@@ -83,7 +91,7 @@ def judge_send(  # noqa: PLR0913 - the record and the hold, then the facts and t
         guard_ms=MIN_GUARD_MS,
         acted=acted,
     )
-    return JudgedSend(verdict, raw)
+    return JudgedSend(verdict, raw if sent is None else raw_on(raw, final.snapshot, sent.field))
 
 
 def _raw(final: Observed, field: RuntimeId, read: ReadRawValuePort) -> RawValueRead:

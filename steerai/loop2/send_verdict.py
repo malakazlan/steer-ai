@@ -177,6 +177,8 @@ INTERACTIVE: Final = ("invoke", "toggle", "selection", "expand", "value")
 MIN_GUARD_MS: Final = round(SUBMIT_GUARD_S * 1000)
 """[V2.188] SV-06: the lowest guard the verdict accepts, the watch's own; a lower one is a wiring
 fault and raises, as a malformed input does."""
+RAW_UNREAD: Final = RawValueRead(raw_empty=None, fact=None)
+"""The value read of the sent field as unread: not made, or made on another identity."""
 
 
 @dataclass(frozen=True)
@@ -325,6 +327,7 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
         tokens.extend(_comparable(record.before, read.seen.snapshot, span))
     if sent is None:
         return SendVerdict(False, tuple(dict.fromkeys(tokens)), ())
+    raw = raw_on(raw, final.seen.snapshot, sent.field)
     picked = pick_evidence(
         record.before,
         final.seen,
@@ -375,6 +378,20 @@ def send_verdict(  # noqa: PLR0913 - the record and the hold, then keyword-only 
     if tokens:
         return SendVerdict(False, tuple(dict.fromkeys(tokens)), evidence)
     return SendVerdict(True, (), evidence)
+
+
+def raw_on(raw: RawValueRead, final: Snapshot, field: RuntimeId) -> RawValueRead:
+    """[V2.196] (3), as SV-09 for pattern reads: the value read as made when its RuntimeId, role
+    and name are those of the sent field, listed once on the final read; otherwise unread
+    (`RAW_UNREAD`: a read on another element, or one that carries no identity). The port's
+    check is the first one; this second one can only fail closed."""
+    found = [e for e in final.elements if e.runtime_id == field]
+    if len(found) != 1:
+        return RAW_UNREAD
+    (element,) = found
+    if (raw.runtime_id, raw.role, raw.name) != (element.runtime_id, element.role, element.name):
+        return RAW_UNREAD
+    return raw
 
 
 def _scope(snapshot: Snapshot, scope_document: RuntimeId | None) -> RuntimeId | None:
