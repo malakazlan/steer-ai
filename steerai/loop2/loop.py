@@ -600,10 +600,16 @@ class RawValueRead:
     """[V2.171] Q-G, [V2.172] (2): one live read of a field's value. `raw_empty`: the text has
     length zero, with no fold (a newline or a space alone is not raw-empty, though its `fact`
     reads not filled); `fact` is the keyed value fact of the same text, as `Ports.read_value`
-    gives it. Both None when unread. Nothing reads it in 4c.4d1."""
+    gives it. Both None when unread. [V2.196] (3): `role`, `name` and `runtime_id` are the
+    identity the read was made on, read in the same call (the name raw, as the snapshot holds
+    it); the verdict treats a read whose identity is not the sent field's, or that carries
+    none, as unread (`send_verdict.raw_on`)."""
 
     raw_empty: bool | None
     fact: ValueFact | None
+    role: str | None = None
+    name: str | None = None
+    runtime_id: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
         if (self.raw_empty is None) != (self.fact is None):
@@ -615,8 +621,9 @@ class RawValueRead:
 class ReadRawValuePort(Protocol):
     """[V2.172] (2): the one value read of the sent field after the hold's final full read,
     through its live handle with the role and name re-check; unread when that fails (the
-    verdict then ends `composer_unreadable`). Never called on a secure or unread-secure field.
-    Live implementation: 4c.5."""
+    verdict then ends `composer_unreadable`). The read returns the RuntimeId, role and name it
+    was made on ([V2.196] (3)); the verdict compares them again and can only fail closed.
+    Never called on a secure or unread-secure field. Live implementation: 4c.5."""
 
     def __call__(self, element: Element, /) -> RawValueRead: ...
 
@@ -1018,7 +1025,12 @@ class Step4Outcome(TaskOutcome):
     verdict_tokens: tuple[tuple[str, int], ...] = ()
     """Packet 4c.4d O16, [V2.94] (1), [V2.101], [V2.171] Q-I: the strict send verdict's tokens,
     each counted, in the order first seen; record-only (for the #514 probe), never history.
-    Set from 4c.4d3; empty before."""
+    Set from 4c.4d3; empty before. From [V2.196] (3): the tokens given on the final read or by
+    the hold as a whole; those of a mid-hold read are `verdict_mid_tokens`."""
+    verdict_mid_tokens: tuple[tuple[str, int], ...] = ()
+    """[V2.196] (3): the verdict's tokens given on a read of the hold other than its final read
+    (an extra effect seen mid-hold, counted apart from one on the final read); a token seen on
+    both is counted in both."""
     text_left_in_field: int | Literal["unknown"] | None = None
     """Packet 4c.4d O10, [V2.116] GR-27, [V2.118] (12): at a step 4 ending, the fields still
     holding the send text Steer typed (`unknown` when unread); a count, never the text. None:

@@ -33,13 +33,14 @@ from steerai.loop2.send_verdict import MIN_GUARD_MS, VERDICT_TOKENS, SendVerdict
 from steerai.loop2.step4_endings import step4_ending
 from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.loop2.turn_trace import closed
-from steerai.loop2.wal import V2Ledger
+from steerai.loop2.wal import V2Ledger, WalError
 from steerai.world.effects import Observed, ValueFact
 from steerai.world.watch import HoldRead, Watched
 from steerai.world.watch import watch as world_watch
 from tests.loop2.step4_fakes import TASK_ID, Gate, gate_for, on_disk, r2_spy
 from tests.loop2.step4_send_pages import (
     BUBBLE_TEXT,
+    EMPTY_RAW,
     OLD,
     OLD_TEXT,
     SENT_REPORT,
@@ -470,11 +471,70 @@ def test_a_port_error_at_a_verdict_read_gives_no_verdict_and_its_own_ending(
     assert [o for _p, o in on_disk(tmp_path)] == ["delivered"]
 
 
+def test_a_port_error_raised_by_the_hold_watch_gives_no_verdict_and_its_own_ending(
+    tmp_path: Path,
+) -> None:
+    """[V2.205] (DW-04): the hold's own watch raises a `SteerError`: no verdict, the port's
+    ending, `send_outcome` unknown, the latch set, the record unsettled, the restart refused."""
+    gate = send_gate(tmp_path)
+    ports = gate.full()
+    plain = ports.watch
+
+    def watch(before: Observed, sent: Dispatch, *, full_hold: bool = False) -> Watched:
+        if full_hold:
+            raise SteerError(ErrorCode.PERCEPTION_TIMEOUT, "hold read")
+        return plain(before, sent, full_hold=full_hold)
+
+    run = _Run(_task(), dataclasses.replace(ports, watch=watch))
+    run.outcome = run.go()  # type: ignore[attr-defined]  # kept on the run for the test
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == (
+        "stopped",
+        f"port_{ErrorCode.PERCEPTION_TIMEOUT.value}",
+    )
+    assert run.verdicts == {}
+    assert outcome.send_outcome == "unknown"
+    assert run.send_latched is True
+    gate.ledger.inner.close()
+    assert [o for _p, o in on_disk(tmp_path)] == ["unknown"]
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+@pytest.mark.parametrize(("branch", "refused"), [("proven", "delivered_verified"),
+                                                 ("not_proven", "delivered")])  # fmt: skip
+def test_a_refused_close_write_ends_wal_unavailable_and_the_line_and_ledger_agree(
+    tmp_path: Path, branch: str, refused: str
+) -> None:
+    """[V2.205] (DW-05): the ledger refuses the close write of a held send, proven or not:
+    `blocked/wal_unavailable`, the latch stays set, and the final line and the ledger agree on
+    what was written: the refused close is counted once, nothing else is written (no settle
+    writes `unknown` behind it), the record stays acting and the next start is refused."""
+    gate = send_gate(tmp_path) if branch == "proven" else _not_proven(tmp_path)
+    real = gate.ledger.close_record
+
+    def close_record(record: Any, outcome: str) -> Any:  # Any: the ledger's own record type
+        if outcome == refused:
+            raise WalError("wal_unavailable", "disk full")
+        return real(record, outcome)
+
+    gate.ledger.close_record = close_record  # type: ignore[method-assign]  # the injected refusal
+    run = _run(gate)
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == ("blocked", "wal_unavailable")
+    assert run.send_latched is True
+    assert (outcome.ledger_errors, outcome.settle_failed) == (1, 0)
+    assert not [e for e in gate.ledger.events if e.startswith("close:") or e == "settle"]
+    gate.ledger.inner.close()
+    assert on_disk(tmp_path) == [("acting", None)]
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
 def _fails(*_args: object, **_kw: object) -> NoReturn:
     raise ValueError("the guard is below the watch's own guard: a wiring fault")
 
 
 @pytest.mark.parametrize("fault", ["read", "verdict", "hold"])
+@pytest.mark.usefixtures("injects_fault")
 def test_any_other_fault_is_not_proven_counted_gate_internal_never_a_raise(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
 ) -> None:
@@ -689,6 +749,26 @@ def test_a_step_4_ending_counts_the_send_text_left_in_its_field(
     assert outcome.text_left_in_field == left
 
 
+@pytest.mark.parametrize("how", HOWS)
+def test_a_raw_value_read_on_another_identity_is_unread_and_the_send_not_proven(
+    tmp_path: Path, how: str
+) -> None:
+    """[V2.196] (3): the read carries the identity it was made on; one made on another element
+    is unread, so the composer is `composer_unreadable` and the text left is `unknown`."""
+    gate = send_gate(tmp_path, how)
+    field = composer(how)
+    gate.raw_values[field.runtime_id] = dataclasses.replace(
+        EMPTY_RAW, role=field.role, name=field.name, runtime_id=(9, 999)
+    )
+    run = _run(gate)
+    ((_, verdict),) = run.verdicts.values()
+    assert "composer_unreadable" in verdict.tokens
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == ("blocked", "send_not_confirmed")
+    assert outcome.text_left_in_field == "unknown"
+    assert dict(outcome.verdict_tokens)["composer_unreadable"] == 1
+
+
 def test_a_step_4_task_that_typed_no_send_text_does_not_count_it(tmp_path: Path) -> None:
     gate = gate_for(_caution_enter(report("navigated", carriers=["url_param"])), tmp_path)
     outcome = run_task(dataclasses.replace(task(), step=4, id=TASK_ID), gate.full())
@@ -763,17 +843,46 @@ def test_every_token_of_a_not_proven_verdict_is_counted_and_none_reaches_history
     run = _run(gate)
     ((_, verdict),) = run.verdicts.values()
     assert verdict.tokens
-    assert dict(_out(run).verdict_tokens) == dict.fromkeys(verdict.tokens, 1)
+    assert set(verdict.tokens) == set(verdict.final_tokens) | set(verdict.mid_tokens)
+    assert dict(_out(run).verdict_tokens) == dict.fromkeys(verdict.final_tokens, 1)
+    assert dict(_out(run).verdict_mid_tokens) == {"extra_effect": 1}  # the toast at 1 s
     sent_at = max(i for i, r in enumerate(run.log) if isinstance(r, LogEntry))
     later = [render(r) for r in run.log[sent_at:]]
     assert not [line for line in later for t in VERDICT_TOKENS if t in line.split(":")]
     assert len(gate.world.views) == 2  # and no model view after the dispatch at all
     line = cli._result(_out(run), task().budgets, {})
-    assert line["step4"]["verdict_tokens"] == dict(sorted(dict.fromkeys(verdict.tokens, 1).items()))
+    step4 = line["step4"]
+    assert step4["verdict_tokens"] == dict(sorted(dict.fromkeys(verdict.final_tokens, 1).items()))
+    assert step4["verdict_mid_tokens"] == {"extra_effect": 1}
+
+
+def test_an_extra_effect_on_the_final_read_is_counted_apart_from_a_mid_one(tmp_path: Path) -> None:
+    """[V2.196] (3): the toast on the final read only counts in `verdict_tokens`, none mid."""
+    gate = send_gate(tmp_path)
+    page = gate.world.screen
+    reads = [
+        HoldRead("full", SENT_REPORT, sent_with(page), 1000),
+        HoldRead("full", SENT_REPORT, sent_with(page, TOAST), MIN_GUARD_MS),
+    ]
+    gate.world.holds = [held(reads)]
+    outcome = _out(_run(gate))
+    assert dict(outcome.verdict_tokens)["extra_effect"] == 1
+    assert outcome.verdict_mid_tokens == ()
+
+
+def test_a_not_proven_verdict_counts_every_final_token_once(tmp_path: Path) -> None:
+    """O16 (tester A32): each of several final tokens is counted, once."""
+    gate = _not_proven(tmp_path)
+    gate.raw_values[MESSAGE.runtime_id] = FILLED_RAW
+    run = _run(gate)
+    ((_, verdict),) = run.verdicts.values()
+    assert len(verdict.final_tokens) >= 2
+    assert dict(_out(run).verdict_tokens) == dict.fromkeys(verdict.final_tokens, 1)
 
 
 def test_a_proven_send_counts_no_verdict_token(tmp_path: Path) -> None:
-    assert _out(_run(send_gate(tmp_path))).verdict_tokens == ()
+    outcome = _out(_run(send_gate(tmp_path)))
+    assert (outcome.verdict_tokens, outcome.verdict_mid_tokens) == ((), ())
 
 
 def test_a_latched_refusal_with_no_why_counts_no_none_key(tmp_path: Path) -> None:

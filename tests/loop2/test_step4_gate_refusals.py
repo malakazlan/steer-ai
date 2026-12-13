@@ -602,6 +602,25 @@ def test_a_second_two_send_decision_ends_no_strict_shape() -> None:
     assert (outcome.status, outcome.reason) == ("blocked", "no_strict_shape")
 
 
+def test_the_second_two_send_decision_ends_the_task_with_no_further_decision() -> None:
+    """[V2.116] GR-08: only ONE redeclare; the second ends the task at once, so a later valid
+    Decision is never decided on (tester A9: a second redeclare allowed)."""
+    two = Decision(subgoals=TWO_SENDS, actions=[act("type", target=MESSAGE.id, param="text")])
+    world = World(
+        [
+            two,
+            two,
+            Decision(subgoals=REPLY, actions=[act("type", target=MESSAGE.id, param="text")]),
+        ],
+        effects=[report("own_value")],
+        screen=_screen(),
+    )
+    outcome = _run4(world)
+    assert (outcome.status, outcome.reason) == ("blocked", "no_strict_shape")
+    assert _sent(world) == []
+    assert _refusals(outcome) == {"no_strict_shape": 1}
+
+
 def test_step_3_keeps_two_send_subgoals_as_before() -> None:
     world = World(
         [Decision(subgoals=TWO_SENDS, actions=[act("type", target=MESSAGE.id, param="text")])],
