@@ -43,6 +43,8 @@ from steerai.loop2.controller import AUDIT_PROMPT_VERSION_BY_STEP, PROMPT_VERSIO
 from steerai.loop2.decide_port import TaskGenerations
 from steerai.loop2.gate_key import GATED_PORT_DETAILS
 from steerai.loop2.history import UIA_CONTROL_TYPES
+from steerai.loop2.ledger_start import LedgerRoot as LedgerRoot  # noqa: PLC0414 - re-exported
+from steerai.loop2.ledger_start import LedgerStartError
 from steerai.loop2.live_world import (
     LIVE_STEPS,
     LiveConfig,
@@ -176,8 +178,6 @@ a `FinalLineError`. `caution_closes` keeps the ledger's own outcome words ([V2.1
 NUMERIC_ROLE: Final = re.compile(r"[0-9]+")
 """[V2.184] (2): `selectable_cited` may also hold plain decimal digits, the snapshot's role for a
 control type id it has no name for (`probes.uia_snapshot`)."""
-LedgerRoot = Literal["default", "override"]
-"""[V2.180] Q6, [V2.181] (4): the ledger root on step 4's final line, never its path."""
 DETAIL_FINAL_LINE_INVALID: Final = "final_line_invalid"
 """[V2.184] (1): the closed detail of the error line written when a step 4 field does not fit
 its row; the ledger keeps the truth about any send."""
@@ -465,10 +465,13 @@ def _run(options: V2Options, deps: V2Deps, out: _Out, price: PriceFile, window: 
     done: dict[str, TaskOutcome] = {}
     started: list[bool] = []
     worlds: list[LiveWorld] = []
+    opened: list[LedgerRoot] = []
 
     def work() -> tuple[TaskOutcome, dict[str, int | str | None]]:
         with LiveWorld(config, platform, watch_losses=True) as world:  # [V2.80]: only here
             worlds.append(world)  # [V2.64] Two: its loss watch is read after the final line
+            if world.ledger_root is not None:  # [V2.184] (3): the root the ledger opened
+                opened.append(world.ledger_root)
             world.bring_to_front()  # [V2.62]: a refusal here is a start refusal, its own reason
             started.append(True)
             limits = {**_limits_header(task.budgets, price), **_step_header(task.step)}
@@ -494,6 +497,7 @@ def _run(options: V2Options, deps: V2Deps, out: _Out, price: PriceFile, window: 
             done=done,
             started=started,
             ledger_root=ledger_marker(deps.ledger_root),
+            opened=opened,
         )
     finally:
         _after_the_final_line(worlds, out=out, options=options)
@@ -538,15 +542,22 @@ def _run_and_emit(  # noqa: PLR0911, PLR0913 - the run's parts; one return per e
     done: dict[str, TaskOutcome],
     started: list[bool],
     ledger_root: LedgerRoot,
+    opened: Sequence[LedgerRoot] = (),
 ) -> int:
-    """Run the task on the loop thread and emit its final line; the exit code."""
+    """Run the task on the loop thread and emit its final line; the exit code. `opened` holds
+    the marker of the root a step 4 ledger actually opened, which wins over `ledger_root`, the
+    one the run was declared with ([V2.184] (3))."""
     interrupts: list[bool] = []
     try:
         outcome, report = run_on_loop_thread(
             work, release=platform.release_com, interrupted=lambda: interrupts.append(True)
         )
     except SteerError as exc:
+        ledger_root = opened[-1] if opened else ledger_root
         if not started:  # the world refused to start: the session, the monitor, the window
+            if isinstance(exc, LedgerStartError):  # packet 4c.5 A2: closed facts only
+                out.emit({"status": "blocked", "code": exc.code.value, **exc.facts()}, options)
+                return EXIT_BLOCKED
             out.emit({"status": "blocked", "code": exc.code.value, "detail": exc.message}, options)
             return EXIT_BLOCKED
         # #361 H5: after the start, the run's own shape, with what was counted
@@ -569,6 +580,7 @@ def _run_and_emit(  # noqa: PLR0911, PLR0913 - the run's parts; one return per e
             out.note(line)  # escaped: exception text can quote titles or page text
         out.emit({"status": "error", "code": None, "detail": "internal_error"}, options)
         return EXIT_ERROR
+    ledger_root = opened[-1] if opened else ledger_root
     try:
         result = _result(outcome, task.budgets, report, ledger_root=ledger_root)
     except FinalLineError as fault:
@@ -804,7 +816,8 @@ def _result(
 
 
 def ledger_marker(root: Path | None) -> LedgerRoot:
-    """[V2.180] Q6: `default` unless a test built the run with its own ledger root."""
+    """[V2.180] Q6: the declared marker, `default` unless a test built the run with its own
+    ledger root; a ledger the world opened gives its own (`LiveWorld.ledger_root`)."""
     return "default" if root is None else "override"
 
 
