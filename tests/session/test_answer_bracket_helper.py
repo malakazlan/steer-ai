@@ -38,7 +38,7 @@ from steerai.session.hook_layout import (
     unpack_ask_bracket,
     unpack_bracket_input,
 )
-from tests.session.test_helper_monitor import FREQ, PID, Rig, _rig
+from tests.session.test_helper_monitor import FREQ, PID, Rig, _rig, honest_ack
 
 TARGET = 0x0001_0A2C
 SECOND = 0x0001_0E00
@@ -83,10 +83,13 @@ class Reads:
 
 
 def _pair(reads: Reads | None = None, *, steer_reads: bool = True) -> tuple[Rig, HelperCore]:
-    """Steer's monitor and the helper's core over the same two sections of words."""
-    rig = _rig(reads=Reads() if steer_reads else None)
+    """Steer's monitor and the helper's core over the same two sections of words; while Steer
+    waits for the open's acknowledgement the core runs its loop (its heartbeat)."""
+    cores: list[HelperCore] = []
+    rig = _rig(reads=Reads() if steer_reads else None, ack=lambda r: _beat(r, cores[0]))
     core = HelperCore(config=rig.helper.config, status=rig.helper.status_w, freq=FREQ,
                       started_qpc=1_000, pid=PID, reads=reads)  # fmt: skip
+    cores.append(core)
     return rig, core
 
 
@@ -244,9 +247,11 @@ def test_the_helper_and_its_monitor_normalise_to_the_root_owner() -> None:
     """[V2.194]: an owned dialog a helper process created binds the target's process at the open,
     and a key while it is in front is a key to the target application."""
     steer_reads, edge = Reads(), Reads(front=HELPER_DIALOG)
-    rig = _rig(reads=steer_reads)
+    cores: list[HelperCore] = []
+    rig = _rig(reads=steer_reads, ack=lambda r: _beat(r, cores[0]))
     core = HelperCore(config=rig.helper.config, status=rig.helper.status_w, freq=FREQ,
                       started_qpc=1_000, pid=PID, reads=edge)  # fmt: skip
+    cores.append(core)
     rig.monitor.mark_ask_open(HELPER_DIALOG)
     assert unpack_ask_bracket(rig.helper.config.get("ask_bracket")) == (1, TARGET_PROCESS)
     _key(core, A_KEY)
@@ -482,3 +487,105 @@ def test_the_helper_monitor_reads_the_clock_it_was_given() -> None:
     rig.at(300.0)
     _key(core, A_KEY, at=int(299.0 * FREQ))
     assert rig.monitor.last_user_input() == pytest.approx(299.0 + 0.015625)
+
+
+# ---- [V2.198] Q11: the helper's acknowledgement of the open, required ------------------------
+
+
+HEARTBEAT_S = 0.1
+"""The rig's helper heartbeat (`heartbeat_ms` 100 in its config)."""
+
+
+def test_the_open_returns_only_once_the_helper_acknowledged_it() -> None:
+    naps: list[float] = []
+
+    def ack_on_the_third(rig: Rig) -> None:
+        naps.append(rig.t[0])
+        if len(naps) == 3:
+            honest_ack(rig)
+
+    rig = _rig(reads=Reads(), ack=ack_on_the_third)
+    rig.monitor.mark_ask_open(TARGET)
+    assert len(naps) == 3
+    assert unpack_bracket_input(rig.helper.status_w.get("bracket_input")) == (1, BRACKET_NONE)
+    assert rig.monitor.input_since_answer() is None
+
+
+def test_an_open_never_acknowledged_within_two_heartbeats_does_not_open() -> None:
+    """[V2.198] Q11: without the acknowledgement the bracket does not open: the open is refused
+    typed after two heartbeats (never sooner, never much later), and Steer writes the close so a
+    late helper never holds the bracket open."""
+    rig = _rig(reads=Reads(), ack=lambda _r: None)
+    started = rig.t[0]
+    _refused(rig.monitor.mark_ask_open, TARGET)
+    waited = rig.t[0] - started
+    assert 2 * HEARTBEAT_S <= waited < 2 * HEARTBEAT_S + 0.05
+    assert unpack_ask_bracket(rig.helper.config.get("ask_bracket")) == (2, TARGET_PROCESS)
+    rig.monitor.mark_ask_closed()  # nothing open: no write
+    assert unpack_ask_bracket(rig.helper.config.get("ask_bracket")) == (2, TARGET_PROCESS)
+
+
+def test_after_a_refused_open_the_next_open_can_be_acknowledged() -> None:
+    acks: list[bool] = [False]
+    rig = _rig(reads=Reads(), ack=lambda r: honest_ack(r) if acks[0] else None)
+    _refused(rig.monitor.mark_ask_open, TARGET)
+    acks[0] = True
+    rig.monitor.mark_ask_open(TARGET)
+    assert unpack_ask_bracket(rig.helper.config.get("ask_bracket")) == (3, TARGET_PROCESS)
+    assert rig.monitor.input_since_answer() is None
+
+
+def test_an_acknowledgement_ahead_of_the_open_loses_the_monitor() -> None:
+    def ahead(rig: Rig) -> None:
+        rig.helper.status_w.set("bracket_input", pack_bracket_input(7, BRACKET_NONE))
+
+    rig = _rig(reads=Reads(), ack=ahead)
+    _refused(rig.monitor.mark_ask_open, TARGET)
+    assert not rig.monitor.healthy()
+
+
+def test_a_refused_open_whose_close_cannot_be_written_reads_a_takeover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rollback's own write fails: no further open, and the read is a takeover."""
+    rig = _rig(reads=Reads(), ack=lambda _r: None)
+    writes: list[int] = []
+    real = type(rig.helper).config
+
+    class Once(Words):
+        def set(self, name: str, value: int) -> None:
+            if name == "ask_bracket" and writes:
+                raise RuntimeError("unmapped")
+            writes.append(value)
+            super().set(name, value)
+
+    def config(self: object) -> Words:
+        words = real.fget(self)  # type: ignore[attr-defined]  # a property's getter
+        return Once(memoryview(rig.helper.config_buf), words.names())
+
+    monkeypatch.setattr(type(rig.helper), "config", property(config))
+    _refused(rig.monitor.mark_ask_open, TARGET)
+    _refused(rig.monitor.mark_ask_open, TARGET)
+    monkeypatch.setattr(type(rig.helper), "config", real)
+    assert rig.monitor.input_since_answer() == TAKEOVER
+
+
+def test_the_helpers_own_loop_acknowledges_within_one_heartbeat() -> None:
+    """The real core: a quiet helper's loop is the acknowledgement."""
+    rig, _core = _pair(Reads())
+    started = rig.t[0]
+    rig.monitor.mark_ask_open(TARGET)
+    assert rig.t[0] - started <= HEARTBEAT_S
+
+
+def test_a_helper_lost_while_steer_waits_ends_the_wait_at_once() -> None:
+    naps: list[float] = []
+
+    def lost(rig: Rig) -> None:
+        naps.append(rig.t[0])
+        rig.helper.exited = True
+        rig.monitor.healthy()  # the watchdog's read latches the loss
+
+    rig = _rig(reads=Reads(), ack=lost)
+    _refused(rig.monitor.mark_ask_open, TARGET)
+    assert len(naps) == 1
