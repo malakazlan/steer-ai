@@ -101,7 +101,35 @@ def _button(**flags: object) -> Cached:
 _FLAGS = ("invoke", "toggle", "selection", "expand", "value")
 
 
-def _field(text: object = "red shoes", *, password: object = False) -> Cached:
+class Handle:
+    """The field's live handle: its current Value (30045) and IsPassword (30019) reads, each
+    logged. `passwords` answers the after-fetch IsPassword reads in turn."""
+
+    def __init__(self, text: object = "red shoes") -> None:
+        self.text = text
+        self.passwords: list[object] = [False]
+        self.value_error: Exception | None = None
+        self.password_error: Exception | None = None
+        self.reads: list[int] = []
+
+    def GetCurrentPropertyValue(self, prop: int) -> object:  # noqa: N802 - the COM name
+        self.reads.append(prop)
+        if prop != VALUE_VALUE_ID:
+            raise AssertionError(f"only the value is read current: {prop}")
+        if self.value_error is not None:
+            raise self.value_error
+        return self.text
+
+    def GetCurrentPropertyValueEx(self, prop: int, ignore: bool) -> object:  # noqa: N802
+        self.reads.append(prop)
+        if (prop, ignore) != (IS_PASSWORD_ID, True):
+            raise AssertionError(f"only IsPassword, default ignored: {prop} {ignore}")
+        if self.password_error is not None:
+            raise self.password_error
+        return self.passwords.pop(0) if len(self.passwords) > 1 else self.passwords[0]
+
+
+def _field(*, password: object = False) -> Cached:
     return Cached(
         {
             UIA_CONTROL_TYPE_ID: TYPE_IDS["Edit"],
@@ -109,7 +137,6 @@ def _field(text: object = "red shoes", *, password: object = False) -> Cached:
             UIA_RUNTIME_ID: (9, 2),
             IS_PASSWORD_ID: password,
             VALUE_AVAILABLE_ID: True,
-            VALUE_VALUE_ID: text,
         }
     )
 
@@ -207,61 +234,114 @@ def test_a_programming_error_in_a_property_read_is_not_swallowed(prop: int) -> N
         UiaElements(Client(cached), BINDINGS).pattern_facts("h3")
 
 
-# ---- UiaElements.raw_value -------------------------------------------------------------------
+# ---- UiaElements.raw_value ([V2.214] (1), (2)) --------------------------------------------
 
 
-def test_the_raw_value_is_one_cached_call_with_its_identity_and_secure_flag() -> None:
-    client = Client(_field("red shoes"))
-    facts = UiaElements(client, BINDINGS).raw_value("h2")
+def _raw(cached: Cached, handle: Handle) -> RawValueFacts:
+    return UiaElements(Client(cached), BINDINGS).raw_value(handle)
+
+
+def test_the_cached_request_never_holds_the_value() -> None:
+    """[V2.214] (1): identity, IsPassword and the availability are cached; the value is not."""
+    client = Client(_field())
+    handle = Handle()
+    facts = UiaElements(client, BINDINGS).raw_value(handle)
     assert facts == RawValueFacts("Edit", "Search", (9, 2), False, "red shoes")
-    ((_handle, ids),) = client.asked
+    ((asked, ids),) = client.asked
+    assert asked is handle
+    assert VALUE_VALUE_ID not in ids
     assert set(ids) == {
         UIA_CONTROL_TYPE_ID,
         UIA_NAME_ID,
         UIA_RUNTIME_ID,
         IS_PASSWORD_ID,
         VALUE_AVAILABLE_ID,
-        VALUE_VALUE_ID,
     }
+    assert VALUE_VALUE_ID not in client.cached.reads
+    assert handle.reads == [VALUE_VALUE_ID, IS_PASSWORD_ID]  # one fetch, then the re-check
 
 
 @pytest.mark.parametrize("password", [True, None, 1, SENTINEL])
-def test_a_secure_or_unread_secure_flag_never_reads_the_value(password: object) -> None:
+def test_a_secure_or_unread_secure_flag_never_fetches_the_value(password: object) -> None:
     cached = _field()
     if password is SENTINEL:
         cached.unsupported.add(IS_PASSWORD_ID)
     else:
         cached.values[IS_PASSWORD_ID] = password
-    facts = UiaElements(Client(cached), BINDINGS).raw_value("h2")
+    handle = Handle()
+    facts = _raw(cached, handle)
     assert facts.text is None
     assert facts.secure is (True if password is True else None)
-    assert VALUE_VALUE_ID not in cached.reads
+    assert handle.reads == []
 
 
 def test_the_secure_flag_is_read_ignoring_the_default() -> None:
     """[V2.26] (2): IsPassword's default FALSE is never taken as read."""
     cached = _field()
     cached.unsupported.add(IS_PASSWORD_ID)
-    assert UiaElements(Client(cached), BINDINGS).raw_value("h2").secure is None
+    assert _raw(cached, Handle()).secure is None
 
 
 @pytest.mark.parametrize("available", [False, None, "yes"])
-def test_no_value_pattern_reads_no_text(available: object) -> None:
+def test_no_value_pattern_fetches_no_value(available: object) -> None:
     cached = _field()
+    cached.values[IS_PASSWORD_ID] = False
     cached.values[VALUE_AVAILABLE_ID] = available
-    assert UiaElements(Client(cached), BINDINGS).raw_value("h2").text is None
-    assert VALUE_VALUE_ID not in cached.reads
+    handle = Handle()
+    assert _raw(cached, handle).text is None
+    assert handle.reads == []
+
+
+@pytest.mark.parametrize("after", [True, None, 0, SENTINEL])
+def test_a_field_that_turns_secure_between_the_two_reads_is_unread(after: object) -> None:
+    handle = Handle()
+    handle.passwords = [after]
+    facts = _raw(_field(), handle)
+    assert facts.text is None
+    assert facts.secure is (True if after is True else None)
+
+
+@pytest.mark.parametrize("error", [com_error(UIA_E_ELEMENTNOTAVAILABLE), ValueError("red shoes")])
+def test_a_failed_re_check_is_unread(error: Exception) -> None:
+    handle = Handle()
+    handle.password_error = error
+    facts = _raw(_field(), handle)
+    assert (facts.secure, facts.text) == (None, None)
 
 
 @pytest.mark.parametrize("text", [None, 5, b"x"])
 def test_a_value_that_is_not_text_is_unread(text: object) -> None:
-    assert UiaElements(Client(_field(text)), BINDINGS).raw_value("h2").text is None
+    assert _raw(_field(), Handle(text)).text is None
 
 
-def test_a_failed_value_property_is_unread() -> None:
-    cached = _field()
-    cached.failing.add(VALUE_VALUE_ID)
-    assert UiaElements(Client(cached), BINDINGS).raw_value("h2").text is None
+def _chain(exc: BaseException) -> str:
+    """Every message in the exception and anything chained to it."""
+    seen: list[str] = []
+    current: BaseException | None = exc
+    while current is not None:
+        seen.append(f"{current!s} {current!r}")
+        current = current.__cause__ or current.__context__
+    return " | ".join(seen)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        com_error(UIA_E_ELEMENTNOTAVAILABLE),
+        ValueError("cannot convert 'red shoes'"),
+        TypeError("bad VARIANT holding red shoes"),
+    ],
+)
+def test_a_failed_fetch_raises_a_closed_error_with_no_field_text(error: Exception) -> None:
+    """[V2.214] (2), EXC-01: whatever the fetch raised, nothing that leaves holds the text."""
+    handle = Handle()
+    handle.value_error = error
+    with pytest.raises(SteerError) as failed:
+        _raw(_field(), handle)
+    assert failed.value.message == "value_unread"
+    assert "red shoes" not in _chain(failed.value)
+    assert failed.value.__cause__ is None
+    assert failed.value.__context__ is None
 
 
 # ---- WorldPorts.read_pattern_facts and read_raw_value -----------------------------------------
@@ -347,6 +427,7 @@ def _ports(live: Live, page: Observed, traced: list[str] | None = None) -> World
         trace=(traced if traced is not None else []).append,
     )
     ports.last = page
+    ports.hold_final = page  # the read the hold handed out last ([V2.214] (3))
     return ports
 
 
@@ -378,6 +459,21 @@ def test_a_pattern_read_of_another_identity_is_unread_and_names_compare_exactly(
     traced: list[str] = []
     assert _ports(live, _page(), traced).read_pattern_facts(GO) is None
     assert "read_identity_changed" in traced
+
+
+@pytest.mark.parametrize("hold", ["none", "another"])
+def test_the_reads_refuse_when_the_last_read_is_not_the_holds_final(hold: str) -> None:
+    """[V2.214] (3), ID-01: no hold, or a read handed out after it: unread, no live call."""
+    live = Live()
+    live.facts["h3"] = GO_READ
+    live.raws["h2"] = FIELD_RAW
+    traced: list[str] = []
+    ports = _ports(live, _page(), traced)
+    ports.hold_final = None if hold == "none" else _page()
+    assert ports.read_pattern_facts(GO) is None
+    assert ports.read_raw_value(FIELD) == UNREAD
+    assert live.calls == []
+    assert traced == ["read_not_hold_final", "read_not_hold_final"]
 
 
 def test_a_failed_pattern_read_is_unread_and_traced_by_its_code() -> None:

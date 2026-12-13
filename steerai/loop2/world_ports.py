@@ -36,7 +36,7 @@ from steerai.world.effects import Observed, ValueFact, value_fact
 from steerai.world.elements import Element
 from steerai.world.model import normalise_name
 from steerai.world.observe2 import GROW_GUARD_S, FirstTouches, first_observation, hold_still
-from steerai.world.watch import SUBMIT_GUARD_S, Watched, watch
+from steerai.world.watch import SUBMIT_GUARD_S, HeldWatch, Watched, watch
 
 KILL_POLL_S: Final = 0.05
 """[V2.40] Q4: a hold reads the switch at least this often (packet section 5)."""
@@ -98,8 +98,9 @@ class LiveElements(Protocol):
         ...
 
     def raw_value(self, handle: Any) -> RawValueFacts:  # Any: a COM element pointer
-        """[V2.172] (2), [V2.196] (3): the field's identity, IsPassword and text in one call;
-        the text is never read when IsPassword is not read False."""
+        """[V2.172] (2), [V2.196] (3), [V2.214] (1): the field's identity and IsPassword in one
+        cached call that never requests the value; the text by one separate read only when
+        IsPassword reads exactly False, dropped unless a re-read after it is still False."""
         ...
 
 
@@ -190,6 +191,9 @@ class WorldPorts:
         """[V2.62] the bound window's cover, read before any wait for a page; None never covered."""
         self.last: Observed | None = None
         """The last observation this adapter handed out, from observe, watch or settle."""
+        self.hold_final: Observed | None = None
+        """[V2.214] (3): the final read of the last full hold; the step 4 reads resolve only
+        while it is still `last` (no read handed out since)."""
 
     def _sleep(self, seconds: float) -> None:
         kill_sleep(seconds, interrupted=self._interrupted, pause=self._pause)
@@ -258,6 +262,7 @@ class WorldPorts:
             full_hold=full_hold,
         )
         self._handed(watched.after)
+        self.hold_final = watched.after if isinstance(watched, HeldWatch) else None
         return watched
 
     def settle(self, observed: Observed, guard_s: float) -> Observed:
@@ -366,8 +371,9 @@ class WorldPorts:
         full read), through that read's handle, with the role, raw name and RuntimeId read in
         the same call. None when unread as a whole: not listed exactly once with a live handle,
         secure or unread-secure, a failed call, or an identity that is not the element's (the
-        raw name compared exactly, [V2.204]). The one place a mismatch is decided."""
-        handle = self._listed_handle(element)
+        raw name compared exactly, [V2.204]). The one place a mismatch is decided. [V2.214]
+        (3): unread with no call unless the last observation is the hold's final read."""
+        handle = self._held_handle(element)
         if handle is None:
             return None
         read = self._read(lambda: self._live.pattern_facts(handle))
@@ -379,8 +385,9 @@ class WorldPorts:
         the identity read in the same call. `raw_empty` is length zero with no fold. Unread
         (`RAW_UNREAD`) when it does not resolve, is listed secure or unread-secure, reads secure
         or unread-secure live before the read (no value is then fetched) or in it, fails, has no
-        text, or carries an identity that is not the element's (the raw name exactly)."""
-        handle = self._listed_handle(element)
+        text, or carries an identity that is not the element's (the raw name exactly), or when
+        the last observation is not the hold's final read ([V2.214] (3))."""
+        handle = self._held_handle(element)
         facts = None if handle is None else self._raw_facts(handle)
         if facts is None or facts.text is None or not self._same_identity(facts, element):
             return RAW_UNREAD
@@ -391,6 +398,15 @@ class WorldPorts:
             name=facts.name,
             runtime_id=facts.runtime_id,
         )
+
+    def _held_handle(self, element: Element) -> Any:  # Any: a COM element pointer, or None
+        """[V2.214] (3), ID-01: the element's handle on the hold's final read, which must still
+        be the last observation handed out (the verdict's candidates come from that read);
+        None otherwise, traced."""
+        if self.last is None or self.last is not self.hold_final:
+            self._trace("read_not_hold_final")
+            return None
+        return self._listed_handle(element)
 
     def _raw_facts(self, handle: Any) -> RawValueFacts | None:  # Any: a COM element pointer
         """The field's live IsPassword first (no value is fetched from a field that reads secure

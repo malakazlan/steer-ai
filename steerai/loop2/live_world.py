@@ -428,7 +428,8 @@ default FALSE), in `PatternRead`'s order."""
 VALUE_AVAILABLE_ID: Final = AVAILABILITY_IDS[4]
 _IDENTITY_IDS: Final = (UIA_CONTROL_TYPE_ID, UIA_NAME_ID, UIA_RUNTIME_ID)
 PATTERN_READ_IDS: Final = (*_IDENTITY_IDS, *AVAILABILITY_IDS)
-RAW_VALUE_IDS: Final = (*_IDENTITY_IDS, IS_PASSWORD_ID, VALUE_AVAILABLE_ID, VALUE_VALUE_ID)
+RAW_VALUE_IDS: Final = (*_IDENTITY_IDS, IS_PASSWORD_ID, VALUE_AVAILABLE_ID)
+"""[V2.214] (1): the raw read's cached request: never the Value property itself."""
 
 
 class UiaElements:
@@ -513,19 +514,28 @@ class UiaElements:
         return PatternRead(role, name, runtime_id, invoke, toggle, selection, expand, value)
 
     def raw_value(self, handle: Any) -> RawValueFacts:  # Any: a COM element
-        """[V2.172] (2), [V2.196] (3), packet 4c.5 A4: one cached call (`RAW_VALUE_IDS`):
-        identity, IsPassword, Value availability and the value. IsPassword is read ignoring the
-        default ([V2.26] (2)): a provider that does not supply it is unread, never False. The
-        value is read only when IsPassword reads False and the Value pattern reads available;
-        it stays in memory."""
+        """[V2.172] (2), [V2.196] (3), [V2.214] (1), packet 4c.5 A4: one cached call
+        (`RAW_VALUE_IDS`: identity, IsPassword, Value availability, never the value), then the
+        value by ONE separate current read on the same handle, only when the cached IsPassword
+        reads exactly False with the default ignored ([V2.26] (2): not supported is unread) and
+        the Value pattern reads available. IsPassword is read once more after the fetch, the
+        default ignored, and the value is dropped as unread unless it is still exactly False.
+        Accepted and unmeasured ([V2.214] (1)): the field can turn into a password field between
+        the cached check and the fetch; the re-check catches it after the fetch only. The value
+        stays in memory; a failed fetch raises the closed `value_unread` with no cause and no
+        context ([V2.214] (2)), so no message holding field text leaves."""
         cached = self._focus_read(lambda: self._client.cached_properties(handle, RAW_VALUE_IDS))
         role, name, runtime_id = self._cached_identity(cached)
         secure = _cached_bool(cached, IS_PASSWORD_ID, ignore_default=True)
-        text: str | None = None
-        if secure is False and _cached_bool(cached, VALUE_AVAILABLE_ID, ignore_default=False):
-            raw = _cached(cached, VALUE_VALUE_ID, ignore_default=False)
-            text = raw if isinstance(raw, str) else None
-        return RawValueFacts(role, name, runtime_id, secure, text)
+        if secure is not False or not _cached_bool(
+            cached, VALUE_AVAILABLE_ID, ignore_default=False
+        ):
+            return RawValueFacts(role, name, runtime_id, secure, None)
+        text = _fetched_value(handle)
+        still = _password_now(handle)
+        if still is not False:
+            return RawValueFacts(role, name, runtime_id, still, None)
+        return RawValueFacts(role, name, runtime_id, False, text)
 
     def _cached_identity(self, cached: Any) -> tuple[str, str, tuple[int, ...]]:  # Any: COM
         """The control-type role, the raw name and the RuntimeId of a cached element; a failed
@@ -574,6 +584,30 @@ def _cached_bool(cached: Any, prop: int, *, ignore_default: bool) -> bool | None
     """A cached VT_BOOL property: its value; None when the read failed or gave anything else
     (with `ignore_default`, UI Automation's reserved not-supported value is not a bool)."""
     value = _cached(cached, prop, ignore_default=ignore_default)
+    return value if isinstance(value, bool) else None
+
+
+def _fetched_value(handle: Any) -> str | None:  # Any: a COM element
+    """[V2.214] (1), (2): the field's Value by one current read; None when it is not text. Any
+    failure (a COM error, a conversion error whose message may hold the text) raises the closed
+    `value_unread` outside the handler, so it carries no cause and no context."""
+    failed: ErrorCode | None = None
+    try:
+        raw = handle.GetCurrentPropertyValue(VALUE_VALUE_ID)
+    except Exception as exc:  # noqa: BLE001 - [V2.214] (2): re-raised closed, below
+        failed = code_for(exc)[0] or ErrorCode.PERCEPTION_DEGRADED
+    if failed is not None:
+        raise SteerError(failed, "value_unread")
+    return raw if isinstance(raw, str) else None
+
+
+def _password_now(handle: Any) -> bool | None:  # Any: a COM element
+    """[V2.214] (1): IsPassword read current after the fetch, the default ignored; None when
+    the read fails or is not a bool (the value is then dropped as unread)."""
+    try:
+        value = handle.GetCurrentPropertyValueEx(IS_PASSWORD_ID, True)
+    except Exception:  # noqa: BLE001 - [V2.214] (1), (2): unread, the value dropped, no text out
+        return None
     return value if isinstance(value, bool) else None
 
 
@@ -1553,11 +1587,13 @@ class LiveWorld:
         return self.world.read_editable(element)
 
     def _read_pattern_facts(self, element: Element) -> PatternRead | None:
-        self._on_loop_thread()
+        """[V2.214] (3), WIN-01: the loop thread and the bound window first, as the act port."""
+        self._before_port()
         return self.world.read_pattern_facts(element)
 
     def _read_raw_value(self, element: Element) -> RawValueRead:
-        self._on_loop_thread()
+        """[V2.214] (3), WIN-01: the loop thread and the bound window first, as the act port."""
+        self._before_port()
         return self.world.read_raw_value(element)
 
     def __enter__(self) -> LiveWorld:

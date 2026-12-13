@@ -787,6 +787,46 @@ def _held_ports() -> tuple[WorldPorts, Screen, Clock, Observed]:
     return ports, screen, clock, before
 
 
+class _HeldLive(Live):
+    def pattern_facts(self, handle: object) -> PatternRead:
+        self.calls.append(("pattern_facts", handle))
+        return PatternRead("Button", "Go", GO.runtime_id, True, False, False, False, False)
+
+
+def test_the_step_4_reads_resolve_only_on_the_holds_final_read() -> None:
+    """[V2.214] (3), ID-01: right after a full hold the pattern read resolves on its final
+    read; once any other read is handed out (an `observe` between the watch and the judge),
+    the step 4 reads are unread with no live call."""
+    clock = Clock()
+    page = _live_page()
+    screen = Screen(page, clock)
+    live = _HeldLive()
+    ports = WorldPorts(
+        poll_read=screen.poll_read,
+        full_from=screen.full_from,
+        interrupted=_never,
+        clock=clock,
+        pause=clock.pause,
+        touches=FirstTouches(),
+        times=WorldTimes(),
+        live=live,
+        key=KEY,
+        trace=lambda _t: None,
+    )
+    before = ports.observe()
+    assert ports.read_pattern_facts(GO) is None  # no hold yet
+    watched = ports.watch(before, _class_dispatch("submit"), full_hold=True)
+    assert ports.hold_final is watched.after
+    assert ports.read_pattern_facts(GO) is not None
+    assert ports.watch(before, _class_dispatch("submit")) is not None  # a plain watch after
+    assert ports.read_pattern_facts(GO) is None
+    ports.watch(before, _class_dispatch("submit"), full_hold=True)
+    ports.observe()
+    assert ports.read_pattern_facts(GO) is None
+    assert ports.read_raw_value(FIELD).fact is None
+    assert len([c for c in live.calls if c[0] == "pattern_facts"]) == 1
+
+
 @pytest.mark.parametrize("kind", ["submit", "trigger"])
 def test_a_full_hold_holds_the_submit_guard_and_keeps_every_read(kind: str) -> None:
     """On, any dispatch (an Enter-send or a click-send) holds the submit guard, never ends

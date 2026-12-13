@@ -152,6 +152,17 @@ def test_the_step_4_reads_refuse_another_thread(call: str) -> None:
     assert [getattr(e, "message", "") for e in seen] == ["wrong_thread"]
 
 
+@pytest.mark.parametrize("call", ["read_pattern_facts", "read_raw_value"])
+def test_the_step_4_verdict_reads_refuse_a_changed_window(call: str) -> None:
+    """[V2.214] (3), WIN-01: as the act port, the bound window is read first; a window that
+    is not the bound one raises `window_changed` (a port error: no verdict)."""
+    world, platform = _world()
+    reads = _reads(world)
+    platform.identity = dataclasses.replace(platform.identity, pid=1)  # type: ignore[type-var]
+    with pytest.raises(SteerError, match="window_changed"):
+        getattr(reads, call)(FIELD)
+
+
 @pytest.mark.parametrize("call", ["read_editable", "read_pattern_facts", "read_raw_value"])
 def test_the_step_4_reads_go_to_the_world_ports(call: str, monkeypatch: pytest.MonkeyPatch) -> None:
     world, _ = _world()
