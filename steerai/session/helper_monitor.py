@@ -71,6 +71,12 @@ WATCH_JOIN_S: Final = (CLOSE_TIMEOUT_MS + 2 * WATCH_PERIOD_MS) / 1000
 """#383 blocker 6: close waits out a watchdog that may be ending the helper (up to
 `CLOSE_TIMEOUT_MS`) before the helper's handles are closed."""
 """The watchdog's period: the helper's heartbeat period (rev 2 §5.3, provisional)."""
+ACK_HEARTBEATS: Final = 2
+"""[V2.198] Q11, [V2.194]: how many of the helper's heartbeat periods Steer waits for the helper
+to acknowledge an open (`bracket_input` carrying the open's count); without it no bracket opens."""
+ACK_POLL_S: Final = 0.005
+"""How often Steer re-reads `bracket_input` while it waits for the acknowledgement (the helper
+wakes nobody when it publishes it); unmeasured, far under a heartbeat."""
 _UNSET: Final = object()
 _OURS: Final[dict[str, object]] = {"lock": 1, "desktop": "Default"}
 """HM-01: the state a task may start in: unlocked (WTS_SESSIONSTATE_UNLOCK, 1) on the Default
@@ -138,9 +144,11 @@ class HelperMonitor:
         clock_resolution: float = CLOCK_RESOLUTION_S,
         start_thread: bool = True,
         reads: WindowReads | None = None,
+        nap: Callable[[float], None] | None = None,
     ) -> None:
         """`reads` ([V2.193], [V2.194]): resolves the ask's target window to its root owner's
-        process at the open; None (until 4c.5d) refuses every open."""
+        process at the open; None refuses every open. `nap`: the plain wait between two reads
+        of the open's acknowledgement ([V2.198] Q11); None waits on an event never set."""
         self._reads = reads
         self._helper = helper
         self._session = session
@@ -181,6 +189,7 @@ class HelperMonitor:
         self._stop = threading.Event()
         self._nap = threading.Event()
         """Never set: a wait that cannot wait on the helper still takes its time (HM-20)."""
+        self._ack_nap: Callable[[float], object] = self._nap.wait if nap is None else nap
         self._thread: threading.Thread | None = None
         if start_thread:
             self._thread = threading.Thread(target=self._run, name="steer-helper-watch",
@@ -291,6 +300,40 @@ class HelperMonitor:
         self._bracket += 1
         self._process = process
         self._close_failed = False
+        if not self._acknowledged(self._bracket):
+            self._withdraw()
+            raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+
+    def _acknowledged(self, opened: int) -> bool:
+        """[V2.198] Q11: the helper published `bracket_input` with the open's count within
+        `ACK_HEARTBEATS` of its heartbeat periods (on QPC). A count ahead of the open, or a class
+        the layout does not name, is a monitor that cannot vouch: latched as a loss."""
+        deadline = self._now() + ACK_HEARTBEATS * self._helper.config.get("heartbeat_ms") / 1000
+        while True:
+            try:
+                word = self._helper.status.get("bracket_input")
+            except (OSError, RuntimeError):  # the helper's words are gone: it cannot vouch
+                return False
+            fault = bracket_fault(word, opened=opened)
+            if fault is None:
+                return True
+            if fault != "bracket_behind":
+                self._lose(fault)
+                return False
+            if self._now() >= deadline or self._lost is not None:
+                return False
+            self._ack_nap(ACK_POLL_S)
+
+    def _withdraw(self) -> None:
+        """An open the helper never acknowledged is closed again on both sides, so a late helper
+        never holds it; a close that cannot be written is a takeover from then ([V2.193] (7))."""
+        try:
+            self._helper.config.set("ask_bracket", pack_ask_bracket(self._bracket + 1,
+                                                                    self._process))  # fmt: skip
+        except (OSError, RuntimeError, ValueError):
+            self._close_failed = True
+            return
+        self._bracket += 1
 
     def mark_ask_closed(self) -> None:
         """The ask is over. With no bracket open (an open that failed, or none) or once closed it

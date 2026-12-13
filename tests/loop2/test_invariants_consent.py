@@ -232,6 +232,7 @@ ORDER = [
     "foreground_at_ask",
     "ask",
     "keys_up",
+    "input_check",
     "raise_window",
     "after_yes",
     "write_ahead",
@@ -242,7 +243,8 @@ ORDER = [
     "kill_check",
     "dispatch",
 ]
-"""[V2.92] W5, [V2.93] Q7: after the write-ahead, the input check, the acting mark, the last
+"""[V2.210] (2): the input read right before the raise. [V2.92] W5, [V2.93] Q7: after the
+write-ahead, the input check, the acting mark, the last
 cheap check (the input, then the foreground window handle), the kill flag, the dispatch."""
 LAST_CHECK = ["input_check", "foreground_check", "kill_check"]
 
@@ -409,7 +411,7 @@ def test_a_yes_voided_by_a_changed_recheck_is_never_spent_later() -> None:
 
 @pytest.mark.parametrize("who", ["takeover", "other_steer_input"])
 def test_input_after_the_answer_ends_as_a_takeover_and_voids_the_record(who: InputClass) -> None:
-    script = Script(input=who)
+    script = Script(inputs=[None], input=who)  # clean before the raise ([V2.210] (2))
     end = run(script)
     assert (end.kind, end.token, end.status) == ("ended", who, "stopped")
     assert script.events[-2:] == ["input_check", "void"]
@@ -444,7 +446,7 @@ def test_a_failed_recheck_without_input_is_screen_changed_during_ask() -> None:
 
 def test_a_new_attempt_after_a_void_needs_a_new_ask() -> None:
     consents = Consents()
-    first = Script(input="takeover")
+    first = Script(inputs=[None], input="takeover")
     run(first, consents=consents)
     earlier = first.asks[0].decision_id
     assert consents.spend(decision_id=earlier, action_key=KEY) is False
@@ -509,7 +511,8 @@ def test_a_yes_raises_the_window_once_before_the_recheck() -> None:
     script = Script()
     run(script)
     assert script.events.count("raise_window") == 1
-    assert script.events.index("raise_window") == script.events.index("keys_up") + 1
+    assert script.events.index("input_check") == script.events.index("keys_up") + 1  # [V2.210]
+    assert script.events.index("raise_window") == script.events.index("keys_up") + 2
     assert script.events.index("raise_window") < script.events.index("after_yes")
 
 
@@ -606,7 +609,7 @@ def test_the_acting_mark_comes_after_the_input_check_and_before_the_last_check()
 
 
 def test_input_before_the_acting_mark_voids_without_marking_acting() -> None:
-    script = Script(input="takeover")
+    script = Script(inputs=[None], input="takeover")
     run(script)
     assert "mark_acting" not in script.events
 
@@ -614,7 +617,7 @@ def test_input_before_the_acting_mark_voids_without_marking_acting() -> None:
 @pytest.mark.parametrize("who", ["takeover", "other_steer_input"])
 def test_input_at_the_last_check_voids_the_record_and_dispatches_nothing(who: InputClass) -> None:
     """[V2.93] Q7: input in the gap the acting write takes still stops the dispatch."""
-    script = Script(inputs=[None, who])
+    script = Script(inputs=[None, None, who])
     end = run(script)
     assert (end.kind, end.token, end.status) == ("ended", who, "stopped")
     assert script.events[-3:] == ["mark_acting", "input_check", "void"]
@@ -631,7 +634,7 @@ def test_another_foreground_handle_at_the_last_check_voids_and_is_not_foreground
 
 def test_input_and_another_handle_at_the_last_check_end_as_the_input_never_relabelled() -> None:
     """[V2.90] (3): a takeover is never relabelled, so the input is read before the handle."""
-    script = Script(inputs=[None, "takeover"], foreground_kept=[False])
+    script = Script(inputs=[None, None, "takeover"], foreground_kept=[False])
     end = run(script)
     assert (end.kind, end.token, end.status) == ("ended", "takeover", "stopped")
     assert script.events.count("void") == 1
@@ -669,10 +672,10 @@ def test_a_failed_acting_mark_ends_blocked_wal_unavailable_and_dispatches_nothin
 @pytest.mark.parametrize(
     "script",
     [
-        Script(inputs=[None, "takeover"]),
+        Script(inputs=[None, None, "takeover"]),
         Script(foreground_kept=[False]),
         Script(kill_flags=[True]),
-        Script(input="takeover"),
+        Script(inputs=[None], input="takeover"),
     ],
     ids=["input", "foreground", "killed", "input_before_acting"],
 )
@@ -697,7 +700,7 @@ def test_the_local_retry_repeats_the_last_check_and_not_the_acting_mark() -> Non
     [
         (Script(results=[LEFT], foreground_kept=[True, False]), "not_foreground", None),
         (Script(results=[LEFT], kill_flags=[False, True]), "killed", "stopped"),
-        (Script(results=[LEFT], inputs=[None, None, "takeover"]), "takeover", "stopped"),
+        (Script(results=[LEFT], inputs=[None, None, None, "takeover"]), "takeover", "stopped"),
     ],
     ids=["foreground", "killed", "input"],
 )
@@ -721,7 +724,7 @@ class _VoidFails(Script):
 def test_a_void_that_cannot_be_written_raises_and_dispatches_nothing() -> None:
     """The port raises when it cannot write the void: the pass does not swallow it, so the
     caller gets the error (not the takeover end) and the open record refuses the next start."""
-    script = _VoidFails(input="takeover")
+    script = _VoidFails(inputs=[None], input="takeover")
     with pytest.raises(SteerError, match="wal_unavailable"):
         run(script)
     assert script.dispatched == []

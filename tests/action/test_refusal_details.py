@@ -79,6 +79,7 @@ DYNAMIC = Counter(
             1,
         ("action/physical.py", "PhysicalExecutor._stopped", "reason"): 2,  # the switch, a burst
         ("loop2/act_guards.py", "InputGuard._fresh_idle", "self._takeover_token()"): 2,
+        ("loop2/act_guards.py", "InputGuard._since_check", "self._takeover_token()"): 1,
         ("loop2/act_guards.py", "InputGuard._keyboard", "self._takeover_token()"): 1,
         ("loop2/act_guards.py", "InputGuard._switch", "token"): 1,
         ("loop2/act_guards.py", "InputGuard.double_click_time_s", "stop.token"): 1,

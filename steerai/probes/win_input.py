@@ -132,6 +132,24 @@ def physical_buttons_down() -> list[str]:
     return [name for name, vk in _BUTTON_VKS.items() if user32.GetAsyncKeyState(vk) & 0x8000]
 
 
+VK_FIRST, VK_LAST = 0x01, 0xFE
+"""Every virtual-key code (Microsoft Learn, Virtual-Key Codes: 0x01 VK_LBUTTON to 0xFE
+VK_OEM_CLEAR), mouse buttons included."""
+
+
+def keys_down() -> frozenset[int]:
+    """4c.5d D1, C1: every virtual key and mouse button physically down now (the high bit of
+    `GetAsyncKeyState`; the low "pressed since" bit is unreliable, per Microsoft Learn, and never
+    read). The call returns zero, read as up, when it fails (another desktop, UIPI): the caller
+    reads it only on the Default input desktop. Reads only."""
+    user32 = _user32()
+    user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+    user32.GetAsyncKeyState.restype = ctypes.c_short
+    return frozenset(
+        vk for vk in range(VK_FIRST, VK_LAST + 1) if user32.GetAsyncKeyState(vk) & 0x8000
+    )
+
+
 class _FILTERKEYS(ctypes.Structure):
     _fields_ = (
         ("cbSize", wintypes.UINT),
