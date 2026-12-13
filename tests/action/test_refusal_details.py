@@ -96,7 +96,7 @@ DYNAMIC = Counter(
         ("loop2/act_port.py", "_before_send", "COVERED_BEFORE_SEND"): 1,  # SA-13
         ("loop2/act_port.py", "_before_send", "INTERRUPTED_BEFORE_SEND"): 1,  # SA-13
         ("loop2/act_port.py", "ActPort._uncertain", "detail"): 1,  # AG-07, a refusal's own
-        ("loop2/act_port.py", "_error_before_send", "ERROR_BEFORE_SEND"): 1,  # AG-12
+        ("loop2/act_port.py", "error_before_send", "ERROR_BEFORE_SEND"): 1,  # AG-12
         ("loop2/act_port.py", "_not_sent", "detail"): 1,
         ("loop2/act_port.py", "_one_toggle", "SECOND_REFUSED"): 1,
         ("loop2/act_port.py", "_one_toggle", "SETTLED"): 1,

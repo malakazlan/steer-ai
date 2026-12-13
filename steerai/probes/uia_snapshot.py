@@ -424,6 +424,16 @@ class UiaClient:
         runtime_id = parent.GetRuntimeId()
         return tuple(int(v) for v in runtime_id) if runtime_id else ()
 
+    def cached_properties(self, element: Any, property_ids: Sequence[int]) -> Any:  # Any: COM
+        """`element` with `property_ids` cached in one cross-process call (`BuildUpdatedCache`,
+        `TreeScope_Element`), read after with `GetCachedPropertyValue(Ex)`. A COM failure is
+        raised as it is (the caller maps it)."""
+        request = self._uia.CreateCacheRequest()
+        for prop in property_ids:
+            request.AddProperty(prop)
+        request.TreeScope = self._uia_module.TreeScope_Element
+        return element.BuildUpdatedCache(request)
+
     def focused_runtime_id(self) -> tuple[int, ...]:
         """RuntimeId of the element with keyboard focus (`GetFocusedElement`), empty when none."""
         try:
