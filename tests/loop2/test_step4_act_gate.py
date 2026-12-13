@@ -173,14 +173,15 @@ def _wal_error(*_args: object, **_kwargs: object) -> NoReturn:
 def test_a_failed_close_then_a_failed_settle_leave_no_key_armed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The delivered send's effect close fails, then the settle fails: the record stays open,
-    and still nothing can act under it."""
+    """The delivered send's effect close fails (and a settle would fail): the record stays open,
+    and still nothing can act under it. [V2.205] (DW-05): no settle is tried behind the refused
+    close, so none is counted failed."""
     gate = _enter(tmp_path)
     monkeypatch.setattr(gate.ledger, "close_record", _wal_error)
     monkeypatch.setattr(gate.ledger, "settle_on_kill", _wal_error)
     outcome = runner.run_task(_task(), gate.full())
     assert (outcome.status, outcome.reason) == ("blocked", "wal_unavailable")
-    assert _s4(outcome).settle_failed == 1
+    assert _s4(outcome).settle_failed == 0
     assert gate.armed.armed is False
 
 

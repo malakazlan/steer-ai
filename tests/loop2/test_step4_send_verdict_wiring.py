@@ -33,7 +33,7 @@ from steerai.loop2.send_verdict import MIN_GUARD_MS, VERDICT_TOKENS, SendVerdict
 from steerai.loop2.step4_endings import step4_ending
 from steerai.loop2.task import Commit, GoalSpan, Subgoal
 from steerai.loop2.turn_trace import closed
-from steerai.loop2.wal import V2Ledger
+from steerai.loop2.wal import V2Ledger, WalError
 from steerai.world.effects import Observed, ValueFact
 from steerai.world.watch import HoldRead, Watched
 from steerai.world.watch import watch as world_watch
@@ -469,6 +469,64 @@ def test_a_port_error_at_a_verdict_read_gives_no_verdict_and_its_own_ending(
     assert run.send_latched is True
     gate.ledger.inner.close()
     assert [o for _p, o in on_disk(tmp_path)] == ["delivered"]
+
+
+def test_a_port_error_raised_by_the_hold_watch_gives_no_verdict_and_its_own_ending(
+    tmp_path: Path,
+) -> None:
+    """[V2.205] (DW-04): the hold's own watch raises a `SteerError`: no verdict, the port's
+    ending, `send_outcome` unknown, the latch set, the record unsettled, the restart refused."""
+    gate = send_gate(tmp_path)
+    ports = gate.full()
+    plain = ports.watch
+
+    def watch(before: Observed, sent: Dispatch, *, full_hold: bool = False) -> Watched:
+        if full_hold:
+            raise SteerError(ErrorCode.PERCEPTION_TIMEOUT, "hold read")
+        return plain(before, sent, full_hold=full_hold)
+
+    run = _Run(_task(), dataclasses.replace(ports, watch=watch))
+    run.outcome = run.go()  # type: ignore[attr-defined]  # kept on the run for the test
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == (
+        "stopped",
+        f"port_{ErrorCode.PERCEPTION_TIMEOUT.value}",
+    )
+    assert run.verdicts == {}
+    assert outcome.send_outcome == "unknown"
+    assert run.send_latched is True
+    gate.ledger.inner.close()
+    assert [o for _p, o in on_disk(tmp_path)] == ["unknown"]
+    assert isinstance(_restart(tmp_path), StartRefusal)
+
+
+@pytest.mark.parametrize(("branch", "refused"), [("proven", "delivered_verified"),
+                                                 ("not_proven", "delivered")])  # fmt: skip
+def test_a_refused_close_write_ends_wal_unavailable_and_the_line_and_ledger_agree(
+    tmp_path: Path, branch: str, refused: str
+) -> None:
+    """[V2.205] (DW-05): the ledger refuses the close write of a held send, proven or not:
+    `blocked/wal_unavailable`, the latch stays set, and the final line and the ledger agree on
+    what was written: the refused close is counted once, nothing else is written (no settle
+    writes `unknown` behind it), the record stays acting and the next start is refused."""
+    gate = send_gate(tmp_path) if branch == "proven" else _not_proven(tmp_path)
+    real = gate.ledger.close_record
+
+    def close_record(record: Any, outcome: str) -> Any:  # Any: the ledger's own record type
+        if outcome == refused:
+            raise WalError("wal_unavailable", "disk full")
+        return real(record, outcome)
+
+    gate.ledger.close_record = close_record  # type: ignore[method-assign]  # the injected refusal
+    run = _run(gate)
+    outcome = _out(run)
+    assert (outcome.status, outcome.reason) == ("blocked", "wal_unavailable")
+    assert run.send_latched is True
+    assert (outcome.ledger_errors, outcome.settle_failed) == (1, 0)
+    assert not [e for e in gate.ledger.events if e.startswith("close:") or e == "settle"]
+    gate.ledger.inner.close()
+    assert on_disk(tmp_path) == [("acting", None)]
+    assert isinstance(_restart(tmp_path), StartRefusal)
 
 
 def _fails(*_args: object, **_kw: object) -> NoReturn:
