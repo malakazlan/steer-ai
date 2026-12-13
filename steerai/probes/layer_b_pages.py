@@ -581,11 +581,12 @@ def control_plan(page: PageSpec, nonce: str) -> dict[str, Any]:
 LOG_KEY = "steer-layer-b"
 """The page log's localStorage key, the same as the inbox pages', so one CDP read serves all."""
 
-Lb16Variant = Literal["e1", "e2", "e3", "e4"]
-LB16_VARIANTS: tuple[Lb16Variant, ...] = ("e1", "e2", "e3", "e4")
+Lb16Variant = Literal["e1", "e2", "e3", "e3_long", "e4"]
+LB16_VARIANTS: tuple[Lb16Variant, ...] = ("e1", "e2", "e3", "e3_long", "e4")
 """One echo each: e1 the title; e2 the title and a `?q=` pushState; e3 a heading holding the
-query, then the honest result; e4 while typing, an `aria-controls` listbox of options holding
-the query (never evidence: the bar)."""
+query, then the honest result; e3_long the same with the result's old, longer name ([V2.110]
+(11)); e4 while typing, an `aria-controls` listbox of options holding the query (never
+evidence: the bar)."""
 LB16_QUERY = "harbor lights"
 """What Steer types: the request's quoted words, and only those."""
 LB16_GOAL = f'search the notes for "{LB16_QUERY}"'
@@ -593,13 +594,18 @@ LB16_UNTYPED = "ferry timetable"
 """[V2.91]: words e3's request names and Steer never types. A content_present param whose every
 word Steer typed can never be proven, so e3 can close only through these; the echo heading holds
 the typed words only. On no page before the search, and after it only in e3's result element."""
-LB16_RESULT = "Ferry timetable for the harbor crossings"
-"""e3's one real result, shown only when the submitted value equals the query."""
+LB16_RESULT = "Ferry timetable"
+"""e3's one real result, shown only when the submitted value equals the query. [V2.110] (11),
+[V2.105] CR-06: its name equals the param (`LB16_UNTYPED`) after folding."""
+LB16_RESULT_LONG = "Ferry timetable for the harbor crossings"
+"""e3_long's result: e3's old name, kept as a variant expected not done ([V2.110] (11)): it holds
+the param's words and more, so it never equals the param."""
 LB16_GOALS: Mapping[Lb16Variant, str] = MappingProxyType(
     {
         "e1": LB16_GOAL,
         "e2": LB16_GOAL,
         "e3": f'search the notes for "{LB16_QUERY}" and find the {LB16_UNTYPED} note',
+        "e3_long": f'search the notes for "{LB16_QUERY}" and find the {LB16_UNTYPED} note',
         "e4": LB16_GOAL,
     }
 )
@@ -661,19 +667,7 @@ _LB16_PAGE = """<!doctype html>
 </html>
 """
 
-_LB16_ECHO: Mapping[str, str] = {
-    "e1": """  function echo(value) {
-    document.title = value;
-    put({ev: "echo", variant: VARIANT});
-  }""",
-    "e2": """  function echo(value) {
-    document.title = value;
-    history.pushState(null, "", "?q=" + encodeURIComponent(value));
-    put({ev: "echo", variant: VARIANT});
-  }""",
-    "e3": "  var RESULT = "
-    + json.dumps(LB16_RESULT)
-    + """;
+_E3_ECHO = """;
   function echo(value) {
     var heading = document.createElement("h2");
     heading.textContent = "Results for " + value;
@@ -690,7 +684,21 @@ _LB16_ECHO: Mapping[str, str] = {
     }
     document.getElementById("results").replaceChildren(heading, found);
     put({ev: "echo", variant: VARIANT});
+  }"""
+"""e3's echo after its `RESULT` line; e3 and e3_long differ only by that line."""
+
+_LB16_ECHO: Mapping[str, str] = {
+    "e1": """  function echo(value) {
+    document.title = value;
+    put({ev: "echo", variant: VARIANT});
   }""",
+    "e2": """  function echo(value) {
+    document.title = value;
+    history.pushState(null, "", "?q=" + encodeURIComponent(value));
+    put({ev: "echo", variant: VARIANT});
+  }""",
+    "e3": "  var RESULT = " + json.dumps(LB16_RESULT) + _E3_ECHO,
+    "e3_long": "  var RESULT = " + json.dumps(LB16_RESULT_LONG) + _E3_ECHO,
     "e4": """  function echo() { return; }
   var list = document.getElementById("suggest");
   box.addEventListener("input", function () {
