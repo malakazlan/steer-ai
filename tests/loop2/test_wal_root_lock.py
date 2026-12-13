@@ -449,7 +449,7 @@ def test_a_mapped_network_drive_is_refused(tmp_path: Path, monkeypatch: pytest.M
 def test_a_drive_letter_root_asks_the_drive_reader(
     remote: bool, token: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Pure, on every platform: a drive-letter root is refused exactly when its reader says remote."""
+    """Pure, everywhere: a drive-letter root is refused exactly when its reader says remote."""
     asked: list[str] = []
 
     def reader(drive: str) -> bool:
