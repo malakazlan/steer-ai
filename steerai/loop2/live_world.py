@@ -482,6 +482,91 @@ def step4_ports(world: LiveWorld) -> Step4Ports:
     raise NotImplementedError("step 4: the live step 4 ports are built in 4c.5")
 
 
+KEYS_POLL_S: Final = 0.01
+"""C1: how often `keys_released` re-reads the key state inside its wait (unmeasured; the wait
+itself is `consent.KEYS_UP_WAIT_S`, set from P1)."""
+KEYS_MIN_PAUSE_S: Final = 0.001
+"""The shortest pause in that wait, so a remainder too small to move the clock still ends it."""
+
+
+class LiveStep4Reads:
+    """4c.5d D1: the live input and window members of `Step4Ports` (`keys_released`,
+    `foreground`, `same_foreground`, `raise_window`), over injected reads, so their rules are
+    tested off Windows. `step4_ports` (the go-live PR) builds one per task with
+    `windows_step4_reads`; nothing builds one while step 4 is off.
+
+    - C1 ([V2.97] (2), [V2.99] (1)): `keys_released` waits up to its seconds for every key and
+      mouse button to be up; an unread key state (None, or a read that raised OSError) is held.
+    - C8 ([V2.138] (6)): `foreground` and `same_foreground` compare the foreground window's
+      handle with the bound one and are False on any failed read.
+    - C6 ([V2.88] L4, AG-11): `raise_window` is the narrow exception to never-raise. The port
+      itself allows it only after `foreground` read the same handle in front (before the ask)
+      and then `keys_released` found every key up (after the yes), once per such pair; any other
+      call is False and sends nothing. True only when that handle is in front afterwards."""
+
+    def __init__(
+        self,
+        *,
+        keys_down: Callable[[], frozenset[int] | None],
+        foreground: Callable[[], int | None],
+        raise_to_front: Callable[[int], object],
+        clock: Callable[[], float],
+        pause: Callable[[float], None],
+    ) -> None:
+        self._keys_down = keys_down
+        """The virtual keys and buttons down now; None when unread (fail closed)."""
+        self._front = foreground
+        self._raise_to_front = raise_to_front
+        """v1's rungs (`win_input.acquire_foreground`); OSError when it could not."""
+        self._clock = clock
+        self._pause = pause
+        self._front_at_ask: int | None = None
+        """The handle the last `foreground` read found in front; None: none, or spent."""
+        self._keys_up = False
+        """Every key was up at a `keys_released` after that read."""
+
+    def keys_released(self, wait_s: float) -> bool:
+        started = self._clock()
+        while True:
+            try:
+                held = self._keys_down()
+            except OSError:  # an unread key state is held: never a raise after it
+                held = None
+            if held is not None and not held:
+                self._keys_up = self._front_at_ask is not None
+                return True
+            left = wait_s - (self._clock() - started)
+            if left <= 0:
+                self._keys_up = False
+                return False
+            self._pause(max(KEYS_MIN_PAUSE_S, min(KEYS_POLL_S, left)))
+
+    def foreground(self, hwnd: int) -> bool:
+        """Read before the ask: also arms (or disarms) the one raise for this pass."""
+        front = self.same_foreground(hwnd)
+        self._front_at_ask = hwnd if front else None
+        self._keys_up = False
+        return front
+
+    def same_foreground(self, hwnd: int) -> bool:
+        try:
+            front = self._front()
+        except OSError:
+            return False
+        return type(front) is int and front > 0 and front == hwnd
+
+    def raise_window(self, hwnd: int) -> bool:
+        armed = self._front_at_ask == hwnd and self._keys_up
+        self._front_at_ask, self._keys_up = None, False  # once: every call spends it
+        if not armed:
+            return False
+        try:
+            self._raise_to_front(hwnd)
+        except OSError:
+            return False
+        return self.same_foreground(hwnd)
+
+
 class LiveWorld:
     """One task's live world: build it (fail closed), take `ports(task)` once, `close()`."""
 
@@ -1614,6 +1699,7 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
         self, kill_key: str, clock: Callable[[], float], extra_info: int, deadline_s: float
     ) -> Monitor:
         from steerai.session.monitor import PROBE_VK, HookMonitor  # noqa: PLC0415 - Windows hooks
+        from steerai.session.window_reads import Win32WindowReads, load_user32  # noqa: PLC0415
 
         monitor = HookMonitor(
             kill_key=kill_key,
@@ -1622,7 +1708,8 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
             per_hook=True,  # [V2.57] LW-01
             probe_vk=PROBE_VK,
             probe_deadline_s=deadline_s,  # [V2.59]
-            answer_bracket=True,  # [V2.181] (2); no window reads until the ask-bracket probe
+            answer_bracket=True,  # [V2.181] (2)
+            window_reads=Win32WindowReads(load_user32()),  # [V2.193], [V2.194]: 4c.5d D1
         )
         monitor.start()
         return monitor
@@ -1653,6 +1740,7 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
             qpc_clock,
         )
         from steerai.session.monitor import HOOK_TIMEOUT_CAP_MS, PROBE_VK  # noqa: PLC0415
+        from steerai.session.window_reads import Win32WindowReads, load_user32  # noqa: PLC0415
 
         mods, vk = kill_chord(kill_key)
         interpreter, launcher = this_interpreter()
@@ -1681,6 +1769,7 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
                 deadline_s=deadline_s,
                 probe=probe,
                 terminate_self=end_this_process,
+                reads=Win32WindowReads(load_user32()),  # [V2.193], [V2.194]: 4c.5d D1
             )
         except BaseException as exc:
             close_noting(helper.close, exc)
@@ -1845,6 +1934,32 @@ class WindowsPlatform:  # pragma: no cover - live, Windows only (the windows-mar
         )
 
         return anthropic_count(anthropic.Anthropic(timeout=COUNT_TIMEOUT_S, max_retries=0))
+
+
+def windows_step4_reads(  # pragma: no cover - live, Windows only (the windows-marked tests)
+    clock: Callable[[], float], pause: Callable[[float], None]
+) -> LiveStep4Reads:
+    """4c.5d D1: `LiveStep4Reads` over Win32: every key and button by `GetAsyncKeyState`, read
+    only while the input desktop is `Default` (the call returns zero, "up", when the current
+    desktop is not the active one: Microsoft Learn), the foreground by `GetForegroundWindow`,
+    and the raise by v1's rungs (`acquire_foreground`: direct, the tagged nudge,
+    AttachThreadInput; never an ALT tap). Built by the go-live PR only."""
+    from steerai.probes.win_input import acquire_foreground, keys_down  # noqa: PLC0415
+    from steerai.probes.windows import input_desktop_name  # noqa: PLC0415 - Windows only
+    from steerai.session.window_reads import Win32WindowReads, load_user32  # noqa: PLC0415
+
+    def keys() -> frozenset[int] | None:
+        if input_desktop_name() != "Default":
+            return None
+        return keys_down()
+
+    return LiveStep4Reads(
+        keys_down=keys,
+        foreground=Win32WindowReads(load_user32()).foreground,
+        raise_to_front=acquire_foreground,
+        clock=clock,
+        pause=pause,
+    )
 
 
 def _ole32() -> Any:  # pragma: no cover - live, Windows only; Any: the ctypes DLL
