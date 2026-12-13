@@ -578,8 +578,9 @@ def _cached_bool(cached: Any, prop: int, *, ignore_default: bool) -> bool | None
 
 
 @dataclass(frozen=True)
-class Step4Reads:
-    """`LiveWorld.step4_reads`: the goal check and the live reads `Step4Ports` takes."""
+class Step4UiaReads:
+    """`LiveWorld.step4_uia_reads`: the goal check and the live UIA reads `Step4Ports` takes (the
+    input and window members are D1's `LiveStep4Reads`)."""
 
     goal_check: GoalCheckPort
     read_editable: Callable[[Element], bool | None]
@@ -1534,13 +1535,13 @@ class LiveWorld:
 
     # ---- the step 4 reads (D2, 4c.5d part 2) ----------------------------------------------------
 
-    def step4_reads(self, task: Task) -> Step4Reads:
+    def step4_uia_reads(self, task: Task) -> Step4UiaReads:
         """The live parts of `Step4Ports` this world owns, for the go-live builder (4c.5f):
         the goal check on its own `DecideCalls` over the platform's goal provider, sharing the
         decide calls' switch and generations (A6, [V2.113]), and the three live reads, each on
         the loop thread only. Nothing here sets `Ports.step4`; `step4_ports` still refuses."""
         self.goal_calls = self._calls(self._platform.goal_provider())
-        return Step4Reads(
+        return Step4UiaReads(
             goal_check=make_goal_check(self.goal_calls, goal=task.goal),
             read_editable=self._read_editable,
             read_pattern_facts=self._read_pattern_facts,

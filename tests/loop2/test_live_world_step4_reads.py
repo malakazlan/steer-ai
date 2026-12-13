@@ -1,6 +1,6 @@
 """D2 (step 4 design §4, 4c.5d part 2): what `LiveWorld` gives the step 4 go-live builder.
 
-- `step4_reads(task)`: the goal check on its own `DecideCalls` over the platform's goal
+- `step4_uia_reads(task)`: the goal check on its own `DecideCalls` over the platform's goal
   provider, sharing the decide calls' switch and generations ([V2.113], packet 4c.5 A6); the
   live `read_editable`, `read_pattern_facts` and `read_raw_value`, each on the loop thread only.
 - `act_checked` (A7): a gated act stopped by the pre-port checks (another thread, the window
@@ -38,8 +38,8 @@ _KEYS = GateKeys(lambda _action, _target: "key")
 """The task's armed key object at step 4 (never armed here: the checks stop the act first)."""
 
 
-def _reads(world: LiveWorld) -> Any:  # Any: the Step4Reads under test
-    return world.step4_reads(task())
+def _reads(world: LiveWorld) -> Any:  # Any: the Step4UiaReads under test
+    return world.step4_uia_reads(task())
 
 
 def test_step_4_stays_off() -> None:
