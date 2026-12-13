@@ -47,7 +47,14 @@ CONSOLE = 0x0002_0B3E
 TARGET_PROCESS = 4321
 SECOND_PROCESS = 5555
 CONSOLE_PROCESS = 999
-OWNERS = {TARGET: TARGET_PROCESS, SECOND: SECOND_PROCESS, CONSOLE: CONSOLE_PROCESS}
+HELPER_DIALOG = 0x0001_0F00
+"""A dialog owned by the target's window, created by a helper process ([V2.194])."""
+HELPER_PROCESS = 8888
+OWNERS = {TARGET: TARGET_PROCESS, SECOND: SECOND_PROCESS, CONSOLE: CONSOLE_PROCESS,
+          HELPER_DIALOG: HELPER_PROCESS}  # fmt: skip
+"""The process that created each window."""
+ROOTS = {HELPER_DIALOG: TARGET}
+"""Each window's root owner; a window not listed is its own."""
 RUN_TAG = 0x1234_5678
 ENTER = 0x0D
 A_KEY = 0x41
@@ -66,6 +73,10 @@ class Reads:
     def window_at(self, x: int, y: int) -> int | None:
         self.calls.append(f"window_at:{x},{y}")
         return self.under
+
+    def root_owner(self, window: int) -> int | None:
+        self.calls.append(f"root_owner:{window:#x}")
+        return ROOTS.get(window, window)
 
     def process_of(self, window: int) -> int | None:
         return OWNERS.get(window)
@@ -225,7 +236,21 @@ def test_a_click_on_the_target_reads_the_window_under_its_point_and_is_a_takeove
     _mouse(core, message=WM_MOUSEMOVE)
     assert reads.calls == []
     _mouse(core)
-    assert reads.calls == ["window_at:40,60"]
+    assert reads.calls == ["window_at:40,60", f"root_owner:{TARGET:#x}"]
+    assert rig.monitor.input_since_answer() == TAKEOVER
+
+
+def test_the_helper_and_its_monitor_normalise_to_the_root_owner() -> None:
+    """[V2.194]: an owned dialog a helper process created binds the target's process at the open,
+    and a key while it is in front is a key to the target application."""
+    steer_reads, edge = Reads(), Reads(front=HELPER_DIALOG)
+    rig = _rig(reads=steer_reads)
+    core = HelperCore(config=rig.helper.config, status=rig.helper.status_w, freq=FREQ,
+                      started_qpc=1_000, pid=PID, reads=edge)  # fmt: skip
+    rig.monitor.mark_ask_open(HELPER_DIALOG)
+    assert unpack_ask_bracket(rig.helper.config.get("ask_bracket")) == (1, TARGET_PROCESS)
+    _key(core, A_KEY)
+    assert edge.calls == ["foreground", f"root_owner:{HELPER_DIALOG:#x}"]
     assert rig.monitor.input_since_answer() == TAKEOVER
 
 
@@ -282,7 +307,7 @@ def test_the_helper_reads_windows_only_while_a_bracket_is_open() -> None:
     rig.monitor.mark_ask_closed()
     _key(core, A_KEY)
     _mouse(core)
-    assert reads.calls == ["foreground"]
+    assert reads.calls == ["foreground", f"root_owner:{CONSOLE:#x}"]
 
 
 def test_each_new_bracket_binds_its_own_target() -> None:

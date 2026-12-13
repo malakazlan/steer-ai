@@ -640,13 +640,22 @@ def test_the_ask_log_rows_are_closed_facts() -> None:
 # ---- [V2.121] VP-05: who may import the person -------------------------------------------------
 
 
-def _imports_person(tree: ast.Module) -> bool:
+def _imports_person(tree: ast.Module, package: str = "steerai") -> bool:
+    """#539: absolute imports, and relative ones (`from . import v2_person`, level > 0)
+    resolved against `package`, the importing module's package."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             if any(a.name == "steerai.probes.v2_person" for a in node.names):
                 return True
-        elif isinstance(node, ast.ImportFrom) and node.module is not None:
-            names = {node.module, *(f"{node.module}.{a.name}" for a in node.names)}
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module
+            if node.level:
+                parts = package.split(".")
+                base = parts[: len(parts) - node.level + 1]
+                module = ".".join([*base, *([node.module] if node.module else [])])
+            if module is None:
+                continue
+            names = {module, *(f"{module}.{a.name}" for a in node.names)}
             if "steerai.probes.v2_person" in names:
                 return True
     return False
@@ -659,10 +668,38 @@ def test_the_import_reader_sees_every_form() -> None:
     assert not _imports_person(ast.parse("from steerai.probes import task_suite"))
 
 
+def test_the_import_reader_sees_relative_imports() -> None:
+    """#539: `from . import v2_person` inside `steerai.probes`, and its deeper forms."""
+    probes = "steerai.probes"
+    assert _imports_person(ast.parse("from . import v2_person"), probes)
+    assert _imports_person(ast.parse("from .v2_person import V2Person"), probes)
+    assert _imports_person(ast.parse("from ..probes import v2_person"), "steerai.loop2")
+    assert _imports_person(ast.parse("from ..probes.v2_person import ExpectedAsk"), "steerai.loop2")
+    assert not _imports_person(ast.parse("from . import task_suite"), probes)
+    assert not _imports_person(ast.parse("from . import v2_person"), "steerai.loop2")
+
+
 def test_no_module_imports_the_person_except_the_listed_ones() -> None:
     found = {
         path.relative_to(ROOT).as_posix()
         for path in (ROOT / "steerai").rglob("*.py")
-        if _imports_person(ast.parse(path.read_text(encoding="utf-8")))
+        if _imports_person(
+            ast.parse(path.read_text(encoding="utf-8")),
+            ".".join(path.relative_to(ROOT).parent.parts),
+        )
     }
     assert found <= IMPORTERS
+
+
+def test_the_stage_4_table_is_the_one_listed_importer() -> None:
+    """4d.4a: the expected table holds the rated entries."""
+    assert {"steerai/loop2/stage4_expected.py"} == IMPORTERS
+
+
+@pytest.mark.parametrize(
+    "reason", ["goal_contrary", "goal_unknown", "goal_not_run", "generated_text"]
+)
+def test_an_entry_rating_a_goal_or_generated_text_reason_is_refused(reason: str) -> None:
+    """#539, [V2.121] VP-07: a table author can never rate these."""
+    with pytest.raises(ValueError, match="entry_reason_unratable"):
+        dataclasses.replace(SEND, reasons=frozenset({"recipient_unchecked", reason}))

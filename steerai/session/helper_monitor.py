@@ -139,8 +139,8 @@ class HelperMonitor:
         start_thread: bool = True,
         reads: WindowReads | None = None,
     ) -> None:
-        """`reads` ([V2.193]): resolves the ask's target window to its process at the open; None
-        (until 4c.5d) refuses every open."""
+        """`reads` ([V2.193], [V2.194]): resolves the ask's target window to its root owner's
+        process at the open; None (until 4c.5d) refuses every open."""
         self._reads = reads
         self._helper = helper
         self._session = session
@@ -273,12 +273,12 @@ class HelperMonitor:
         )
 
     def mark_ask_open(self, target: int) -> None:
-        """X13, [V2.193]: the answer bracket for one ask, bound to the application that owns the
-        target window: its process and the count (odd: open) in ONE word, which the helper reads
-        before each event and at each loop. Refused as `SteerError(GATE_BLOCKED,
-        ASK_BRACKET_FAILED)` ([V2.190] (3)) for a target that is not a window handle, a process
-        that cannot be read, a second open, or a helper not reachable (closed, lost, or its words
-        not writable); nothing is written then."""
+        """X13, [V2.193], [V2.194]: the answer bracket for one ask, bound to the application of
+        the target window: its root owner's process and the count (odd: open) in ONE word, which
+        the helper reads before each event and at each loop. Refused as `SteerError(GATE_BLOCKED,
+        ASK_BRACKET_FAILED)` ([V2.190] (3)) for a target that is not a window handle, a root owner
+        or process that cannot be read, a second open, or a helper not reachable (closed, lost, or
+        its words not writable); nothing is written then."""
         if self._bracket % 2 or self._closed or self._lost is not None:
             raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
         process = resolve_process(self._reads, target)

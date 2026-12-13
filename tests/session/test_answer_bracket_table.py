@@ -99,6 +99,9 @@ class _Console:
         del x, y
         return CONSOLE
 
+    def root_owner(self, window: int) -> int | None:
+        return window  # both are top-level and unowned: each its own root owner
+
     def process_of(self, window: int) -> int | None:
         return {TARGET: TARGET_PROCESS, CONSOLE: CONSOLE_PROCESS}.get(window)
 
