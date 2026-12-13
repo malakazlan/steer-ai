@@ -626,7 +626,11 @@ class _Step4Counts:
     send_claims: int = 0
     """Packet 4c.4d O6, [V2.171] Q-F: model claims on a step 4 send subgoal (never checked)."""
     verdict_tokens: dict[str, int] = field(default_factory=dict)
-    """Packet 4c.4d O16: every token of a not-proven send verdict, in the order first seen."""
+    """Packet 4c.4d O16: every token of a not-proven send verdict given on the final read or by
+    the hold as a whole, in the order first seen."""
+    verdict_mid_tokens: dict[str, int] = field(default_factory=dict)
+    """[V2.196] (3): every token of a not-proven send verdict given on a mid-hold read, counted
+    apart from the final read's."""
     latch_lifted: bool = False
     """Packet 4c.4d O11: a proven send lifted the send-text latch."""
     sends_after_send: int = 0
@@ -1151,6 +1155,7 @@ class _Run:
             send_claims=self.step4.send_claims,
             latch_lifted=self.step4.latch_lifted,
             verdict_tokens=tuple(self.step4.verdict_tokens.items()),
+            verdict_mid_tokens=tuple(self.step4.verdict_mid_tokens.items()),
             sends_after_send=self.step4.sends_after_send,
             text_left_in_field=self._text_left(),
         )
@@ -3382,8 +3387,11 @@ class _Run:
             self.step4.gate_internal += 1
             self._close_sent(pass_, watched)
         if not verdict.proven:  # [V2.171] Q-C: terminal, by code, no model call
-            for token in verdict.tokens:  # O16: record-only, never history ([V2.94] (1))
-                self.step4.verdict_tokens[token] = self.step4.verdict_tokens.get(token, 0) + 1
+            counts = self.step4  # O16: record-only, never history ([V2.94] (1))
+            for token in verdict.final_tokens:
+                counts.verdict_tokens[token] = counts.verdict_tokens.get(token, 0) + 1
+            for token in verdict.mid_tokens:  # [V2.196] (3): counted apart
+                counts.verdict_mid_tokens[token] = counts.verdict_mid_tokens.get(token, 0) + 1
             self._close_sent(pass_, watched)
         self._send_proven(pass_, watched, sent)
 

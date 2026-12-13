@@ -37,13 +37,15 @@ def test_send_outcome_is_the_closed_set_with_appeared_in_both_places() -> None:
 def test_the_new_fields_default_to_what_is_true_today() -> None:
     outcome = _bare()
     assert outcome.verdict_tokens == ()
+    assert outcome.verdict_mid_tokens == ()
     assert outcome.text_left_in_field is None, "not counted until 4c.4d3"
     assert outcome.latch_lifted is False, "nothing lifts the latch before 4c.4d3"
     assert outcome.sends_after_send == 0, "nothing refuses a second send before 4c.4d3"
 
 
 def test_the_new_fields_are_step_4s_only() -> None:
-    new = {"verdict_tokens", "text_left_in_field", "latch_lifted", "sends_after_send"}
+    new = {"verdict_tokens", "verdict_mid_tokens", "text_left_in_field", "latch_lifted"}
+    new |= {"sends_after_send"}
     assert new <= {f.name for f in dataclasses.fields(Step4Outcome)}
     assert not new & {f.name for f in dataclasses.fields(TaskOutcome)}
 
@@ -52,6 +54,7 @@ def test_the_final_line_writes_the_new_fields() -> None:
     outcome = _bare(
         send_outcome="appeared",
         verdict_tokens=(("extra_effect", 1),),
+        verdict_mid_tokens=(("extra_effect", 2),),
         text_left_in_field="unknown",
         latch_lifted=True,
         sends_after_send=2,
@@ -61,6 +64,7 @@ def test_the_final_line_writes_the_new_fields() -> None:
         >= {
             "send_outcome": "appeared",
             "verdict_tokens": {"extra_effect": 1},
+            "verdict_mid_tokens": {"extra_effect": 2},
             "text_left_in_field": "unknown",
             "latch_lifted": True,
             "sends_after_send": 2,

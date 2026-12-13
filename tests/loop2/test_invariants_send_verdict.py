@@ -19,6 +19,7 @@ from steerai.loop2 import send_verdict as verdict_module
 from steerai.loop2._stub import PENDING
 from steerai.loop2.claims import EVIDENCE_ROLES, ClaimToken, CommitRecord, Sent, composer_digest
 from steerai.loop2.loop import PatternRead, RawValueRead
+from steerai.loop2.send_judge import judge_send
 from steerai.loop2.send_verdict import (
     INTERACTIVE,
     SendVerdict,
@@ -181,7 +182,14 @@ CLEAR = PatternRead(
     expand=False,
     value=False,
 )
-EMPTIED = RawValueRead(raw_empty=True, fact=ValueFact(filled=False, digest="e"))
+
+
+def on_field(raw_empty: bool, fact: ValueFact) -> RawValueRead:
+    """[V2.196] (3): a value read of the sent field, carrying its identity (`EDIT`'s)."""
+    return RawValueRead(raw_empty, fact, role="Edit", name="Message", runtime_id=FIELD)
+
+
+EMPTIED = on_field(True, ValueFact(filled=False, digest="e"))
 
 
 class Clear(dict[tuple[int, ...], PatternRead | None]):
@@ -348,7 +356,10 @@ def test_bubbles_flat_in_the_landmark_beside_the_composer_are_not_proven(
     assert hold.report.classes == frozenset({"none"})
     result = judge(hold, record=record, acted=acted)
     assert result == SendVerdict(
-        proven=False, tokens=("container_holds_field",), evidence=((7, 31),)
+        proven=False,
+        tokens=("container_holds_field",),
+        evidence=((7, 31),),
+        final_tokens=("container_holds_field",),
     )
 
 
@@ -377,7 +388,12 @@ def test_evidence_outside_the_exempt_region_with_a_quiet_report_disagrees(
     the report and the snapshot disagree, `report_disagrees`."""
     quiet = report(*weak) if weak else report("none")
     result = judge(with_final_report(hold_on(AFTER), quiet))
-    assert result == SendVerdict(proven=False, tokens=("report_disagrees",), evidence=((7, 31),))
+    assert result == SendVerdict(
+        proven=False,
+        tokens=("report_disagrees",),
+        evidence=((7, 31),),
+        final_tokens=("report_disagrees",),
+    )
 
 
 def test_a_quiet_report_with_no_acted_element_disagrees() -> None:
@@ -445,6 +461,135 @@ def test_a_toast_shown_at_1s_and_hidden_at_3s_is_not_proven() -> None:
     result = judge(hold)
     assert not result.proven
     assert "extra_effect" in result.tokens
+
+
+def scripted_late_toast(acted: tuple[int, ...]) -> HeldWatch:
+    """[V2.205] (DW-03): the real full hold on a fake clock where the screen changes (an
+    unnamed node) at the deadline poll, so the watch reads once more, and a named toast shows
+    only on that last poll, which the hold reuses as its final read."""
+    clock = [0.0]
+    spinner = [("spin", "Group", "", (7, 60), "doc")]
+    toast = [("toast", "Text", "Message not sent", (7, 50), "doc")]
+
+    def read() -> Observed:
+        now = clock[0]
+        if now < 0.3:
+            return poll_tier(BEFORE)
+        rows = [*page(BUBBLE, hint=HINT_BACK)]
+        if now >= SUBMIT_GUARD_S:
+            rows = [*rows, *spinner]
+        if now >= SUBMIT_GUARD_S + 0.2:
+            rows = [*rows, *toast]
+        return poll_tier(build(rows, taken_at=now))
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    result = watch(
+        read,
+        full(BEFORE),
+        acted=acted,
+        clock=lambda: clock[0],
+        sleep=sleep,
+        poll_s=0.25,
+        settle_s=0.5,
+        deadline_s=SUBMIT_GUARD_S,
+        full=lambda seen: full(seen.snapshot),
+        submit=True,
+        full_hold=True,
+    )
+    assert isinstance(result, HeldWatch)
+    return result
+
+
+def test_a_token_on_the_reused_last_poll_counts_as_final_only() -> None:
+    """[V2.205] (DW-03): the last poll is stored as a mid read and its snapshot is the final
+    read's; a token on that snapshot is the final read's alone."""
+    hold = scripted_late_toast(SEND)
+    final = hold.reads[hold.final]
+    toasted = [
+        r for r in hold.reads if any(e.name == "Message not sent" for e in r.seen.snapshot.elements)
+    ]
+    assert [r.seen.snapshot is final.seen.snapshot for r in toasted] == [True, True]
+    result = judge(hold)
+    assert "extra_effect" in result.final_tokens
+    assert "extra_effect" not in result.mid_tokens
+
+
+def test_a_span_with_no_text_is_too_short_from_the_end_only() -> None:
+    """[V2.205] (DW-06): `too_short` is a property of the span, filed once, final only."""
+    span = GoalSpan.of("reply \u200b\u200b to the team", 6, 8)  # format characters only
+    mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
+    result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)), span=span)
+    assert "too_short" in result.final_tokens
+    assert "too_short" not in result.mid_tokens
+
+
+def _incomplete(case: str) -> Observed:
+    rows = page(BUBBLE, hint=HINT_BACK)
+    if case == "unstable":
+        return poll_tier(build(rows, taken_at=1.0, stable=False))
+    if case == "growing":
+        return dataclasses.replace(poll_tier(build(rows, taken_at=1.0)), growing=True)
+    if case == "minimized":
+        return poll_tier(dataclasses.replace(build(rows, taken_at=1.0), minimized=True))
+    return poll_tier(
+        build([(*r[:1], "Pane", *r[2:]) if r[1] == "Document" else r for r in rows], taken_at=1.0)
+    )
+
+
+@pytest.mark.parametrize("case", ["unstable", "growing", "minimized", "no_document"])
+def test_an_incomplete_mid_hold_read_is_not_proven(case: str) -> None:
+    """[V2.205] (DW-01): a mid-hold read that is not stable, is growing, or whose report has an
+    `unknown` cause the final read would refuse cannot say nothing else appeared: its own token
+    `mid_read_incomplete`, from the mid read, never retried."""
+    hold = hold_on(AFTER, ("poll", _incomplete(case), 1000))
+    result = judge(hold)
+    assert not result.proven
+    assert "mid_read_incomplete" in result.mid_tokens
+    assert "mid_read_incomplete" not in result.final_tokens
+
+
+def test_an_unstable_mid_poll_that_leaves_out_a_transient_toast_is_not_proven() -> None:
+    """[V2.205] (DW-01): the toast was on screen between two complete reads, and the one poll
+    that could have seen it was incomplete, so its absence there proves nothing."""
+    unstable = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0, stable=False)
+    hold = hold_on(AFTER, ("poll", poll_tier(unstable), 1000))
+    result = judge(hold)
+    assert not result.proven
+    assert result.mid_tokens == ("mid_read_incomplete",)
+
+
+def test_a_mid_full_read_with_an_unread_fact_is_incomplete() -> None:
+    """[V2.205] (DW-01): an unread fact the final read would refuse (here the address)."""
+    mid = full(build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0), url=None)
+    result = judge(hold_on(AFTER, ("full", mid, 1500)))
+    assert "mid_read_incomplete" in result.mid_tokens
+
+
+def test_an_unstable_final_read_is_unstable_never_mid_read_incomplete() -> None:
+    """[V2.205] (DW-01): the final read is judged by its own rules (`unstable`), so
+    `mid_read_incomplete` comes from mid-hold reads only."""
+    shaky = build(page(BUBBLE, hint=HINT_BACK), taken_at=5.0, stable=False)
+    result = judge(held(("full", full(shaky), GUARD_MS)))
+    assert "unstable" in result.tokens
+    assert "mid_read_incomplete" not in result.tokens
+
+
+def test_a_complete_mid_poll_is_not_incomplete() -> None:
+    mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
+    assert judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000))).proven
+
+
+def test_a_named_change_outside_the_scope_document_is_not_seen() -> None:
+    """[V2.205] (DW-02), RECORDED LIMIT: step 4 judges named changes inside the scope Document
+    and window or dialog facts only; a new named element under the window but outside the
+    Document (browser chrome) does not change the verdict."""
+    chrome = ("chrome", "Text", "Download finished", (7, 95), None)
+    after = build([*page(BUBBLE, hint=HINT_BACK), chrome], taken_at=5.0)
+    mid = build([*page(BUBBLE, hint=HINT_BACK), chrome], taken_at=1.0)
+    assert judge(hold_on(after, ("poll", poll_tier(mid), 1000))).proven
+    assert judge(hold_on(AFTER)) == judge(hold_on(after))
 
 
 # ---- O2: the evidence rule -----------------------------------------------------------------
@@ -791,7 +936,10 @@ def test_an_unnamed_separator_group_around_the_bubbles_group_is_not_proven() -> 
     )
     result = judge_on(BEFORE, build(page(wrapped, hint=HINT_BACK), taken_at=5.0))
     assert result == SendVerdict(
-        proven=False, tokens=("container_not_in_before",), evidence=((7, 31),)
+        proven=False,
+        tokens=("container_not_in_before",),
+        evidence=((7, 31),),
+        final_tokens=("container_not_in_before",),
     )
 
 
@@ -801,6 +949,8 @@ def test_a_thread_container_gone_on_a_mid_hold_read_is_not_proven() -> None:
     result = judge(hold_on(AFTER, ("poll", poll_tier(mid), 1000)))
     assert not result.proven
     assert "container_gone" in result.tokens
+    assert "container_gone" in result.mid_tokens  # [V2.196] (3): from the mid-hold read
+    assert "container_gone" not in result.final_tokens
 
 
 def test_a_container_outside_the_recorded_landmark_is_not_proven() -> None:
@@ -841,11 +991,45 @@ def test_extra_effects_on_a_mid_hold_full_read_count() -> None:
     assert result.tokens == ("extra_effect",)
 
 
+BANNER: tuple[Row, ...] = (("banner", "Text", "Sending failed", (7, 71), "main"),)
+
+
+@pytest.mark.parametrize(
+    ("on_mid", "on_final", "mid_tokens", "final_tokens"),
+    [
+        (True, False, ("extra_effect",), ()),
+        (False, True, (), ("extra_effect",)),
+        (True, True, ("extra_effect",), ("extra_effect",)),
+    ],
+    ids=["mid_only", "final_only", "both"],
+)
+def test_an_extra_effect_says_whether_a_mid_hold_read_or_the_final_read_saw_it(
+    on_mid: bool, on_final: bool, mid_tokens: tuple[str, ...], final_tokens: tuple[str, ...]
+) -> None:
+    """[V2.196] (3): an extra effect on a mid-hold read is counted apart from one on the final
+    read; the verdict returns where each token came from."""
+    mid = build(page(BUBBLE, BANNER if on_mid else (), hint=HINT_BACK), taken_at=1.0)
+    after = build(page(BUBBLE, BANNER if on_final else (), hint=HINT_BACK), taken_at=5.0)
+    result = judge(hold_on(after, ("poll", poll_tier(mid), 1000)))
+    assert result.tokens == ("extra_effect",)
+    assert (result.mid_tokens, result.final_tokens) == (mid_tokens, final_tokens)
+
+
+def test_each_read_tokens_come_from_their_read_and_the_holds_from_the_end() -> None:
+    """A token of a check run on every read comes from the read that gave it; a token of the
+    hold as a whole (`hold_short`, the composer, the evidence) comes from the end."""
+    other = dataclasses.replace(AFTER, taken_at=1.0, hwnd=0x20)
+    result = judge(held(("poll", poll_tier(other), 1000), ("full", full(AFTER), GUARD_MS - 1)))
+    assert result.mid_tokens == ("window_changed", "mid_read_incomplete")  # [V2.205] DW-01
+    assert result.final_tokens == ("hold_short",)
+    assert set(result.tokens) == {"window_changed", "mid_read_incomplete", "hold_short"}
+
+
 def test_a_placeholder_on_a_poll_read_is_exempt_only_when_the_final_value_is_raw_empty() -> None:
     mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
     hold = hold_on(AFTER, ("poll", poll_tier(mid), 1000))
     assert judge(hold).proven
-    spaces = RawValueRead(raw_empty=False, fact=ValueFact(filled=False, digest="e"))
+    spaces = on_field(False, ValueFact(filled=False, digest="e"))
     assert "extra_effect" in judge(hold, raw=spaces).tokens
 
 
@@ -860,6 +1044,8 @@ def test_a_window_fact_on_a_mid_hold_full_read_is_not_proven() -> None:
     mid = full(dataclasses.replace(AFTER, taken_at=1.0), windows=(16, 17))
     result = judge(hold_on(AFTER, ("full", mid, 1500)))
     assert "windows_changed" in result.tokens
+    assert result.mid_tokens == ("windows_changed",)  # [V2.196] (3): from the mid-hold read
+    assert "windows_changed" not in result.final_tokens
 
 
 def test_another_window_on_any_read_is_not_proven() -> None:
@@ -890,7 +1076,9 @@ def test_an_unstable_or_still_changing_final_read_is_not_proven(stable: bool, st
 def test_a_hold_that_did_not_reach_the_guard_is_not_proven() -> None:
     """#556 review: `timed_out` is always True on a held watch; the final read's time decides."""
     result = judge(held(("full", full(AFTER), GUARD_MS - 1)))
-    assert result == SendVerdict(proven=False, tokens=("hold_short",), evidence=((7, 31),))
+    assert result == SendVerdict(
+        proven=False, tokens=("hold_short",), evidence=((7, 31),), final_tokens=("hold_short",)
+    )
 
 
 @pytest.mark.parametrize(
@@ -930,6 +1118,35 @@ def test_an_unread_composer_value_is_composer_unreadable() -> None:
     assert "composer_unreadable" in result.tokens
 
 
+@pytest.mark.parametrize(
+    "identity",
+    [
+        {"runtime_id": (7, 80)},
+        {"role": "Document"},
+        {"name": "Message draft"},
+        {"role": None, "name": None, "runtime_id": None},
+    ],
+    ids=["another_runtime_id", "another_role", "another_name", "no_identity"],
+)
+def test_a_value_read_on_another_identity_is_unread(identity: dict[str, object]) -> None:
+    """[V2.196] (3), as SV-09 for pattern reads: a value read whose RuntimeId, role or name is
+    not the sent field's on the final read (or that carries none) is judged as an unread one:
+    `composer_unreadable`, and the composer's placeholder exempt on no read."""
+    other = dataclasses.replace(EMPTIED, **identity)  # type: ignore[arg-type]  # the fields
+    mid = build(page(BUBBLE, hint=HINT_BACK), taken_at=1.0)
+    for hold in (hold_on(AFTER), hold_on(AFTER, ("poll", poll_tier(mid), 1000))):
+        assert judge(hold).proven
+        result = judge(hold, raw=other)
+        assert result == judge(hold, raw=RawValueRead(None, None))
+        assert "composer_unreadable" in result.tokens
+
+
+def test_a_value_read_on_a_field_listed_twice_is_unread() -> None:
+    twice = build([*page(BUBBLE, hint=HINT_BACK), ("edit3", "Edit", "Message", FIELD, "region")])
+    result = judge(hold_on(dataclasses.replace(twice, taken_at=5.0)))
+    assert "composer_unreadable" in result.tokens
+
+
 def test_a_composer_gone_from_the_final_read_is_composer_unreadable() -> None:
     send = ("send", "Button", "Send", (7, 11), "region")
     after = build([*NAV, *THREAD, *BUBBLE, REGION, send], taken_at=5.0)
@@ -937,8 +1154,8 @@ def test_a_composer_gone_from_the_final_read_is_composer_unreadable() -> None:
     assert result.tokens == ("composer_unreadable", "composer_gone")
 
 
-SPACES = RawValueRead(raw_empty=False, fact=ValueFact(filled=False, digest="e"))
-FILLED = RawValueRead(raw_empty=False, fact=ValueFact(filled=True, digest="f"))
+SPACES = on_field(False, ValueFact(filled=False, digest="e"))
+FILLED = on_field(False, ValueFact(filled=True, digest="f"))
 ZWSP_BUBBLE: tuple[Row, ...] = (
     ("b4", "Group", "", (7, 32), "thread"),
     ("t4", "Text", "ok thanks\u200b", (7, 33), "b4"),
@@ -1044,10 +1261,11 @@ def test_every_token_the_verdict_returns_is_closed() -> None:
 
 def test_the_strict_marks_moved_to_the_live_builder_and_step_4_is_not_ready() -> None:
     """4c.4d3 (O15, [V2.103] Q9): the strict tier is built; the one step 4 mark left is the 4c.5
-    live step 4 port builder's, which keeps `ready(4)` False."""
+    live step 4 port builder's, which keeps `ready(4)` False. `ready` runs first: it imports every
+    loop2 module, and each import registers its marks, so `PENDING` is complete when read."""
+    assert ready(4) is False
     assert not {"steerai.loop2.claims.check_strict", "steerai.loop2.claims.strict_reason"} & PENDING
     assert "steerai.loop2.live_world.step4_ports" in PENDING
-    assert ready(4) is False
 
 
 def _calls(path: Path, name: str) -> list[str]:
@@ -1119,6 +1337,92 @@ def test_a_guard_below_the_watchs_own_guard_is_a_wiring_fault() -> None:
             guard_ms=GUARD_MS - 1000,
             acted=SEND,
         )
+
+
+def test_a_guard_one_below_the_watchs_own_guard_is_a_wiring_fault() -> None:
+    """SV-06 at its boundary (tester A14): `MIN_GUARD_MS - 1` raises, `MIN_GUARD_MS` judges."""
+    hold = hold_on(AFTER)
+    kw = {"sent": SENT, "span": SPAN, "scope_document": (7, 1), "raw": EMPTIED, "acted": SEND}
+    patterns = identified(clear((7, 31)), AFTER)
+    with pytest.raises(ValueError, match="guard"):
+        send_verdict(RECORD, hold, patterns=patterns, guard_ms=GUARD_MS - 1, **kw)  # type: ignore[arg-type]  # the verdict's own keywords
+    assert send_verdict(RECORD, hold, patterns=patterns, guard_ms=GUARD_MS, **kw).proven  # type: ignore[arg-type]  # the verdict's own keywords
+
+
+def test_an_unread_raw_value_never_exempts_the_composer() -> None:
+    """[V2.172] (1) (tester A23): only a raw-empty value read lets the composer's placeholder
+    through; unread, the placeholder back on the final read is an extra effect."""
+    result = judge(hold_on(AFTER), raw=RawValueRead(None, None))
+    assert "extra_effect" in result.tokens
+    assert "extra_effect" not in judge(hold_on(AFTER)).tokens
+
+
+def test_a_value_read_whose_name_differs_only_once_folded_is_unread() -> None:
+    """[V2.196] (3) (tester A11): the identity check compares the raw name exactly, as the
+    snapshot holds it; a name equal only after folding is another read."""
+    folded = dataclasses.replace(EMPTIED, name="MESSAGE\u200b")
+    assert "composer_unreadable" in judge(hold_on(AFTER), raw=folded).tokens
+
+
+def test_a_token_seen_on_two_mid_reads_or_twice_on_the_final_is_filed_once() -> None:
+    """[V2.196] (3) (tester A19, A20): each origin lists a token once."""
+    banner = build(page(BUBBLE, BANNER, hint=HINT_BACK), taken_at=1.0)
+    again = dataclasses.replace(banner, taken_at=2.0)
+    hold = hold_on(AFTER, ("poll", poll_tier(banner), 1000), ("poll", poll_tier(again), 2000))
+    assert judge(hold).mid_tokens == ("extra_effect",)
+    other = dataclasses.replace(AFTER, hwnd=0x20)
+    final = judge(held(("full", full(other), GUARD_MS)))
+    assert final.final_tokens.count("window_changed") == 1
+
+
+def test_a_verdict_with_no_scope_document_is_filed_final() -> None:
+    """(tester A30): `no_scope` is the final read's."""
+    paned = build([(*r[:1], "Pane", *r[2:]) if r[1] == "Document" else r for r in page(BUBBLE)])
+    hold = held(("full", full(dataclasses.replace(paned, taken_at=5.0)), GUARD_MS))
+    result = send_verdict(
+        RECORD,
+        hold,
+        sent=SENT,
+        span=SPAN,
+        scope_document=None,
+        patterns={},
+        raw=EMPTIED,
+        guard_ms=GUARD_MS,
+        acted=SEND,
+    )
+    assert (result.tokens, result.final_tokens, result.mid_tokens) == (("no_scope",),) * 2 + ((),)
+
+
+def _secure(final: Snapshot, how: str) -> Snapshot:
+    if how == "flag":
+        elements = [dataclasses.replace(e, secure=e.runtime_id == FIELD) for e in final.elements]
+        return dataclasses.replace(final, elements=elements)
+    field = next(e for e in final.elements if e.runtime_id == FIELD)
+    return dataclasses.replace(final, unread_secure=frozenset({field.id}))
+
+
+@pytest.mark.parametrize("how", ["flag", "unread_secure"])
+def test_the_judge_never_reads_the_value_of_a_secure_field(how: str) -> None:
+    """[V2.172] (2) (tester A12): no value read is ever made on a secure field, or on one whose
+    secure flag was not read; the verdict then has the composer unread."""
+
+    def never(_element: Element) -> RawValueRead:
+        raise AssertionError("a value read on a secure field")
+
+    hold = hold_on(_secure(AFTER, how))
+    judged = judge_send(
+        RECORD,
+        hold,
+        sent=SENT,
+        span=SPAN,
+        acted=SEND,
+        scope_document=(7, 1),
+        read_raw_value=never,
+        read_pattern_facts=lambda _element: None,
+        interrupted=lambda: None,
+    )
+    assert judged.raw == RawValueRead(None, None)
+    assert "composer_unreadable" in judged.verdict.tokens
 
 
 # ---- [V2.188] SV-07, SV-08: the exemption is by id, role and folded name ----------------------
@@ -1203,7 +1507,10 @@ def test_two_outermost_evidence_elements_of_different_roles_are_a_duplicate() ->
     after = build(page(copies, hint=HINT_BACK), taken_at=5.0)
     result = judge(hold_on(after), patterns=clear((7, 30), (7, 33)))
     assert result == SendVerdict(
-        proven=False, tokens=("duplicate_effect",), evidence=((7, 30), (7, 33))
+        proven=False,
+        tokens=("duplicate_effect",),
+        evidence=((7, 30), (7, 33)),
+        final_tokens=("duplicate_effect",),
     )
 
 

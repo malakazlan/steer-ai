@@ -162,7 +162,8 @@ class Gate:
     patterns: dict[tuple[int, ...], PatternRead | None] = field(default_factory=dict)
     """[V2.171] Q-B: each element's pattern read, by RuntimeId (missing: unread)."""
     raw_values: dict[tuple[int, ...], RawValueRead] = field(default_factory=dict)
-    """[V2.172] (2): each field's raw value read, by RuntimeId (missing: unread)."""
+    """[V2.172] (2): each field's raw value read, by RuntimeId (missing: unread); one scripted
+    with no identity is read on the element asked for ([V2.196] (3))."""
     kill_on: str | None = None
     """Packet E5: the person's kill arrives at this point (`goal_check`, `keys`, `write`,
     `acting`, `act`, `watch`, `raw`, `pattern`): from then on `interrupted` reads `killed`; at
@@ -273,7 +274,13 @@ class Gate:
         if self.kill_on == "raw":
             self.killed = True
             raise PortInterrupted("killed")
-        return self.raw_values.get(element.runtime_id, RawValueRead(None, None))
+        read = self.raw_values.get(element.runtime_id, RawValueRead(None, None))
+        if read.raw_empty is None or read.runtime_id is not None:
+            return read  # unread, or read on the identity the test scripts
+        # [V2.196] (3): read in the same call as the element's own identity, as the live port
+        return dataclasses.replace(
+            read, role=element.role, name=element.name, runtime_id=element.runtime_id
+        )
 
     def full(self) -> Ports:
         """The world's ports with these step 4 ports, and the kill of `kill_on`."""

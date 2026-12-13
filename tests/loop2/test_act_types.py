@@ -9,7 +9,16 @@ import pytest
 
 from steerai.action.dispositions import Delivery
 from steerai.loop2 import act_types
-from steerai.loop2.act_types import AimToken, Intent, Rung, RungOutcome, RungRecord
+from steerai.loop2.act_types import (
+    SENT_OUTCOMES,
+    AimToken,
+    ExpandState,
+    Intent,
+    PatternName,
+    Rung,
+    RungOutcome,
+    RungRecord,
+)
 from steerai.orchestrator.contracts import Risk
 from steerai.world.effects import EffectClass, Token, Unread
 
@@ -30,6 +39,7 @@ SOURCE = Path(act_types.__file__).read_text(encoding="utf-8")
             RungOutcome,
             (
                 "verified",
+                "already",
                 "read_false",
                 "read_unread",
                 "no_effect",
@@ -41,6 +51,11 @@ SOURCE = Path(act_types.__file__).read_text(encoding="utf-8")
                 "stopped",
             ),
         ),
+        (
+            PatternName,
+            ("invoke", "toggle", "selection_item", "expand_collapse", "range_value", "value"),
+        ),
+        (ExpandState, ("collapsed", "expanded", "partial", "leaf")),
     ],
 )
 def test_closed_sets_hold_exactly_the_design_members(
@@ -48,6 +63,14 @@ def test_closed_sets_hold_exactly_the_design_members(
 ) -> None:
     assert typing.get_origin(alias) is typing.Literal
     assert typing.get_args(alias) == members
+
+
+def test_sent_outcomes_are_the_records_that_reached_the_screen() -> None:
+    assert (
+        frozenset({"verified", "read_false", "read_unread", "no_effect", "effect", "uncertain"})
+        == SENT_OUTCOMES
+    )
+    assert set(typing.get_args(RungOutcome)) >= SENT_OUTCOMES
 
 
 def test_rung_record_fields_are_exact_and_typed() -> None:
@@ -136,11 +159,11 @@ def test_no_app_host_or_browser_literal_in_act_types() -> None:
 
 
 def test_nothing_else_in_loop2_imports_act_types_yet() -> None:
-    """Steps 3 and 4 cannot change: no loop2 module but this one refers to it until 5.1. The
+    """Steps 3 and 4 cannot change: no loop2 module but the ladder (5.1) refers to it. The
     one exception is `ready()`'s stub-registry import, which #355 requires of every module."""
     users = []
     for path in sorted(LOOP2.rglob("*.py")):
-        if path.name in ("act_types.py", "__init__.py"):
+        if path.name in ("act_types.py", "ladder.py", "__init__.py"):
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names: list[str] = []

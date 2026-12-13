@@ -220,7 +220,12 @@ def unread(rid: R, prop: str) -> PatternRead:
     )
 
 
-EMPTY_RAW = RawValueRead(raw_empty=True, fact=ValueFact(filled=False, digest="d0"))
+def on_edit(raw_empty: bool, fact: ValueFact) -> RawValueRead:
+    """[V2.196] (3): a value read of the composer, carrying its identity."""
+    return RawValueRead(raw_empty, fact, role="Edit", name="Write a message", runtime_id=EDIT)
+
+
+EMPTY_RAW = on_edit(True, ValueFact(filled=False, digest="d0"))
 Patterns = Mapping[R, PatternRead | None]
 
 
@@ -546,12 +551,12 @@ for _i, _name in enumerate(["poll0", "full1", "poll2", "full3_final"]):
 REFUSE["composer_holds_span"] = lambda: simple(
     page(OLD_GROUPS),
     page(OLD_GROUPS, BUBBLE),
-    raw=RawValueRead(False, ValueFact(filled=True, digest="x")),
+    raw=on_edit(False, ValueFact(filled=True, digest="x")),
 )
 REFUSE["composer_holds_newline"] = lambda: simple(
     page(OLD_GROUPS),
     page(OLD_GROUPS, BUBBLE),
-    raw=RawValueRead(False, ValueFact(filled=False, digest="nl")),
+    raw=on_edit(False, ValueFact(filled=False, digest="nl")),
 )
 REFUSE["composer_unread"] = lambda: simple(
     page(OLD_GROUPS), page(OLD_GROUPS, BUBBLE), raw=RawValueRead(None, None)

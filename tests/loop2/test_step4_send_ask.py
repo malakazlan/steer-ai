@@ -459,6 +459,7 @@ def test_a_decision_id_the_ledger_holds_ends_decision_id_reused(
     assert gate.asks == []
 
 
+@pytest.mark.usefixtures("injects_fault")
 def test_a_yes_that_cannot_be_spent_ends_gate_internal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

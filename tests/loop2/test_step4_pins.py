@@ -28,8 +28,9 @@ def _sha(text: str) -> str:
 # s4-1: nothing ran on it.
 SYSTEM_RULES_S4 = "88ca8ed106f6586703c1502cc7215d76e88cebcebd70d86ef435d6683e701c78"
 # Guards the step 4 audit rules (audit-s4-1); a change needs a new version. Re-pinned in 4c.4d3
-# for the strict send verdict's line ([V2.172] (5)); still s4-1: nothing ran on it.
-AUDIT_RULES_S4 = "40df3f2de4930ddb2fb1b13e89dce61a907c31c39304803f686539623766ed30"
+# for the strict send verdict's line ([V2.172] (5)), and for its wording under [V2.196] (1) and
+# [V2.205] (DW-02); still s4-1: nothing ran on it.
+AUDIT_RULES_S4 = "0a7a252f719b19a65faa0ef15c7af7064b7029771292a1ad36d3c2bcd4100748"
 # Guards the step 4 Decision schema of the first and of a later turn as the prompt shows it.
 SCHEMA_FIRST_S4 = "e2d05d9a386cfe63363265f9069d5d4cad85fbc15569500f291e64cef6a60ffe"
 SCHEMA_LATER_S4 = "f686abd0698f272274be23a00f875c92fc9bcc7dbd9b71385243cb1c73b1541b"
@@ -49,6 +50,26 @@ def test_the_step_4_decide_schema_of_the_first_and_of_a_later_turn_are_pinned() 
     first = json.dumps(controller._prompt_schema(first_turn=True, step=4), sort_keys=True)
     later = json.dumps(controller._prompt_schema(first_turn=False, step=4), sort_keys=True)
     assert (_sha(first), _sha(later)) == (SCHEMA_FIRST_S4, SCHEMA_LATER_S4)
+
+
+SEND_VERDICT_LINE = (
+    "- sent_text:appeared (proven=send_verdict): after the person said yes and the text was "
+    "sent, code watched the page until the end of its hold and saw the text appear as new plain "
+    "text where earlier messages were, no other named element inside the page's document appear "
+    "or change, and the field left empty; it shows the text appeared on the page, not that anyone "
+    "received it.\n"
+)
+"""[V2.196] (1): the legend line of a send proven by the verdict, in the ruling's words: no
+number (the hold's length is provisional) and no promise beyond what the rule sees (unnamed and
+vanished elements are not seen); [V2.205] (DW-02): named changes are judged inside the page's
+document only (the recorded limit)."""
+
+
+def test_the_send_verdict_legend_line_is_the_ruled_wording_and_step_4s_alone() -> None:
+    assert controller.AUDIT_RULES_S4.count(SEND_VERDICT_LINE) == 1
+    for overclaim in ("five seconds", "nothing else on the page"):
+        assert overclaim not in controller.AUDIT_RULES_S4
+    assert "sent_text:appeared" not in controller.AUDIT_RULES
 
 
 def test_the_step_4_rules_state_the_search_line_once() -> None:
