@@ -27,6 +27,7 @@ from tests.action.test_physical import (  # noqa: F401 - fast_clock is a fixture
 )
 from tests.action.test_physical_tree import ITEM_ID, OPEN_BOX, _tree
 
+pytestmark = pytest.mark.usefixtures("fast_clock")
 AT = (20, 15)
 """Inside BOX (10, 10, 110, 50), away from its centre (60, 30)."""
 
@@ -71,7 +72,7 @@ def test_physical_at_without_hit_check_raises() -> None:
         PhysicalAction(verb="click", element_id=1, at=AT)
 
 
-def test_physical_at_without_hit_check_raises_when_run(fast_clock: Any) -> None:
+def test_physical_at_without_hit_check_raises_when_run() -> None:
     """A frozen action forced past `__post_init__` is refused by the executor too."""
     action = _click()
     object.__setattr__(action, "hit_check", None)
@@ -97,7 +98,7 @@ def test_at_defaults_to_none() -> None:
 # ---- the click ---------------------------------------------------------------------------------
 
 
-def test_click_at_lands_on_the_point_not_the_centre(fast_clock: Any) -> None:
+def test_click_at_lands_on_the_point_not_the_centre() -> None:
     inputs = FakeInput()
     check = Checker()
     result = _executor(inputs).execute(_click(check=check), _snapshot(FakeHandle()))
@@ -108,7 +109,7 @@ def test_click_at_lands_on_the_point_not_the_centre(fast_clock: Any) -> None:
     assert result.evidence["clicked_at"] == list(AT)
 
 
-def test_click_at_checks_and_clicks_the_cursors_actual_position(fast_clock: Any) -> None:
+def test_click_at_checks_and_clicks_the_cursors_actual_position() -> None:
     inputs = FakeInput(cursor_override=(21, 16))
     check = Checker()
     _executor(inputs).execute(_click(check=check), _snapshot(FakeHandle()))
@@ -116,7 +117,7 @@ def test_click_at_checks_and_clicks_the_cursors_actual_position(fast_clock: Any)
     assert inputs.clicks == [(21, 16)]
 
 
-def test_click_at_on_a_descendant_runs_the_check_with_that_hit(fast_clock: Any) -> None:
+def test_click_at_on_a_descendant_runs_the_check_with_that_hit() -> None:
     inputs = FakeInput(hits=[CHILD_ID])
     check = Checker()
     _executor(inputs).execute(_click(check=check), _snapshot(FakeHandle()))
@@ -125,7 +126,7 @@ def test_click_at_on_a_descendant_runs_the_check_with_that_hit(fast_clock: Any) 
 
 
 @pytest.mark.parametrize("refuse_on", [1, 2])
-def test_a_point_that_fails_the_hit_check_sends_nothing(fast_clock: Any, refuse_on: int) -> None:
+def test_a_point_that_fails_the_hit_check_sends_nothing(refuse_on: int) -> None:
     inputs = FakeInput()
     result = _executor(inputs).execute(
         _click(check=Checker(refuse_on=refuse_on)), _snapshot(FakeHandle())
@@ -137,7 +138,7 @@ def test_a_point_that_fails_the_hit_check_sends_nothing(fast_clock: Any, refuse_
     assert result.evidence["detail"] == "click_hit_refused"
 
 
-def test_click_at_in_another_window_at_the_cursor_is_refused(fast_clock: Any) -> None:
+def test_click_at_in_another_window_at_the_cursor_is_refused() -> None:
     inputs = FakeInput()
 
     def covered(x: int, y: int) -> None:
@@ -151,7 +152,7 @@ def test_click_at_in_another_window_at_the_cursor_is_refused(fast_clock: Any) ->
 
 
 @pytest.mark.parametrize("at", [(9, 15), (110, 15), (20, 50), (200, 200)])
-def test_a_point_outside_the_visible_part_is_clipped(fast_clock: Any, at: tuple[int, int]) -> None:
+def test_a_point_outside_the_visible_part_is_clipped(at: tuple[int, int]) -> None:
     inputs = FakeInput()
     check = Checker()
     result = _executor(inputs).execute(_click(at=at, check=check), _snapshot(FakeHandle()))
@@ -161,7 +162,7 @@ def test_a_point_outside_the_visible_part_is_clipped(fast_clock: Any, at: tuple[
     assert result.evidence["detail"] == "clipped"
 
 
-def test_a_point_outside_the_window_is_clipped(fast_clock: Any) -> None:
+def test_a_point_outside_the_window_is_clipped() -> None:
     inputs = FakeInput(window_box=(0, 0, 60, 800))
     result = _executor(inputs).execute(_click(at=(80, 30)), _snapshot(FakeHandle()))
     assert inputs.moves == []
@@ -177,7 +178,7 @@ def test_a_point_outside_the_window_is_clipped(fast_clock: Any) -> None:
     ],
 )
 def test_physical_at_refuses_target_moved_when_rectangle_changed(
-    fast_clock: Any, second: tuple[int, int, int, int]
+    second: tuple[int, int, int, int],
 ) -> None:
     inputs = FakeInput()
     result = _executor(inputs).execute(
@@ -190,7 +191,7 @@ def test_physical_at_refuses_target_moved_when_rectangle_changed(
     assert result.evidence["detail"] == "target_moved"
 
 
-def test_click_at_refuses_when_the_point_left_the_visible_part(fast_clock: Any) -> None:
+def test_click_at_refuses_when_the_point_left_the_visible_part() -> None:
     """Same rectangle, but the window shrank between admission and the last look."""
     inputs = FakeInput()
 
@@ -204,7 +205,7 @@ def test_click_at_refuses_when_the_point_left_the_visible_part(fast_clock: Any) 
     assert result.evidence["detail"] == "target_moved"
 
 
-def test_click_at_on_a_tree_item_ignores_the_own_row_aim(fast_clock: Any) -> None:
+def test_click_at_on_a_tree_item_ignores_the_own_row_aim() -> None:
     """A chosen point replaces v1's aim; on an open tree item that point may be anywhere the
     caller's check accepts, even below the own row v1 would aim at."""
     snapshot = _tree(OPEN_BOX)

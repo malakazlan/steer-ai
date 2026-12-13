@@ -29,6 +29,7 @@ from tests.action.test_physical import (  # noqa: F401 - fast_clock is a fixture
 )
 from tests.action.test_physical_tree import ITEM_ID, OPEN_BOX, _tree
 
+pytestmark = pytest.mark.usefixtures("fast_clock")
 GOLDEN = Path(__file__).with_name("physical_v1_golden.json")
 
 
@@ -172,7 +173,7 @@ def trace(name: str) -> list[list[Any]]:
 
 
 @pytest.mark.parametrize("name", sorted(CASES))
-def test_physical_action_without_at_is_v1_path(fast_clock: Any, name: str) -> None:  # noqa: F811
+def test_physical_action_without_at_is_v1_path(name: str) -> None:
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
     assert json.loads(json.dumps(trace(name))) == golden[name]
 
