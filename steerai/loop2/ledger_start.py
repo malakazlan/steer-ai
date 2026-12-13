@@ -6,9 +6,11 @@ a test built the run with its own (`LedgerStart.root`; no flag, no variable and 
 it). [V2.195]: the profile's folder is the known-folder read WITH the default-path flag
 (`steerai.platform.known_folder`), and the default root exists only when three reads name the
 same physical folder: that read, the same call with no flag, and the LOCALAPPDATA variable when
-it is set (unset is no disagreement; set but empty or relative is). Any disagreement, or a failed
-read, refuses `ledger_root_unset`: the process's environment, or a redirection of the folder,
-differs from the profile's default, and step 4 does not start there. That the flagged read
+it is set (unset is no disagreement; set but empty or relative is). Reads that disagree, a read
+that comes back empty, or a comparison of them that cannot be made refuse `ledger_root_unset`:
+the process's environment, or a redirection of the folder, differs from the profile's default,
+and step 4 does not start there. An OSError raised by any of the three reads is
+`wal_unavailable` ([V2.209] (4)). That the flagged read
 ignores the environment is measured (the call with no flag follows USERPROFILE), not
 documented: see `known_folder`. The reads sit behind `READS` so the tests fake them. The codec
 is the ledger's default, DPAPI: nothing here can choose another (G1). The marker for the final
@@ -19,9 +21,10 @@ resolution included, is `wal_unavailable` with its context dropped ([V2.191] (2)
 A start that cannot go is a `LedgerStartError`, a blocked start whose message is its closed
 token: `unsettled_action` with the refusal's verb (a closed set: replay checks it); the
 ledger's own `WalError` token (its detail can quote an OS error naming the file, so only the
-token is kept); `ledger_root_unset` when the reads of the default root disagree or fail. The
-refusal's role is not written: the ledger accepts any short text there (wal.py `_written`), so
-it is not closed at its source.
+token is kept); `ledger_root_unset` when the reads of the default root disagree or come back
+empty. The refusal's role is not written ([V2.191] (3)): a final line carries no role; the
+ledger refuses a role outside the closed set where it is written and replays one as `unlisted`
+([V2.209] (1)); the operator's listing shows the role.
 """
 
 from __future__ import annotations
@@ -40,7 +43,8 @@ from steerai.loop2.wal import V2Ledger, WalError, WalToken
 from steerai.platform import known_folder
 
 LEDGER_DIRS: Final = ("steer", "v2ledger")
-"""[V2.103] Q3: the default root, under LOCALAPPDATA."""
+"""[V2.103] Q3, [V2.195]: the default root, under the profile's local application data folder as
+the known-folder call reads it with the default-path flag."""
 LedgerRoot = Literal["default", "override"]
 """[V2.180] Q6, [V2.181] (4): the ledger root on step 4's final line, never its path."""
 StartToken = Literal["unsettled_action", "ledger_root_unset", WalToken]
@@ -146,10 +150,10 @@ def marker_of(root: Path) -> LedgerRoot:
 def open_ledger(task_id: str, seam: LedgerStart) -> OpenedLedger:
     """Start the task's ledger on the calling (loop) thread ([V2.92] W4): the ledger and the
     marker of the root it opened, or `LedgerStartError`."""
-    root = seam.root if seam.root is not None else default_root()
-    if root is None:
-        raise LedgerStartError("ledger_root_unset", marker="default")
-    try:
+    try:  # the default root's reads included (#572)
+        root = seam.root if seam.root is not None else default_root()
+        if root is None:
+            raise LedgerStartError("ledger_root_unset", marker="default")
         return _open(root, task_id)
     except OSError:  # [V2.191] (2): the error's text can name a path; only the token goes on
         given: LedgerRoot = "default" if seam.root is None else "override"
