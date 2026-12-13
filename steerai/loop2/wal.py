@@ -91,7 +91,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Final, Literal, get_args
 
 from steerai.errors import ErrorCode, SteerError
@@ -749,7 +749,7 @@ def _drive_remote(drive: str) -> bool:
     return int(kernel32.GetDriveTypeW(drive + "\\")) == DRIVE_REMOTE
 
 
-def _check_root(root: Path) -> None:
+def _check_root(root: PurePath) -> None:
     """LS-15: an absolute local root only. A drive- or root-relative path is
     `wal_unavailable`; a UNC path or a mapped network drive is `ledger_root_remote`."""
     if not root.is_absolute():

@@ -15,7 +15,8 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+from types import SimpleNamespace
 
 import pytest
 
@@ -435,11 +436,40 @@ def test_a_root_on_a_network_share_is_refused(remote: str) -> None:
     assert refused.value.token == "ledger_root_remote"  # noqa: S105 - a closed token
 
 
+@pytest.mark.windows
 def test_a_mapped_network_drive_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows only: off Windows `tmp_path` has no drive letter, so no drive type is read."""
     monkeypatch.setattr(wal, "_drive_remote", lambda _drive: True)
     with pytest.raises(WalError, match="ledger_root_remote"):
         start(tmp_path, "t-1", codec=FAKE)
     assert not ledger_path(tmp_path, "t-1").exists()
+
+
+@pytest.mark.parametrize(("remote", "token"), [(True, "ledger_root_remote"), (False, None)])
+def test_a_drive_letter_root_asks_the_drive_reader(
+    remote: bool, token: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pure, on every platform: a drive-letter root is refused exactly when its reader says remote."""
+    asked: list[str] = []
+
+    def reader(drive: str) -> bool:
+        asked.append(drive)
+        return remote
+
+    monkeypatch.setattr(wal, "_drive_remote", reader)
+    if token is None:
+        wal._check_root(PureWindowsPath("Z:\\steer"))
+    else:
+        with pytest.raises(WalError) as refused:
+            wal._check_root(PureWindowsPath("Z:\\steer"))
+        assert refused.value.token == token
+    assert asked == ["Z:"]
+
+
+def test_off_windows_no_drive_reads_as_remote(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Off Windows the drive reader is defined: never remote, and no Windows call is made."""
+    monkeypatch.setattr(wal, "sys", SimpleNamespace(platform="linux"))
+    assert wal._drive_remote("Z:") is False
 
 
 @pytest.mark.parametrize("relative", ["C:steer", "\\steer", "steer"])
