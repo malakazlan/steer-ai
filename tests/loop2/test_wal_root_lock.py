@@ -297,7 +297,7 @@ def _raising(error: BaseException) -> Callable[..., object]:
     return fail
 
 
-@pytest.mark.parametrize("where", ["_retired_path", "_others", "_replay", "_create"])
+@pytest.mark.parametrize("where", ["_damaged_marker_path", "_others", "_replay", "_create"])
 def test_an_os_error_anywhere_in_the_start_is_wal_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
 ) -> None:
@@ -347,13 +347,13 @@ def test_the_retired_check_runs_after_the_task_lock_is_taken(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[bool] = []
-    original = wal._retired_path
+    original = wal._damaged_marker_path
 
     def retired(root: Path, stem: str) -> Path:
         seen.append(_task_free(tmp_path, "t-1"))
         return original(root, stem)
 
-    monkeypatch.setattr(wal, "_retired_path", retired)
+    monkeypatch.setattr(wal, "_damaged_marker_path", retired)
     _open(tmp_path).close()
     assert seen == [False]
 
