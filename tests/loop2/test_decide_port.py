@@ -286,7 +286,7 @@ def test_the_wait_polls_at_fifty_milliseconds_by_default(monkeypatch: pytest.Mon
     calls = DecideCalls(
         held, interrupted=Never(), generations=TaskGenerations(), late_error=lambda _t: None
     )
-    calls.turn(lambda ask: ask([], []))
+    calls.turn(lambda ask: ask([], []), role="controller")
     # the Thread's own start handshake waits with no timeout; every timed wait is a poll
     waits = [t for event in _TimedEvent.made for t in event.timeouts if t is not None]
     assert waits
@@ -306,7 +306,7 @@ def test_a_kill_latched_before_the_ask_starts_no_call() -> None:
     before = generations.current()
     calls = _calls(call, lambda: "killed", generations)
     with pytest.raises(PortInterrupted) as err:
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
     assert err.value.token == "killed"  # noqa: S105 - an interrupt token, not a password
     assert err.value.sent is False  # #457 principal 2: nothing went out, no call to count
     assert started == []
@@ -327,7 +327,7 @@ def test_a_kill_latched_while_a_quick_call_ran_is_seen_before_its_reply_is_used(
 
     calls = _calls(call, lambda: latched[0] if latched else None)
     with pytest.raises(PortInterrupted) as err:
-        calls.turn(lambda ask: (ask([], []), ask([], [])))
+        calls.turn(lambda ask: (ask([], []), ask([], [])), role="controller")
     assert started == [1]
     assert err.value.sent is True  # #457 principal 2: the first request went out: a call
 
@@ -341,7 +341,7 @@ def test_any_worker_failure_is_raised_on_the_loop_thread_as_itself(error: BaseEx
         raise error
 
     with pytest.raises(type(error)) as err:
-        _calls(call).turn(lambda ask: ask([], []))
+        _calls(call).turn(lambda ask: ask([], []), role="controller")
     assert err.value is error
 
 
@@ -367,7 +367,7 @@ def test_an_abandoned_calls_late_error_is_logged_as_a_closed_token() -> None:
         late_error=sink,
     )
     with pytest.raises(PortInterrupted):
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
     assert late == []  # not yet: the call is still on the wire
     held.release.set()
     assert reported.wait(10)  # #346 (3): the sink's own Event, never a wall-clock poll
@@ -385,7 +385,7 @@ def test_an_unread_error_of_a_call_abandoned_after_it_ended_is_logged() -> None:
     late: list[str] = []
     calls = _calls(call, lambda: latched[0] if latched else None, late=late)
     with pytest.raises(PortInterrupted):
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
     assert late == ["late_keyerror"]
 
 
@@ -398,7 +398,7 @@ def test_the_call_runs_on_a_daemon_worker_and_its_text_comes_back() -> None:
         return _reply("answer")
 
     calls = _calls(call)
-    text, usage = calls.turn(lambda ask: ask(["rules"], ["screen"]))
+    text, usage = calls.turn(lambda ask: ask(["rules"], ["screen"]), role="controller")
     assert text == "answer"
     assert usage == _usage(PLAIN)
     assert len(seen) == 1
@@ -408,7 +408,7 @@ def test_the_call_runs_on_a_daemon_worker_and_its_text_comes_back() -> None:
 
 def test_the_turn_sums_usage_over_its_calls_repairs_included() -> None:
     calls = _calls(_serve(_reply(raw=WRITE_5M), _reply(raw=READ)))
-    _, usage = calls.turn(lambda ask: (ask([], []), ask([], [])))
+    _, usage = calls.turn(lambda ask: (ask([], []), ask([], [])), role="controller")
     assert usage == TokenUsage(
         input_tokens=26, output_tokens=8, cache_write_5m=8503, cache_write_1h=0, cache_read=8503
     )
@@ -416,21 +416,21 @@ def test_the_turn_sums_usage_over_its_calls_repairs_included() -> None:
 
 def test_one_call_with_no_usage_makes_the_turn_usage_none() -> None:
     calls = _calls(_serve(_reply(), Reply(text="x", stop_reason="end_turn", usage=None)))
-    _, usage = calls.turn(lambda ask: (ask([], []), ask([], [])))
+    _, usage = calls.turn(lambda ask: (ask([], []), ask([], [])), role="controller")
     assert usage is None
 
 
 def test_a_turn_starts_with_no_usage_from_the_last_one() -> None:
     calls = _calls(_serve(_reply(), _reply()))
-    calls.turn(lambda ask: ask([], []))
-    _, usage = calls.turn(lambda ask: ask([], []))
+    calls.turn(lambda ask: ask([], []), role="controller")
+    _, usage = calls.turn(lambda ask: ask([], []), role="controller")
     assert usage == _usage(PLAIN)
 
 
 def test_a_refusal_is_a_model_error() -> None:
     calls = _calls(_serve(Reply(text="", stop_reason="refusal", usage=_usage(PLAIN))))
     with pytest.raises(SteerError) as err:
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
     assert err.value.code is ErrorCode.MODEL_ERROR
     assert err.value.message == "refusal"
 
@@ -442,7 +442,7 @@ def test_the_workers_error_is_raised_on_the_loop_thread() -> None:
         raise failure
 
     with pytest.raises(SteerError) as err:
-        _calls(call).turn(lambda ask: ask([], []))
+        _calls(call).turn(lambda ask: ask([], []), role="controller")
     assert err.value is failure
 
 
@@ -484,7 +484,7 @@ def test_a_kill_during_the_call_abandons_the_wait() -> None:
     before = generations.current()
     calls = _calls(held, KillAfter(held), generations)
     with pytest.raises(PortInterrupted) as err:
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
     assert err.value.token == "killed"  # noqa: S105 - an interrupt token, not a password
     assert not held.returned.is_set()  # the wait ended while the call was still running
     assert generations.current() != before  # the abandoned call's result is stale from here
@@ -504,11 +504,11 @@ def test_a_result_returning_after_the_kill_never_reaches_a_turn() -> None:
 
     calls = _calls(provider, lambda: kill() if killing[0] else None)
     with pytest.raises(PortInterrupted):
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
     held.release.set()
     assert held.returned.wait(10)  # the late result has landed in the abandoned call's box
     killing[0] = False  # the next task: no kill
-    text, usage = calls.turn(lambda ask: ask([], []))
+    text, usage = calls.turn(lambda ask: ask([], []), role="controller")
     assert (text, usage) == ("fresh", _usage(READ))
 
 
@@ -518,7 +518,7 @@ def test_an_empty_token_is_still_a_kill() -> None:
     held = Held(_reply())
     calls = _calls(held, lambda: "" if held.started.is_set() else None)
     with pytest.raises(PortInterrupted):
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
     held.release.set()
 
 
@@ -531,7 +531,7 @@ def test_a_result_returning_after_a_new_task_started_is_discarded() -> None:
 
     calls = _calls(call, generations=generations)
     with pytest.raises(PortInterrupted) as err:
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
     assert err.value.token == "generation"  # noqa: S105 - an interrupt token, not a password
 
 
@@ -542,7 +542,7 @@ def test_the_wait_polls_interrupted_while_the_call_runs() -> None:
     done = threading.Event()
 
     def turn() -> None:
-        calls.turn(lambda ask: ask([], []))
+        calls.turn(lambda ask: ask([], []), role="controller")
         done.set()
 
     loop = threading.Thread(target=turn, daemon=True)
@@ -574,7 +574,7 @@ def test_the_worker_is_given_data_and_the_call_only(monkeypatch: pytest.MonkeyPa
     call = Held(_reply())
     call.release.set()
     calls = _calls(call, never, generations)
-    calls.turn(lambda ask: ask(["s"], ["b"]))
+    calls.turn(lambda ask: ask(["s"], ["b"]), role="controller")
     (args,) = started
     assert args[0] is call
     assert args[1:3] == (["s"], ["b"])
