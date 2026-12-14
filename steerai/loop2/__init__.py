@@ -17,6 +17,7 @@ def ready(step: int) -> bool:
         aim,
         ask_console,
         batch,
+        cache_watch,
         chain_eval,
         chain_eval_s4,
         chain_pages,

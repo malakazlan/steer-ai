@@ -3,7 +3,7 @@ child refused to start ([V2.62]/[V2.64]: `page_hidden`, `restore_failed`, `windo
 session, the price file, ...) dispatched nothing and never began, so it cannot be scored: it is
 an infrastructure void under its own reason with the refusal's detail, counted in the 1-in-10
 void limit and split by cause in the report, never under the gates that read a run's use
-(`cache_zero`, `large_listed`, `no_r2_dispatch`); and the final audit ([V2.64] One) is counted
+(`cache_recorded`, `large_listed`, `no_r2_dispatch`); and the final audit ([V2.64] One) is counted
 in the report."""
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ def test_a_refused_start_is_not_also_a_cache_failure() -> None:
     runs = [_ok(DONE, 1, "void", final=PAGE_HIDDEN, reason="start_refused:focus_lost:page_hidden"),
             _ok(DONE, 2), _ok(DONE, 3), _ok(DONE, 4)]  # fmt: skip
     summary = accept([DONE], runs, controls=(5, 5), runs_per_task=3, label="t")
-    assert summary.gates["cache_zero"] is True
+    assert summary.gates["cache_recorded"] is True
     assert summary.report["void_causes"] == {"start_refused:focus_lost:page_hidden": 1}
 
 

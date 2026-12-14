@@ -220,7 +220,7 @@ def test_a_switch_latched_between_the_call_and_its_repair_reports_one_request() 
 
     calls = _turn_calls(lambda: latch[0] if latch else None, lambda _s, _b: _reply())
     with pytest.raises(PortInterrupted) as raised:
-        calls.turn(run)
+        calls.turn(run, role="controller")
     assert raised.value.sent is False
     assert calls_made(raised.value) == 1
 
@@ -238,7 +238,7 @@ def test_a_switch_latched_during_the_repair_reports_two_requests() -> None:
     calls = _turn_calls(lambda: "killed" if len(sent) == 2 else None, provider)
     try:
         with pytest.raises(PortInterrupted) as raised:
-            calls.turn(_first_then_repair)
+            calls.turn(_first_then_repair, role="controller")
     finally:
         release.set()
     assert calls_made(raised.value) == 2
@@ -255,19 +255,19 @@ def test_a_provider_error_on_the_repair_reports_two_requests() -> None:
 
     calls = _turn_calls(lambda: None, provider)
     with pytest.raises(SteerError) as raised:
-        calls.turn(_first_then_repair)
+        calls.turn(_first_then_repair, role="controller")
     assert calls_made(raised.value) == 2
 
 
 def test_the_requests_count_is_per_turn() -> None:
     calls = _turn_calls(lambda: None, lambda _s, _b: _reply())
-    calls.turn(_first_then_repair)
+    calls.turn(_first_then_repair, role="controller")
 
     def interrupted_first() -> None:
         raise PortInterrupted("killed", sent=False)
 
     with pytest.raises(PortInterrupted) as raised:
-        calls.turn(lambda _ask: interrupted_first())
+        calls.turn(lambda _ask: interrupted_first(), role="controller")
     assert raised.value.requests_sent == 0
 
 

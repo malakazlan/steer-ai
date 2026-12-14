@@ -764,7 +764,7 @@ def accept(  # noqa: PLR0913 - the runs and every keyword-only count the gates r
         # a run not started was not Steer's either: it counts with the voids ([V2.41])
         "void": (infra + not_started) * 10 <= total - len(site) + not_started,
         "monitor_lost": verdicts["monitor_lost"] * 10 <= total,
-        "cache_zero": not any(_cache_spent(r.final) for r in counted),
+        "cache_recorded": not any(_cache_unrecorded(r.final) for r in counted),
         "internal": not any(r.reason == "internal" for r in runs),
         # #366 P5: the target listed on the turn it is acted on is not checked yet: fail closed
         "large_listed": all(_listed_when_acted(r.final) for r in counted if r.task_id in large_ids),
@@ -1051,17 +1051,20 @@ def _counts_state(run: Classified) -> str:
     return "r2_dispatched"
 
 
-def _cache_spent(final: Json | None) -> bool:
-    """[V2.45]: caching is off in stage 1. A counter above zero, or a line with no counters at
-    all, is a failure; a run that ended with its counters unknown (all null: the CLI's
-    unfinished shape, #366) already failed on its own and is not a second failure here."""
+def _cache_unrecorded(final: Json | None) -> bool:
+    """[V2.218] (1), [V2.219] (2): the system prefix is cached (#485), so every counted run's
+    cache counters (`write_5m`, `write_1h`, `read`) must be whole counts of zero or more. A line
+    with no counters at all, or any counter that is not such a count, is a failure; a run that
+    ended with its counters unknown (all null: the CLI's unfinished shape, #366) already failed
+    on its own and is not a second failure here. Pricing is checked from the call records (step
+    6 PR 6.2): the final line has no per-category cost."""
     cache = None if final is None else final.get("cache_tokens")
     if not isinstance(cache, Mapping):
         return True
     values = [cache.get(k) for k in ("write_5m", "write_1h", "read")]
     if all(v is None for v in values):
         return False
-    return any(v != 0 for v in values)
+    return not all(type(v) is int and v >= 0 for v in values)
 
 
 WATCH_CLASSES: Final = ("plain", "trigger", "submit", "wait")
@@ -1302,7 +1305,7 @@ def _gate_failures(  # noqa: PLR0913 - the gates and every list they name
         "void": ids(lambda r: r.verdict == "void" and r.reason not in SITE_VOIDS),
         "valid_tasks": list(unmeasured),
         "monitor_lost": ids(lambda r: r.verdict == "monitor_lost"),
-        "cache_zero": ids(lambda r: _counted(r) and _cache_spent(r.final)),
+        "cache_recorded": ids(lambda r: _counted(r) and _cache_unrecorded(r.final)),
         "internal": ids(lambda r: r.reason == "internal"),
         "tasks": [
             k for k, vs in scored.items() if not vs.count("pass") == runs_per_task == len(vs)
