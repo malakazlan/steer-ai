@@ -1,4 +1,4 @@
-"""The six batch-hazard pages of step 6's probe P3 (step-6 design §3.2 and §5, row P3): local
+"""The seven batch-hazard pages of step 6's probe P3 (step-6 design §3.2 and §5, row P3): local
 fixtures whose one act opens something a quiet batch token could hide. Generic markup only: no
 site, app or person name, no request beyond the probe's own loopback page server (nothing is
 fetched, linked or loaded from anywhere), and no import of the v2 loop (nothing outside the
@@ -14,6 +14,9 @@ accessible name, the text a `type` sends): the probe turns it into its own act.
 - `inline_warning`: a text field with a warning beside it that the page removes on typing.
 - `staged_swap`: a text field whose typing removes a list at once and inserts a different one
   300 ms later.
+- `owned_staged_swap` ([V2.231]): the ordinary autocomplete. A combobox holding its text field
+  and its listbox; typing removes the options at once and inserts different options 300 ms
+  later, so the removal is owned by the combobox.
 """
 
 from __future__ import annotations
@@ -22,10 +25,16 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 HazardId = Literal[
-    "alert", "select_popup", "datalist", "geolocation", "inline_warning", "staged_swap"
+    "alert",
+    "select_popup",
+    "datalist",
+    "geolocation",
+    "inline_warning",
+    "staged_swap",
+    "owned_staged_swap",
 ]
 SWAP_DELAY_MS: Final = 300
-"""The staged swap's insert, 300 ms after the removal (step-6 §5, row P3)."""
+"""The staged swaps' insert, 300 ms after the removal (step-6 §5, row P3; [V2.231])."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +154,30 @@ STAGED_SWAP: Final = HazardPage(
     Trigger("type", ("Edit",), "Filter items", "a"),
 )
 
+OWNED_STAGED_SWAP: Final = HazardPage(
+    "owned_staged_swap",
+    "/hazard/owned-swap.html",
+    _page(
+        "Destination page",
+        '<h1>Destination</h1>\n<div role="combobox" aria-label="Destination" '
+        'aria-haspopup="listbox" aria-expanded="true">\n'
+        '<input id="dest" aria-label="Destination" autocomplete="off" '
+        'aria-controls="options">\n<ul id="options" role="listbox" aria-label="Suggestions">\n'
+        '<li role="option">Harbour road</li>\n<li role="option">Harbour view</li>\n</ul>\n</div>',
+        'var swapped = false;\ndocument.getElementById("dest").addEventListener("input", '
+        "function () {\n  if (swapped) { return; }\n  swapped = true;\n"
+        '  var list = document.getElementById("options");\n'
+        '  list.querySelectorAll("[role=option]").forEach(function (o) { o.remove(); });\n'
+        "  setTimeout(function () {\n"
+        '    ["River gate", "River side"].forEach(function (text) {\n'
+        '      var li = document.createElement("li");\n'
+        '      li.setAttribute("role", "option");\n      li.textContent = text;\n'
+        "      list.appendChild(li);\n    });\n"
+        f"  }}, {SWAP_DELAY_MS});\n}});",
+    ),
+    Trigger("type", ("Edit",), "Destination", "R"),
+)
+
 HAZARD_PAGES: Final[tuple[HazardPage, ...]] = (
     ALERT,
     SELECT_POPUP,
@@ -152,8 +185,9 @@ HAZARD_PAGES: Final[tuple[HazardPage, ...]] = (
     GEOLOCATION,
     INLINE_WARNING,
     STAGED_SWAP,
+    OWNED_STAGED_SWAP,
 )
-"""The six pages in the design's order (step-6 §5, row P3)."""
+"""The six pages in the design's order (step-6 §5, row P3), then [V2.231]'s seventh."""
 
 
 def pages() -> dict[str, str]:

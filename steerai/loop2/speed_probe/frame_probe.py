@@ -5,7 +5,7 @@
     uv run python -m steerai.loop2.speed_probe.frame_probe --dir <folder> --plan
 
 It drives the stage 1 local set (`stage1.SETS`: the 3d variants, the gallery rows, the large
-page) and the six hazard pages of `steerai.probes.batch_hazard_page` in the probe's own Chrome
+page) and the seven hazard pages of `steerai.probes.batch_hazard_page` in the probe's own Chrome
 (own profile, own debugging port, pages served on 127.0.0.1 only), through a `LiveWorld`, its act
 port, observe and watch, with no model call (a provider that is never called). Only the verbs
 P3 names are sent (`P3_VERBS`); a gallery act with another verb (`select`, `press`) is left out,
@@ -63,6 +63,11 @@ P3_VERBS: Final[frozenset[Verb]] = frozenset(
 BOUND: Final[Mapping[str, object]] = {"same_target": True, "next_risk": "R1", "next_on_acted": True}
 """The most permissive next action `batch_continues_s6` can be given (module docstring)."""
 NEXT_RISK: Final[Risk] = "R1"
+HAZARD_PASSES: Final = 5
+"""[V2.231]: five passes per hazard page, each a fresh load; stage 1 pages take one."""
+REPEATS_NOTE: Final = (
+    "five agreeing repeats per hazard page show determinism, not a failure rate ([V2.231])"
+)
 SUBGOAL: Final = "s1"
 PARAM: Final = "p1"
 """A `type` sends its page's own text as a goal span (`Dispatch.provenance` `goal_span`)."""
@@ -94,6 +99,7 @@ class ProbePage:
     fixture: Fixture
     path: str
     acts: tuple[ProbeAct, ...]
+    passes: int = 1
 
 
 def _focused(acts: Sequence[ProbeAct]) -> tuple[ProbeAct, ...]:
@@ -144,12 +150,21 @@ def _hazards() -> tuple[ProbePage, ...]:
     for page in batch_hazard_page.HAZARD_PAGES:
         t = page.trigger
         act = ProbeAct(t.verb, t.roles, t.name, text=t.text, hazard=True)
-        pages.append(ProbePage(f"h_{page.id}", "hazard", "hazard", page.path, _focused([act])))
+        pages.append(
+            ProbePage(f"h_{page.id}", "hazard", "hazard", page.path, _focused([act]), HAZARD_PASSES)
+        )
     return tuple(pages)
 
 
 PAGES: Final[tuple[ProbePage, ...]] = _three_d() + _gallery() + _large() + _hazards()
-"""The stage 1 local set, then the six hazard pages (step-6 §5, row P3)."""
+"""The stage 1 local set, then the seven hazard pages (step-6 §5, row P3; [V2.231])."""
+LEFT_OUT: Final[tuple[dict[str, str], ...]] = tuple(
+    {"page": row_id, "verb": a.verb}
+    for row_id, row in GALLERY_ROWS.items()
+    for a in row.acts
+    if a.verb not in P3_VERBS
+)
+"""The stage 1 acts the verb filter leaves out, by gallery row and verb (closed tokens)."""
 
 
 def served_pages() -> dict[str, str]:
@@ -238,14 +253,16 @@ def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, k
 
 SAMPLE_KEYS: Final = frozenset(
     {"act", "verb", "hazard", "status", "risk", "read_back", "frame", "owned", "tokens",
-     "classes", "unread", "ends", "r11", "code"}
+     "classes", "unread", "ends", "r11", "code", "pass"}
 )  # fmt: skip
-PAGE_KEYS: Final = frozenset({"id", "set", "status", "samples"})
+PAGE_KEYS: Final = frozenset({"id", "set", "status", "passes", "agree", "samples"})
 COUNT_KEYS: Final = frozenset(
     {"pages", "pages_finished", "samples", "watched", "unread", "names_only", "other",
      "hazard_ends"}
 )  # fmt: skip
-REPORT_KEYS: Final = frozenset({"probe", "bound", "pages", "counts", "bar", "verdict"})
+REPORT_KEYS: Final = frozenset(
+    {"probe", "bound", "repeats", "left_out", "pages", "counts", "bar", "verdict"}
+)
 _LISTS: Final = ("tokens", "classes", "unread")
 TOKENS: Final[frozenset[str]] = frozenset(
     {
@@ -330,16 +347,40 @@ def _ends_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
         if page.set != "hazard":
             continue
         record = _record(state, page)
-        hazard = [s for s in _samples(record) if s["hazard"] is True]
-        if not _finished(record) or len(hazard) != 1 or hazard[0]["status"] != "watched":
+        hazard = _hazard_samples(page, record)
+        if hazard is None:
             complete = False
             continue
-        ends = hazard[0]["ends"]
-        if ends is False:
+        if any(s["ends"] is False for s in hazard):
             failed = True
-        elif ends is not True:
+        elif not all(s["ends"] is True for s in hazard):
             complete = False
     return _verdict(failed, complete)
+
+
+def _hazard_samples(page: ProbePage, record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+    """The hazard act's samples when the page finished with every pass watched; else None."""
+    hazard = [s for s in _samples(record) if s["hazard"] is True]
+    if not _finished(record) or len(hazard) != page.passes:
+        return None
+    if any(s["status"] != "watched" for s in hazard):
+        return None
+    return hazard
+
+
+def _agree(page: ProbePage, record: Mapping[str, Any]) -> bool | None:  # Any: JSON
+    """[V2.231]: every pass of the hazard act gives the same `frame` and the same end; None
+    when not every pass was watched."""
+    hazard = _hazard_samples(page, record)
+    if hazard is None:
+        return None
+    return len({(s["frame"], s["ends"]) for s in hazard}) == 1
+
+
+def _agree_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
+    """The five passes of each hazard page agree on `frame` and on the end ([V2.231])."""
+    results = [_agree(p, _record(state, p)) for p in PAGES if p.set == "hazard"]
+    return _verdict(False in results, None not in results)
 
 
 def _names_only_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
@@ -378,12 +419,15 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
                 "id": page.id,
                 "set": page.set,
                 "status": status if status in get_args(PageStatus) else "not run",
+                "passes": page.passes,
+                "agree": _agree(page, record) if page.set == "hazard" else None,
                 "samples": _samples(record) if _finished(record) else [],
             }
         )
     every = [s for r in rows for s in r["samples"]]
     bar: dict[str, Verdict] = {
         "batch_ends_on_every_hazard_page": _ends_part(state),
+        "hazard_passes_agree": _agree_part(state),
         "never_names_only_on_a_hazard_page": _names_only_part(state),
         "r11_on_every_read_sample": _r11_part(state),
     }
@@ -394,6 +438,8 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
     return {
         "probe": "P3",
         "bound": dict(BOUND),
+        "repeats": REPEATS_NOTE,
+        "left_out": [dict(e) for e in LEFT_OUT],
         "pages": rows,
         "counts": {
             "pages": len(rows),
@@ -420,7 +466,7 @@ def plan_lines(pages: Sequence[ProbePage], state: Mapping[str, Any], *, floor_mb
         status = _record(state, page).get("status")
         shown = "done" if status == "finished" else (status or "to run")
         verbs = ",".join(a.verb for a in page.acts)
-        lines.append(f"{n:2}. {page.id} ({page.set}): {shown}; acts {verbs}")
+        lines.append(f"{n:2}. {page.id} ({page.set}): {shown}; acts {verbs}; x{page.passes}")
     lines.append(
         f"{len(pages)} pages, one Chrome of the probe's own; needs >= {floor_mb} MB free; "
         "you: nothing, keep your hands off the keyboard and mouse"
@@ -470,7 +516,9 @@ def run_session(  # noqa: PLR0913 - every edge injected
             write(f"{refused}\nrun the same command again once memory is free\n")
             return EXIT_LOW_MEMORY
         try:
-            samples = run_page(page)
+            samples = [
+                {**sample, "pass": n} for n in range(page.passes) for sample in run_page(page)
+            ]
         except KeyboardInterrupt:
             done[page.id] = {"status": "interrupted", "reason": "keyboard_interrupt"}
             _save(folder, state)

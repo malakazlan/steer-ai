@@ -35,7 +35,7 @@ def _script(page: hp.HazardPage) -> str:
     return page.html.split("<script>", 1)[1] if "<script>" in page.html else ""
 
 
-def test_there_are_exactly_the_six_pages_the_design_names_in_its_order() -> None:
+def test_there_are_exactly_the_seven_pages_the_design_names_in_its_order() -> None:
     assert [p.id for p in hp.HAZARD_PAGES] == [
         "alert",
         "select_popup",
@@ -43,8 +43,9 @@ def test_there_are_exactly_the_six_pages_the_design_names_in_its_order() -> None
         "geolocation",
         "inline_warning",
         "staged_swap",
+        "owned_staged_swap",
     ]
-    assert len({p.path for p in hp.HAZARD_PAGES}) == 6
+    assert len({p.path for p in hp.HAZARD_PAGES}) == 7
     assert hp.pages() == {p.path: p.html for p in hp.HAZARD_PAGES}
 
 
@@ -96,6 +97,26 @@ def test_the_staged_swap_removes_now_and_inserts_300_ms_later() -> None:
     assert hp.STAGED_SWAP.trigger.verb == "type"
 
 
+def test_the_owned_swap_lists_its_options_under_the_combobox_and_swaps_them_later() -> None:
+    """[V2.231]: the ordinary autocomplete. The listbox sits inside the combobox, so the removal
+    is owned; typing removes the options at once and inserts different ones 300 ms later."""
+    html, script = hp.OWNED_STAGED_SWAP.html, _script(hp.OWNED_STAGED_SWAP)
+    combo = html.index('role="combobox"')
+    edit, listbox = html.index("<input", combo), html.index('role="listbox"', combo)
+    close = html.index("</div>", combo)
+    assert combo < edit < listbox < close  # the input and the listbox inside the combobox
+    before = re.findall(r'role="option">([^<]+)<', html)
+    after = re.findall(r'"([A-Z][a-z]+ [a-z]+)"', script)
+    assert len(before) >= 2
+    assert len(after) >= 2
+    assert not set(before) & set(after)  # different options arrive
+    assert 'addEventListener("input"' in script
+    assert script.index(".remove()") < script.index("setTimeout(")
+    assert re.search(r"\}, 300\);", script)
+    trigger = hp.OWNED_STAGED_SWAP.trigger
+    assert (trigger.verb, trigger.roles) == ("type", ("Edit",))
+
+
 def test_the_pages_are_generic_and_reach_nothing_beyond_their_own_server() -> None:
     banned = ("http:", "https:", "//", "fetch(", "XMLHttpRequest", "WebSocket", "src=", "href=",
               "import(", "@import", "url(")  # fmt: skip
@@ -123,6 +144,7 @@ def test_the_page_set_is_the_stage_1_local_set_plus_the_six_hazard_pages() -> No
     stage1 = [p for p in fp.PAGES if p.set == "stage1"]
     hazard = [p for p in fp.PAGES if p.set == "hazard"]
     assert [p.id for p in hazard] == [f"h_{h.id}" for h in hp.HAZARD_PAGES]
+    assert len(hazard) == 7
     fixtures = {p.fixture for p in stage1}
     assert fixtures == {"3d", "gallery", "large"}  # stage1.SETS
     assert {p.id for p in stage1 if p.fixture == "3d"} == {
@@ -314,18 +336,20 @@ def _state(over: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any
     pages: dict[str, Any] = {}
     for page in fp.PAGES:
         samples = []
-        for i, act in enumerate(page.acts):
-            hazard = act.hazard
-            samples.append(
-                _sample(
-                    act=i,
-                    verb=act.verb,
-                    hazard=hazard,
-                    ends=hazard,
-                    frame="other" if hazard else "none",
-                    tokens=["frame_changed"] if hazard else [],
+        for n in range(page.passes):
+            for i, act in enumerate(page.acts):
+                hazard = act.hazard
+                samples.append(
+                    _sample(
+                        act=i,
+                        verb=act.verb,
+                        hazard=hazard,
+                        ends=hazard,
+                        frame="other" if hazard else "none",
+                        tokens=["frame_changed"] if hazard else [],
+                        **{"pass": n},
+                    )
                 )
-            )
         pages[page.id] = {"status": "finished", "data": {"samples": samples}}
     for pid, samples in (over or {}).items():
         pages[pid] = {"status": "finished", "data": {"samples": samples}}
@@ -333,17 +357,57 @@ def _state(over: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any
 
 
 def _hazard(**over: Any) -> list[dict[str, Any]]:
-    return [_sample(hazard=True, **over)]
+    """A hazard act's five passes, every one with `over`."""
+    return [_sample(hazard=True, **{"pass": n}, **over) for n in range(fp.HAZARD_PASSES)]
 
 
 def test_the_bar_passes_when_every_hazard_ends_none_is_names_only_and_r11_holds() -> None:
     report = fp.build_report(_state())
     assert report["bar"] == {
         "batch_ends_on_every_hazard_page": "pass",
+        "hazard_passes_agree": "pass",
         "never_names_only_on_a_hazard_page": "pass",
         "r11_on_every_read_sample": "pass",
     }
     assert report["verdict"] == "pass"
+    assert report["repeats"] == fp.REPEATS_NOTE
+    assert "determinism, not a failure rate" in fp.REPEATS_NOTE
+
+
+def test_hazard_pages_run_five_passes_and_stage_1_pages_one() -> None:
+    assert fp.HAZARD_PASSES == 5
+    for page in fp.PAGES:
+        assert page.passes == (5 if page.set == "hazard" else 1), page.id
+
+
+def test_five_agreeing_passes_pass_and_one_disagreeing_pass_fails_the_page() -> None:
+    agreeing = fp.build_report(_state({"h_datalist": _hazard(frame="other", ends=True)}))
+    row = next(r for r in agreeing["pages"] if r["id"] == "h_datalist")
+    assert row["agree"] is True
+    assert agreeing["verdict"] == "pass"
+    for field, odd in (("frame", "unread"), ("ends", False)):
+        samples = _hazard(frame="other", ends=True)
+        samples[3][field] = odd
+        report = fp.build_report(_state({"h_datalist": samples}))
+        row = next(r for r in report["pages"] if r["id"] == "h_datalist")
+        assert row["agree"] is False, field
+        assert report["bar"]["hazard_passes_agree"] == "fail", field
+        assert report["verdict"] == "fail", field
+
+
+def test_fewer_than_five_hazard_passes_is_not_measured() -> None:
+    report = fp.build_report(_state({"h_alert": _hazard()[:4]}))
+    assert report["bar"]["batch_ends_on_every_hazard_page"] == "not measured"
+    assert report["bar"]["hazard_passes_agree"] == "not measured"
+    assert report["verdict"] == "not measured"
+
+
+def test_the_acts_left_out_by_the_verb_filter_are_listed() -> None:
+    left = fp.build_report({"pages": {}})["left_out"]
+    assert {"page": "g07", "verb": "select"} in left
+    assert {"page": "g23", "verb": "press"} in left
+    assert {"page": "g19", "verb": "select"} in left
+    assert all(e["verb"] not in fp.P3_VERBS for e in left)
 
 
 def test_a_hazard_page_whose_batch_continues_fails_the_bar() -> None:
@@ -464,7 +528,7 @@ def test_a_run_samples_every_page_and_writes_one_report(tmp_path: Path) -> None:
 
     code, _ = _session(tmp_path, run_page)
     assert code == 0
-    assert seen == ["g01", "h_alert"]
+    assert seen == ["g01"] + ["h_alert"] * fp.HAZARD_PASSES
     assert sorted(p.name for p in tmp_path.iterdir()) == ["report.json", "state.json"]
     report = json.loads((tmp_path / "report.json").read_text("utf-8"))
     assert {r["id"]: r["status"] for r in report["pages"]}["h_alert"] == "finished"
@@ -487,7 +551,7 @@ def test_an_interrupted_page_is_recorded_and_resumed(tmp_path: Path) -> None:
     assert state["pages"]["g01"] == {"status": "interrupted", "reason": "keyboard_interrupt"}
     seen: list[str] = []
     _session(tmp_path, _recording(seen))
-    assert seen == ["g01", "h_alert"]
+    assert seen == ["g01"] + ["h_alert"] * fp.HAZARD_PASSES
 
 
 def test_a_page_that_raises_is_recorded_by_type_and_stops_the_run(tmp_path: Path) -> None:
