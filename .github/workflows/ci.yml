@@ -46,7 +46,59 @@ jobs:
           enable-cache: true
       - run: uv python install 3.12
       - run: uv sync --group dev
+      # #602: one UIA-timeout failure sampled MsMpEng.exe and a definition installer busy mid-run.
+      # This logs Defender's status, asks it for current security intelligence and waits (bounded),
+      # then logs again, so each run shows whether an update landed before the tests. It weakens
+      # nothing: no Set-MpPreference, no exclusion, no service stop. The tests are the gate; a
+      # timeout or update error is logged and the job continues. Sources:
+      # Update-MpSignature (-AsJob returns a job at once; Wait-Job -Timeout bounds the wait):
+      #   https://learn.microsoft.com/powershell/module/defender/update-mpsignature
+      # Get-MpComputerStatus and its fields (AntivirusSignatureVersion, ...LastUpdated, ...Age):
+      #   https://learn.microsoft.com/powershell/module/defender/get-mpcomputerstatus
+      #   https://learn.microsoft.com/previous-versions/windows/desktop/defender/msft-mpcomputerstatus
+      # Hosted Windows runners run as administrator with UAC off:
+      #   https://docs.github.com/actions/reference/runners/github-hosted-runners
+      # The image builds with real-time monitoring off and C:\ and D:\ excluded:
+      #   https://github.com/actions/runner-images/blob/main/images/windows/scripts/build/Configure-WindowsDefender.ps1
+      - name: Defender status and signature update before the tests (#602)
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 4
+        shell: pwsh
+        run: |
+          function Show-Defender([string]$when) {
+            try {
+              $s = Get-MpComputerStatus -ErrorAction Stop
+              "defender ${when}: signature $($s.AntivirusSignatureVersion)" +
+                " updated $($s.AntivirusSignatureLastUpdated) (age $($s.AntivirusSignatureAge) d)" +
+                " engine $($s.AMEngineVersion) real-time $($s.RealTimeProtectionEnabled) mode $($s.AMRunningMode)"
+            } catch { "defender ${when}: status unreadable: $($_.Exception.Message)" }
+          }
+          Show-Defender 'before update'
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          $job = Update-MpSignature -AsJob
+          if (Wait-Job $job -Timeout 180) {
+            Receive-Job $job -ErrorVariable failed -ErrorAction SilentlyContinue | Out-Null
+            "defender update: job $($job.State) in $([int]$clock.Elapsed.TotalSeconds) s"
+            foreach ($e in $failed) { "defender update error: $e" }
+          } else {
+            "defender update: no answer in 180 s; continuing"
+            Stop-Job $job
+          }
+          Show-Defender 'after update'
       - run: uv run pytest
+      - name: Defender status after the tests (#602)
+        if: always() && runner.os == 'Windows'
+        continue-on-error: true
+        timeout-minutes: 1
+        shell: pwsh
+        run: |
+          try {
+            $s = Get-MpComputerStatus -ErrorAction Stop
+            "defender after tests: signature $($s.AntivirusSignatureVersion)" +
+              " updated $($s.AntivirusSignatureLastUpdated) (age $($s.AntivirusSignatureAge) d)" +
+              " engine $($s.AMEngineVersion) real-time $($s.RealTimeProtectionEnabled) mode $($s.AMRunningMode)"
+          } catch { "defender after tests: status unreadable: $($_.Exception.Message)" }
 
   audit:
     name: Dependency audit
