@@ -53,6 +53,7 @@ WORLD_START_DETAILS: Final = frozenset(
         "steer_already_running",
         "trace_needs_dpapi",
         "uia_unavailable",
+        "value_unread",
         "window_changed",
         "window_cloaked",
         "window_covered",

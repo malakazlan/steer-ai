@@ -13,6 +13,7 @@ def ready(step: int) -> bool:
         act_port,
         act_types,
         actuate,
+        affordances,
         aim,
         ask_console,
         batch,

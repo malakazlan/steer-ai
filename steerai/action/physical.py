@@ -243,6 +243,11 @@ class PhysicalAction:
     inside the target) and that point, a closed refusal detail or None. With one, the last look
     reads the cursor's actual position, not the planned point ([V2.125] FH-11). None (v1's own
     path) accepts any element inside the target; the v2 focus passes one ([V2.122] SL-02)."""
+    at: tuple[int, int] | None = None
+    """A chosen click point, physical screen pixels (step 5's aim ladder, [V2.202] 5): it
+    replaces v1's aim, must lie inside the visible part, and requires `hit_check` (without one
+    any hit inside the target passes). The last look refuses `target_moved` when the live
+    rectangle is not the one admitted, so the point keeps its offset inside it. None: v1's aim."""
 
     def __post_init__(self) -> None:
         if self.verb not in VERBS:
@@ -259,6 +264,16 @@ class PhysicalAction:
             raise ValueError("type reads its value back; it takes no postcondition")
         if self.hit_check is not None and self.verb != "click":
             raise ValueError("hit_check goes with click")
+        if self.at is not None and self.verb != "click":
+            raise ValueError("at goes with click")
+        _require_hit_check(self)
+
+
+def _require_hit_check(action: PhysicalAction) -> None:
+    """A chosen point is never clicked unchecked: v1's hit test accepts any element inside the
+    target, which is not safe for a point the caller picked ([V2.202] 5)."""
+    if action.at is not None and action.hit_check is None:
+        raise ValueError("at needs hit_check")
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,7 +289,8 @@ class _Target:
     row: int | None = None
     """A tree item's own-row height from its top ([v2.81]); None aims at the centre."""
     live: Box | None = None
-    """The live rectangle the aim was taken from (the debug record only)."""
+    """The live rectangle the aim was taken from (the debug record; a chosen point's last
+    look)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,6 +353,7 @@ class PhysicalExecutor:
         self._last_click: tuple[float, tuple[int, int]] | None = None
 
     def execute(self, action: PhysicalAction, snapshot: Snapshot) -> ActionResult:
+        _require_hit_check(action)
         call = Call(action.verb, "physical", blocker=self._blocker)
         try:
             target = self._admit(action, snapshot)
@@ -376,7 +393,10 @@ class PhysicalExecutor:
         live = sample_stable_rect(lambda: _rect(handle))
         visible = _visible_part(live, inputs.window_rect(snapshot.hwnd), inputs.screen_rect())
         row = own_row(snapshot, element)
-        point = None if visible is None else _aim(live, visible, row)
+        if action.at is None:
+            point = None if visible is None else _aim(live, visible, row)
+        else:
+            point = action.at if visible is not None and _inside(action.at, visible) else None
         if visible is None or point is None:
             raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, "clipped")
         target = _Target(
@@ -475,7 +495,7 @@ class PhysicalExecutor:
         # Last look before the button goes down: still the same rectangle, still the target.
         live = _rect(target.handle)
         visible = _visible_part(live, inputs.window_rect(snapshot.hwnd), inputs.screen_rect())
-        if visible is None or _aim(live, visible, target.row) != target.point:
+        if visible is None or _last_aim(action.at, target, live, visible) != target.point:
             raise RefusalError(ErrorCode.ELEMENT_NOT_ACTIONABLE, "target_moved")
         # [V2.125] FH-11: with a hit check, the point checked and clicked is where the cursor is
         at = target.point if action.hit_check is None else cursor
@@ -700,6 +720,23 @@ def _aim(live: Box, visible: Box, row: int | None) -> tuple[int, int] | None:
         return centre_of(visible)
     point = ((visible[0] + visible[2]) // 2, live[1] + row // 2)
     return point if visible[1] <= point[1] < visible[3] else None
+
+
+def _last_aim(
+    at: tuple[int, int] | None, target: _Target, live: Box, visible: Box
+) -> tuple[int, int] | None:
+    """The point the last look expects: v1's aim recomputed, or for a chosen point (`at`) the
+    same offset inside the live rectangle, which is only the admitted point when the rectangle
+    is unchanged; a changed rectangle or a point no longer visible gives None ([V2.202] 5)."""
+    if at is None:
+        return _aim(live, visible, target.row)
+    if live != target.live or not _inside(target.point, visible):
+        return None
+    return target.point
+
+
+def _inside(point: tuple[int, int], box: Box) -> bool:
+    return box[0] <= point[0] < box[2] and box[1] <= point[1] < box[3]
 
 
 def _within(cursor: tuple[int, int], point: tuple[int, int], tolerance: int, box: Box) -> bool:
