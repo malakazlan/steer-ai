@@ -1816,13 +1816,15 @@ class Session:
                 raise _StepFailureError(ErrorCode.ELEMENT_NOT_ACTIONABLE, "offscreen_unreachable")
             started = self._monotonic()
             fresh = stage.measure("observe", lambda: self._observe_fresh(evidence))
+            # quiet from the first look's return, not the scroll: a slow look alone proves
+            # nothing ([V2.228]); the deadline still counts from the scroll
             fresh, capped = stage.measure(
                 "settle",
                 partial(
                     self._quiet,
                     fresh,
                     evidence,
-                    started,
+                    self._monotonic(),
                     started + SETTLE_AFTER_TYPE_CAP_S,
                     SCROLL_QUIET_S,
                 ),
@@ -2666,10 +2668,11 @@ class Session:
         )
         self._scrolled = scroll_result.delivery.value
         started = self._monotonic()
+        first = self._observe(stable_window=1)
         before, capped = self._quiet(
-            self._observe(stable_window=1),
+            first,
             self._act_evidence,
-            started,
+            self._monotonic(),  # quiet from the first look's return ([V2.228])
             started + SETTLE_AFTER_TYPE_CAP_S,
             SCROLL_QUIET_S,
         )
