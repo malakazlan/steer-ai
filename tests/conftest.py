@@ -4,13 +4,14 @@
 import os
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 
 import pytest
 
 import steerai.session.monitor  # noqa: F401 - imported before any trap: it copies `_send`
 from steerai.probes.chrome_a11y import CHROME_DEFAULT, ColdStart, measure_cold_start
+from tests._failure_diag import SECTION, section_for
 from tests._leaks import leaked_threads
 
 COLD_START = pytest.StashKey[ColdStart]()
@@ -105,6 +106,24 @@ def pytest_terminal_summary(
     measured = config.stash.get(COLD_START, None)
     if measured is not None:
         terminalreporter.write_line(measured.summary())
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    """#602: a test that fails on a UI Automation timeout carries the machine's state (CPU busy,
+    top CPU gainers by image name, free memory, this run's live processes), sampled before its
+    fixtures tear down. Read-only and bounded; never on a passing test, never a new outcome."""
+    report = yield
+    text = section_for(
+        failed=report.failed,
+        when=report.when,
+        exc=call.excinfo.value if call.excinfo is not None else None,
+    )
+    if text is not None:
+        report.sections.append((SECTION, text))
+    return report
 
 
 @pytest.fixture(scope="session")
