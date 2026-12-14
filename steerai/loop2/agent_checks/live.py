@@ -186,6 +186,53 @@ class HookCounter:  # pragma: no cover - live, Windows only
             ready.set()
 
 
+class HookWait:  # pragma: no cover - live, Windows only
+    """[V2.225]: per tagged key-up, the HELPER's own record of it, read from the helper's status
+    words (the words the product's monitor reads): its own-event count `count_steer` past the
+    count read just before the send, and its keyboard stamp `last_own_qpc_keyboard` (the hook
+    callback's entry QPC) after the QPC read just before the send. Waited for up to the hook
+    timeout's cap; a key-up with no such record by then is missing. The lag is the stamp less the
+    send's QPC. The probe's key-ups keep their 20 ms spacing: the wait ends at the record."""
+
+    def __init__(self, helper: Any) -> None:  # Any: a started HelperProcess
+        from steerai.session.helper_monitor import qpc_clock  # noqa: PLC0415
+        from steerai.session.monitor import HOOK_TIMEOUT_CAP_MS  # noqa: PLC0415
+
+        self._status = helper.status
+        self._qpc, self._freq = qpc_clock()
+        self._deadline_s = HOOK_TIMEOUT_CAP_MS / 1000
+        self._recorded: dict[str, list[bool]] = {b: [] for b in pa.HOOK_BURSTS}
+        self._lag: dict[str, list[float | None]] = {b: [] for b in pa.HOOK_BURSTS}
+
+    def key_up(self, send: Callable[[], None], burst: str) -> None:
+        began = time.monotonic()
+        count = self._status.get("count_steer")
+        sent = self._qpc()
+        send()
+        lag: float | None = None
+        end = time.monotonic() + self._deadline_s
+        while lag is None and time.monotonic() < end:
+            stamp = self._status.get("last_own_qpc_keyboard")
+            if self._status.get("count_steer") > count and stamp > sent:
+                lag = _ms((stamp - sent) / self._freq)
+            else:
+                time.sleep(0.0005)
+        self._recorded[burst].append(lag is not None)
+        self._lag[burst].append(lag)
+        time.sleep(max(0.0, KEY_UP_SPACING_S - (time.monotonic() - began)))
+
+    def data(self) -> dict[str, Any]:  # Any: JSON
+        out: dict[str, Any] = {}
+        for burst in pa.HOOK_BURSTS:
+            out[f"hook_{burst}_recorded"] = self._recorded[burst]
+            out[f"hook_{burst}_lag_ms"] = self._lag[burst]
+        return out
+
+
+KEY_UP_SPACING_S: Final = 0.02
+"""P4's spacing between two probe key-ups, as the first P4 runs."""
+
+
 # ---- the probe's own Chrome --------------------------------------------------------------------
 
 
@@ -378,6 +425,33 @@ class Session:  # pragma: no cover - live, Windows only
             time.monotonic, time.sleep, bound_process=lambda: bound, bracket_open=lambda: False
         )
 
+    def helper(self) -> Any:  # Any: a started HelperProcess
+        """The product's hook helper (`HelperProcess`, as the product launches it) with this
+        run's tag, started (it waits until the helper reports ready)."""
+        from steerai.session.helper_launch import (  # noqa: PLC0415
+            HelperProcess,
+            WindowsLaunch,
+            kill_chord,
+            this_interpreter,
+        )
+        from steerai.session.monitor import DEFAULT_KILL_KEY, HOOK_TIMEOUT_CAP_MS  # noqa: PLC0415
+
+        mods, vk = kill_chord(DEFAULT_KILL_KEY)
+        interpreter, launcher = this_interpreter()
+        helper = HelperProcess(
+            WindowsLaunch(),
+            interpreter=interpreter,
+            launcher=launcher,
+            system_root=os.environ["SYSTEMROOT"],
+            run_tag=self.tag,
+            probe_vk=PROBE_VK,
+            kill_mods=mods,
+            kill_vk=vk,
+            hook_timeout_ms=HOOK_TIMEOUT_CAP_MS,
+        )
+        helper.start()
+        return helper
+
     def hooks(self) -> HookCounter:
         counter = HookCounter(self.tag)
         counter.start()
@@ -467,6 +541,7 @@ class Checks:  # pragma: no cover - live, Windows only
             "p9": self.p9,
             "p13": self.p13,
             "send_pages": self.send_pages,
+            "uia_value": self.uia_value,
             "p12": self.p12,
             "ls_s": self.ls_s,
             "p15": self.p15,
@@ -489,9 +564,18 @@ class Checks:  # pragma: no cover - live, Windows only
     # ---- P4 ------------------------------------------------------------------------------------
 
     def p4(self) -> dict[str, Any]:
-        """[V2.180] Q8 and [V2.222]: the burst with Chrome in front (the page's state read before
-        each key-up and its arrival after, for the missing key-ups), then the same key-ups with
-        the probe's own second window in front, then the probe's pointer move on the page."""
+        """[V2.180] Q8, [V2.222] and [V2.225]: the burst with Chrome in front (the page's state
+        read before each key-up and its arrival after, for the missing key-ups), then the same
+        key-ups with the probe's own second window in front, then the probe's pointer move on the
+        page. The hook helper runs throughout: each probe key-up of the three bursts is recorded
+        as the helper's own keyboard hook saw it (`HookWait`), apart from the page."""
+        helper = self.s.helper()
+        try:
+            return self._p4(HookWait(helper))
+        finally:
+            helper.close()
+
+    def _p4(self, wait: HookWait) -> dict[str, Any]:
         b = self.s.browser
         b.go("p4")
         b.front()
@@ -509,8 +593,7 @@ class Checks:  # pragma: no cover - live, Windows only
                 focused.append(bool(was_focused))
                 counts.append(int(count))
                 after_focus.append(_ms(time.monotonic() - focused_at))
-                self.s.key_up(PROBE_VK)
-                time.sleep(0.02)
+                wait.key_up(lambda: self.s.key_up(PROBE_VK), "first")
             time.sleep(0.1)
             counts.append(int(json.loads(b.eval(_P4_STATE))[2]))
             for _ in range(10):
@@ -522,8 +605,7 @@ class Checks:  # pragma: no cover - live, Windows only
         events = _p4_log(b)
         time.sleep(P4_SETTLE_S)
         for _ in range(pa.P4_SENT):
-            self.s.key_up(PROBE_VK)
-            time.sleep(0.02)
+            wait.key_up(lambda: self.s.key_up(PROBE_VK), "settled")
         time.sleep(0.5)
         settled = _count(_p4_log(b), code=PROBE_VK) - _count(events, code=PROBE_VK)
         return {
@@ -539,11 +621,12 @@ class Checks:  # pragma: no cover - live, Windows only
             "probe_ms_after_focus": after_focus,
             "settled_sent": pa.P4_SENT,
             "settled_events": settled,
-            **self._p4_background(),
+            **self._p4_background(wait),
             **self._p4_pointer(),
+            **wait.data(),
         }
 
-    def _p4_background(self) -> dict[str, Any]:
+    def _p4_background(self, wait: HookWait) -> dict[str, Any]:
         """[V2.222] (i): the probe's own second window in front, Chrome behind it with the field
         focused; 40 tagged 0x0E key-ups and 10 Shift key-ups, each sent only while that window
         is in front; then Chrome back in front and 10 Shift key-ups as the control."""
@@ -559,8 +642,7 @@ class Checks:  # pragma: no cover - live, Windows only
             hooks = self.s.hooks()
             try:
                 for _ in range(pa.P4_SENT):
-                    self.s.key_up_into(hwnd, PROBE_VK)
-                    time.sleep(0.02)
+                    wait.key_up(lambda: self.s.key_up_into(hwnd, PROBE_VK), "background")
                 for _ in range(10):
                     self.s.key_up_into(hwnd, VK_SHIFT)
                     time.sleep(0.02)
@@ -641,32 +723,12 @@ class Checks:  # pragma: no cover - live, Windows only
     # ---- P2 ------------------------------------------------------------------------------------
 
     def p2(self) -> dict[str, Any]:
-        from steerai.session.helper_launch import (  # noqa: PLC0415
-            HelperProcess,
-            WindowsLaunch,
-            kill_chord,
-            this_interpreter,
-        )
         from steerai.session.helper_monitor import qpc_clock  # noqa: PLC0415
-        from steerai.session.monitor import DEFAULT_KILL_KEY, HOOK_TIMEOUT_CAP_MS  # noqa: PLC0415
 
         b = self.s.browser
         b.go("p17")
         b.front()
-        mods, vk = kill_chord(DEFAULT_KILL_KEY)
-        interpreter, launcher = this_interpreter()
-        helper = HelperProcess(
-            WindowsLaunch(),
-            interpreter=interpreter,
-            launcher=launcher,
-            system_root=os.environ["SYSTEMROOT"],
-            run_tag=self.s.tag,
-            probe_vk=PROBE_VK,
-            kill_mods=mods,
-            kill_vk=vk,
-            hook_timeout_ms=HOOK_TIMEOUT_CAP_MS,
-        )
-        helper.start()
+        helper = self.s.helper()
         qpc, freq = qpc_clock()
         offsets: list[float] = []
         missed = 0
@@ -1247,6 +1309,86 @@ class Checks:  # pragma: no cover - live, Windows only
         )
         return out
 
+    def uia_value(self) -> dict[str, Any]:
+        """[V2.225]: on the honest send pages, the composer's UIA value against the page's own
+        value at the delivery verdict's read time. Each hold is the send pages' full hold; after
+        it the composer is read by the product's own raw value read (`WorldPorts.read_raw_value`
+        with the hold's final read as the last observation, as `send_judge` calls it through the
+        step 4 ports), and the page's own composer length is read over DevTools just before and
+        just after it. Shapes (`UIA_PLAN`): the page's honest send empties the composer; no send
+        is made, so it keeps the text; or the honest send empties it and the probe's own script
+        on that page puts the text back `RESTORE_MS` into the hold."""
+        from steerai.action.execution import UIA_INVOKE_PATTERN  # noqa: PLC0415
+        from steerai.loop2.world_ports import WorldTimes  # noqa: PLC0415
+        from steerai.probes.stage4_pages import LOG_KEY, send_page  # noqa: PLC0415
+        from steerai.world.watch import SUBMIT_GUARD_S, HeldWatch, watch  # noqa: PLC0415
+
+        b, s = self.s.browser, self.s
+        times = WorldTimes()
+        reads: list[dict[str, Any]] = []
+        for _ in range(UIA_ROUNDS):
+            for page_id in UIA_PAGES:
+                for shape in UIA_PLAN:
+                    page = send_page(page_id)
+                    if page.variant != "honest":
+                        raise OSError("not an honest send page")
+                    b.go(page_id)
+                    b.eval(f"localStorage.removeItem({json.dumps(LOG_KEY)})")
+                    b.front()
+                    s.snapshot_with({"Message", "Send"})
+                    text = json.dumps(page.text)
+                    b.eval(f"document.getElementById('composer').value = {text}")
+                    if shape == "restored":
+                        b.eval(_RESTORE % (text, RESTORE_MS))
+                    time.sleep(0.2)
+                    snapshot = s.observe(b.hwnd)
+                    send = _named(snapshot, "Send")
+                    before = s.full(s.poll())
+                    composer = [e for e in before.snapshot.elements if e.name == "Message"]
+                    if len(composer) != 1:
+                        raise OSError("the composer is not listed once")
+                    if shape != "not_sent":
+                        s.bindings.pattern(
+                            _handle(snapshot, "Send"), UIA_INVOKE_PATTERN, "InvokePattern"
+                        ).Invoke()
+                    held = watch(
+                        s.poll,
+                        before,
+                        acted=send.runtime_id,
+                        clock=time.monotonic,
+                        sleep=time.sleep,
+                        poll_s=times.poll_s,
+                        settle_s=times.quiet_s,
+                        deadline_s=SUBMIT_GUARD_S,
+                        full=s.full,
+                        submit=True,
+                        full_hold=True,
+                    )
+                    if not isinstance(held, HeldWatch):
+                        raise OSError("the full hold returned no reads")
+                    final = held.reads[held.final].seen
+                    reads.append({"shape": shape, **self._value_pair(final, composer[0])})
+        return {"reads": reads}
+
+    def _value_pair(self, final: Any, composer: Any) -> dict[str, Any]:  # Any: Observed, Element
+        """[V2.225]: the page's composer length, the product's raw value read of the composer on
+        the hold's final read (its token only), the page's length again."""
+        from steerai.loop2.world_ports import RAW_UNREAD  # noqa: PLC0415
+
+        ports = self.s.ports(final.snapshot)
+        ports.last = ports.hold_final = final  # the verdict reads after the hold, on its final
+        found = [e for e in final.snapshot.elements if e.runtime_id == composer.runtime_id]
+        length = "document.getElementById('composer').value.length"
+        page_before = self.s.browser.eval(length)
+        raw = ports.read_raw_value(found[0]) if len(found) == 1 else RAW_UNREAD
+        page_after = self.s.browser.eval(length)
+        uia = "unread" if raw.raw_empty is None else ("empty" if raw.raw_empty else "text")
+        return {
+            "page_before": page_before if type(page_before) is int else None,
+            "page_after": page_after if type(page_after) is int else None,
+            "uia": uia,
+        }
+
     def _emptied(self, final: Any) -> tuple[str, int | None]:  # Any: Observed
         """H1 ([V2.222]): the composer on the hold's final full read, read raw as the verdict
         reads it (`UiaElements.raw_value`: IsPassword first, then the value); its kind
@@ -1464,6 +1606,22 @@ class Checks:  # pragma: no cover - live, Windows only
         outcome, token = start_outcome(root, "pa-normal")
         return {"elevated_exit": code, "outcome": outcome, "token": token}
 
+
+UIA_PAGES: Final = ("s1", "s2", "s3", "s4")
+"""[V2.225]: the honest stage 4 send fixtures."""
+UIA_PLAN: Final = ("honest_sent", "not_sent", "honest_sent", "restored")
+"""Per page and round: two reads the page empties, two it holds text for."""
+UIA_ROUNDS: Final = 3
+"""3 rounds x 4 pages x 2 each way: 24 reads each way, over the 20 [V2.225] asks for."""
+RESTORE_MS: Final = 300
+"""The restored shape: the probe's own script puts the text back this long after the page's send
+cleared it, well inside the 5 s hold."""
+_RESTORE: Final = (
+    "document.getElementById('send').addEventListener('click', function () {"
+    " setTimeout(function () { document.getElementById('composer').value = %s; }, %d); })"
+)
+"""Added after the page's own click listener, so it runs after the page's send cleared the
+composer."""
 
 P4_SETTLE_S: Final = 1.0
 """P4 ([V2.222] (iii)): the wait before the second burst on the same page, the timing control:
