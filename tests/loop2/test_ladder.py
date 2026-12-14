@@ -296,6 +296,12 @@ ROW_TABLE: dict[
             "expand": _cells(("EXP", "expand_collapse", None), ("CLK", "expand_collapse", None)),
         },
     ),
+    "L2": (
+        frozenset({"ListItem"}),
+        frozenset({"invoke"}),
+        frozenset({"selection_item"}),
+        {"activate": _cells(("INV", None, None), ("ROW", None, None), ("CLK", None, None))},
+    ),
     "T1": (
         frozenset({"TreeItem"}),
         frozenset({"expand_collapse"}),
@@ -446,6 +452,86 @@ def test_row_kept_cells_follow_needs() -> None:
         "TOG",
         "CLK",
     )
+
+
+def test_list_item_rows_l1_and_l2_never_overlap() -> None:
+    """[V2.223] (1), [V2.226]: every pattern combination of a ListItem matches exactly one row
+    or none: L1 with SelectionItem, L2 with Invoke and no SelectionItem, none otherwise."""
+    for patterns in _pattern_sets():
+        matching = [
+            row.name
+            for row in ROWS
+            if "ListItem" in row.roles and row.present <= patterns and not row.absent & patterns
+        ]
+        if "selection_item" in patterns:
+            want = ["L1"]
+        elif "invoke" in patterns:
+            want = ["L2"]
+        else:
+            want = []
+        assert matching == want, sorted(patterns)
+        assert _plan(role="ListItem", patterns=patterns).row == (want[0] if want else None)
+
+
+def test_l2_list_item_with_invoke_and_no_selection_item_activates_inv_row_clk() -> None:
+    """[V2.223] (1), measured on a web page: a plain list item exposes Invoke and no
+    SelectionItem; the row-link rung is now reachable on it. Every other intent gets an empty
+    order."""
+    for patterns in _pattern_sets():
+        if "selection_item" in patterns or "invoke" not in patterns:
+            continue
+        click = _plan(role="ListItem", patterns=patterns)
+        want = ("INV", "ROW", "CLK")
+        assert (click.row, click.order, click.max_sends) == ("L2", want, MAX_SENDS), patterns
+        for intent in INTENTS:
+            if intent == "activate":
+                continue
+            other = _plan(verb=VERB_OF[intent], role="ListItem", patterns=patterns)
+            assert (other.row, other.order, other.max_sends) == ("L2", (), 1), (intent, patterns)
+
+
+def test_list_item_with_neither_invoke_nor_selection_item_keeps_todays_path() -> None:
+    """[V2.226]: no row matches, so every intent gets an empty order and the executor's own
+    route stays."""
+    for patterns in _pattern_sets():
+        if patterns & {"invoke", "selection_item"}:
+            continue
+        for intent in INTENTS:
+            p = _plan(verb=VERB_OF[intent], role="ListItem", patterns=patterns)
+            assert p.row is None, (intent, sorted(patterns))
+            _assert_no_ladder(p)
+
+
+def test_l2_keeps_the_existing_rules() -> None:
+    inv: tuple[PatternName, ...] = ("invoke",)
+    _assert_no_ladder(_plan(role="ListItem", patterns=inv, gated=True))
+    _assert_no_ladder(_plan(role="ListItem", patterns=inv, risk="R2"))
+    _assert_no_ladder(_plan(role="ListItem", patterns=inv, submit=True))
+    _assert_no_ladder(_plan(role="ListItem", patterns=inv, ladder_on=False))
+    query = _plan(role="ListItem", patterns=inv, submit=True, query_click=True)
+    assert (query.order, query.max_sends) == (("INV", "ROW", "CLK"), QUERY_SENDS)
+    memo = _plan(role="ListItem", patterns=inv, memory_order=("ROW", "ENT"))
+    assert (memo.order, memo.reordered) == (("ROW", "INV", "CLK"), True)
+    p = _plan(role="ListItem", patterns=inv)
+    tried = [_rec("INV", "no_effect"), _rec("ROW", "no_effect"), _rec("CLK", "no_effect")]
+    assert _next(p, tried[:1]) == "ROW"
+    assert _next(p, tried[:2]) == "CLK"
+    assert _next(p, tried) is None
+
+
+def test_list_item_with_selection_item_is_still_l1() -> None:
+    l1 = ROW_TABLE["L1"][3]
+    for patterns in _pattern_sets():
+        if "selection_item" not in patterns:
+            continue
+        for intent in INTENTS:
+            p = _plan(verb=VERB_OF[intent], role="ListItem", patterns=patterns)
+            assert p.row == "L1"
+            cell = l1.get(intent, ())
+            want = tuple(r for r, need, _a in cell if need is None or need in patterns)
+            if intent == "expand" and {"invoke", "expand_collapse"} <= patterns:
+                want = tuple(r for r in want if r == "EXP")
+            assert p.order == want, (intent, sorted(patterns))
 
 
 def test_text_like_role_is_click_only_and_refused_with_an_acting_pattern() -> None:
@@ -1076,8 +1162,8 @@ def test_only_ready_imports_the_ladder() -> None:
     root = Path(ladder.__file__).parents[1]
     users = []
     for path in sorted(root.rglob("*.py")):
-        if path.name == "ladder.py":
-            continue
+        if path.name == "ladder.py" or "ladder_probes" in path.parts:
+            continue  # the step 5 probes (5.0) measure it; nothing imports them
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names: list[str] = []
             if isinstance(node, ast.ImportFrom):

@@ -11,6 +11,8 @@ and a result box, and returns data only (`Reply`). The loop thread waits on the 
   turn's usage None, which trips the token budget ([V2.37] P6).
 - **Records** (step 6 §3.1): every call that returned, a reply or a refusal, leaves a
   `CallRecord` with the role its turn names; a call that raised or was abandoned leaves none.
+- **Providers per role** (step 6 §3.3): a role named in `by_role` is sent through its own
+  provider call, every other role through the positional one.
 """
 
 from __future__ import annotations
@@ -30,6 +32,10 @@ from steerai.planner.claude_planner import DEFAULT_MAX_TOKENS, DEFAULT_MODEL, EF
 
 POLL_S: Final = 0.05
 """[V2.40] Q4: the loop thread polls `interrupted()` this often while a call runs (packet 5)."""
+MODEL_MISMATCH: Final = "model_mismatch"
+"""Step 6 R17 ([V2.96], [V2.185]): the response's `model` is absent or is not the id asked for.
+The call counts as failed (a typed error, no reply read): a silent switch of model would break
+the freeze. Steer never sends the `fallbacks` parameter (R18)."""
 MODEL_REFUSAL: Final = "refusal"
 """The provider declined to answer (`stop_reason == "refusal"`): a call made, with no answer;
 the judges read it as an unusable reply (#457 principal 3)."""
@@ -234,7 +240,9 @@ class DecideCalls:
     kill-aware, the usage summed per turn, one `CallRecord` per call that returned.
     `cache_clock` classifies each record's cache outcome and `identity` gives a role's model and
     effort; with either None the outcome is `unknown` (and with no `identity` the model and
-    effort read `unknown`). `clock` times each call (monotonic seconds)."""
+    effort read `unknown`). `clock` times each call (monotonic seconds). `by_role` gives a role
+    its own provider call (step 6 §3.3); `identity` must name the model and effort that role's
+    call is built with."""
 
     def __init__(  # noqa: PLR0913 - the call and its keyword-only knobs
         self,
@@ -249,8 +257,10 @@ class DecideCalls:
         cache_clock: CacheClock | None = None,
         identity: Callable[[Role], tuple[str, str]] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        by_role: Mapping[Role, Call] | None = None,
     ) -> None:
         self._call = call
+        self._by_role: Mapping[Role, Call] = {} if by_role is None else dict(by_role)
         self._cache_clock = cache_clock
         self._identity = identity
         self._clock = clock
@@ -289,7 +299,7 @@ class DecideCalls:
         box: _Box[Reply] = _Box(self._late_error)
         worker = threading.Thread(
             target=_work,
-            args=(self._call, list(system), list(blocks), box),
+            args=(self._by_role.get(role, self._call), list(system), list(blocks), box),
             name="steer-decide",
             daemon=True,  # an abandoned call never holds the process open at exit
         )
@@ -402,7 +412,9 @@ def anthropic_call(
     """[V2.40] Q5: the provider call with v1's planner model and effort. The client carries v1's
     timeout and retry (`DEFAULT_TIMEOUT_S`, `DEFAULT_MAX_RETRIES`). SDK failures map to the model
     codes; any other error is not mapped and propagates. `output_format` ([V2.110] (3)): the
-    structured output asked for, sent as `output_config.format`; None sends none."""
+    structured output asked for, sent as `output_config.format`; None sends none. Step 6 R17: a
+    response whose `model` is absent or is not `model` is `SteerError(MODEL_ERROR,
+    "model_mismatch")`; R18: the request never carries `fallbacks`."""
     output_config: dict[str, object] = {"effort": effort}
     if output_format is not None:
         output_config["format"] = dict(output_format)
@@ -423,6 +435,8 @@ def anthropic_call(
             if mapped is None:
                 raise
             raise mapped from exc
+        if getattr(response, "model", None) != model:
+            raise SteerError(ErrorCode.MODEL_ERROR, MODEL_MISMATCH)
         text = "".join(block.text for block in response.content if block.type == "text")
         stop = response.stop_reason
         return Reply(

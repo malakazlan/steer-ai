@@ -20,11 +20,13 @@ from typing import Any
 import pytest
 
 from steerai.loop2 import wording_pins as pins
+from steerai.loop2.cache_watch import Role
 from steerai.loop2.chain_pages import Page, PageWorld
 from steerai.loop2.consent import GoalRow
-from steerai.loop2.decide_port import DecideCalls, TaskGenerations, anthropic_call
+from steerai.loop2.decide_port import Call, DecideCalls, Reply, TaskGenerations, anthropic_call
 from steerai.loop2.loop import AuditView, IntakeView, TurnView
 from steerai.loop2.prompt_inputs import (
+    GOAL_EFFORT,
     goal_check_call,
     make_audit,
     make_decide,
@@ -32,6 +34,7 @@ from steerai.loop2.prompt_inputs import (
     make_intake,
 )
 from steerai.loop2.task import GoalSpan, Step, Subgoal
+from steerai.loop2.tiers import FROZEN
 from tests.loop2.test_decide_port import WRITE_5M, FakeUsage
 
 GOLDEN = Path(__file__).parent / "golden" / "create_args.json"
@@ -63,13 +66,38 @@ class _Client:
     def create(self, **kwargs: Any) -> object:  # Any: the SDK's keyword arguments
         self.sent.append(kwargs)
         return SimpleNamespace(
+            model=kwargs["model"],  # served by the requested model (R17)
             content=[SimpleNamespace(type="text", text=self._text)],
             stop_reason="end_turn",
             usage=FakeUsage(WRITE_5M),
         )
 
 
+TIERED: dict[str, bool] = {"on": False}
+"""Set by the R1 re-assertion: build every call from `FROZEN`'s tiers, one provider per role
+(step 6 §3.3), instead of the provider calls' own defaults."""
+
+
+def _unrouted(system: list[str], blocks: list[str]) -> Reply:
+    raise AssertionError("a tiered call went to the default provider")
+
+
 def _calls(client: _Client, *, goal: bool = False) -> DecideCalls:
+    if TIERED["on"]:
+        by_role: dict[Role, Call] = {
+            role: anthropic_call(client, model=FROZEN.of(role).model,
+                                 effort=FROZEN.of(role).effort)
+            for role in ("controller", "intake", "audit")
+        }  # fmt: skip
+        assert FROZEN.goal_check.effort == GOAL_EFFORT  # the goal call's effort is fixed
+        by_role["goal_check"] = goal_check_call(client, model=FROZEN.goal_check.model)
+        return DecideCalls(
+            _unrouted,
+            interrupted=lambda: None,
+            generations=TaskGenerations(),
+            late_error=lambda _token: None,
+            by_role=by_role,
+        )
     call = goal_check_call(client) if goal else anthropic_call(client)
     return DecideCalls(
         call,
@@ -145,10 +173,12 @@ CASES: dict[str, Callable[[], list[dict[str, Any]]]] = {  # Any: the SDK's keywo
 }
 
 
-def requests() -> dict[str, list[dict[str, Any]]]:  # Any: the SDK's keyword arguments
-    """Every case's `messages.create` keyword arguments, with `secrets.token_hex` fixed."""
+def requests(*, tiered: bool = False) -> dict[str, list[dict[str, Any]]]:  # Any: SDK kwargs
+    """Every case's `messages.create` keyword arguments, with `secrets.token_hex` fixed; with
+    `tiered`, every call built from `FROZEN`'s tiers through a provider per role."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(secrets, "token_hex", _fixed_hex)
+        patch.setitem(TIERED, "on", tiered)
         return {name: build() for name, build in CASES.items()}
 
 
@@ -161,6 +191,13 @@ def test_every_messages_create_argument_equals_the_golden_copy() -> None:
     sent = requests()
     assert all(len(calls) >= 1 for calls in sent.values())
     assert sent == json.loads(GOLDEN.read_bytes())
+    assert render(sent) == GOLDEN.read_bytes()
+
+
+def test_the_golden_copy_holds_with_the_frozen_tiers() -> None:
+    """Step 6 R1, re-asserted in 6.5: every call built from `FROZEN`, each role on its own
+    provider, sends the golden copy byte for byte."""
+    sent = requests(tiered=True)
     assert render(sent) == GOLDEN.read_bytes()
 
 
