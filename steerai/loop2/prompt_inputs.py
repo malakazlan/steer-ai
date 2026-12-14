@@ -213,7 +213,8 @@ def make_decide(
                     turn=turns,
                     max_calls=view.calls_left,
                     step=step,
-                )
+                ),
+                role="controller",
             )
         except ControllerError as failed:
             per_byte, failed.estimate_low = calibrated(per_byte, sent, failed.usage)
@@ -260,7 +261,7 @@ def make_audit(
         )  # fmt: skip
         _within_bound(calls, system, user)  # over it: refused before any call
         try:
-            doc, usage = calls.turn(lambda ask: parse_audit(ask(system, user)))
+            doc, usage = calls.turn(lambda ask: parse_audit(ask(system, user)), role="audit")
         except ControllerError as failed:
             failed.record = DecideRecord(AUDIT_PROMPT_VERSION_BY_STEP[step], 1, False, True)
             raise
@@ -355,7 +356,7 @@ def make_intake(
             return controller.parse_intake_class(raw, len(view.subgoals))
 
         try:
-            doc, usage = calls.turn(judge)
+            doc, usage = calls.turn(judge, role="intake")
         except ControllerError as failed:
             failed.record = DecideRecord(controller.INTAKE_PROMPT_VERSION, 1, False, True)
             raise
@@ -427,7 +428,7 @@ def make_goal_check(
         system, user = goal_prompt(goal, row, tag=secrets.token_hex(4))
         started = clock()
         try:
-            text, usage = calls.turn(lambda ask: ask([system], [user]))
+            text, usage = calls.turn(lambda ask: ask([system], [user]), role="goal_check")
         except SteerError as failed:
             failure = _goal_failure(failed)
             if failure is None:
