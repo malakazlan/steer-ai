@@ -25,9 +25,15 @@ P4_PAGE: Final = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
     steerPut({{type: type, code: e.keyCode, trusted: e.isTrusted}});
   }}, true);
 }});
+["mousemove", "pointermove"].forEach(function (type) {{
+  window.addEventListener(type, function (e) {{
+    steerPut({{type: type, trusted: e.isTrusted}});
+  }}, true);
+}});
 document.getElementById("field").focus();
 </script></body></html>"""
-"""P4: every key event the page sees, by type and key code."""
+"""P4: every key event the page sees, by type and key code, and every mousemove and pointermove
+([V2.222]: the probe's own pointer move must produce none)."""
 
 P9_PAGE: Final = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>Click probe page</title>{_LOG}
