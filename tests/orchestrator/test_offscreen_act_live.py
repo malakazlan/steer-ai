@@ -6,6 +6,7 @@ adds, never counting the lazily loaded rows as the click's effect."""
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -29,6 +30,12 @@ from steerai.verify.predicates import Appeared
 from steerai.world.model import Snapshot, WorldModel
 
 pytestmark = pytest.mark.windows
+DRAWS_WHEN_COVERED = ("--disable-backgrounding-occluded-windows",)
+"""[V2.228] (#602): a covered window keeps its UIA tree but stops the page's
+IntersectionObserver, so the lazy rows land during the verify (a covering window after the
+scroll: 3 of 3 `scope_churn`; with this switch 10 of 10 pass). Chromium
+ui/base/ui_base_switches.h: "Disable backgrounding renders for occluded windows. Done for tests
+to avoid nondeterministic behavior." The test's own browser only, never product code."""
 PAGE = """<!doctype html><title>Feed page</title>
 <ul id="feed" aria-label="Feed items"></ul>
 <div id="sentinel" style="height:1px"></div>
@@ -82,7 +89,14 @@ def run_load_more(tmp_path: Path, port: int = 9345) -> tuple[StepResult, bool]:
     page = tmp_path / "feed.html"
     page.write_text(PAGE, encoding="utf-8")
     profile_dir = Path(tempfile.mkdtemp(prefix="steer-feed-"))
-    proc = launch_chrome(CHROME_DEFAULT, profile_dir, port, page.as_uri(), window_size=(1000, 640))
+    proc = launch_chrome(
+        CHROME_DEFAULT,
+        profile_dir,
+        port,
+        page.as_uri(),
+        window_size=(1000, 640),
+        extra_args=DRAWS_WHEN_COVERED,
+    )
     try:
         window = wait_window_for_pid(
             proc.pid, title_contains="Google Chrome", image="chrome.exe", process=proc
@@ -123,7 +137,8 @@ def test_an_offscreen_button_on_a_lazy_feed_is_scrolled_waited_clicked_and_verif
 ) -> None:
     result, was_offscreen = run_load_more(tmp_path)
     assert was_offscreen, "the premise: the button starts below the fold"
-    assert result.ok is True, result.to_dict()
+    # a str message prints whole; pytest shortens a dict to '...' (#602)
+    assert result.ok is True, json.dumps(result.to_dict())
     assert result.evidence["scrolls"] >= 1, "scrolled before the gate"
     # #311: the scroll's 400 ms readback is a delivery fact, not the step's proof. Here the
     # button reads on screen from about 16 ms after ScrollIntoView until the lazy rows land
