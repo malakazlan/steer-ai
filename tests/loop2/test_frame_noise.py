@@ -374,6 +374,12 @@ def test_an_edit_inside_a_combobox_owns_the_combobox_subtree() -> None:
     assert _owned(with_edit, _drop(with_edit, OPTIONS, OPTION, WARN), BOX_EDIT) is False
 
 
+def test_a_combobox_inside_a_combobox_owns_only_its_own_subtree() -> None:
+    """Only an Edit borrows its ComboBox parent's subtree (`key_targets`), never a ComboBox."""
+    inner = _el(41, "ComboBox", "Subfolder", 14)
+    assert _owned([*PAGE, inner], _drop([*PAGE, inner], OPTIONS, OPTION), inner) is False
+
+
 def test_an_edit_outside_a_combobox_owns_only_its_own_subtree() -> None:
     hint = _el(53, "List", "Suggestions", 12)
     assert _owned([*PAGE, hint], PAGE, FIELD) is True
