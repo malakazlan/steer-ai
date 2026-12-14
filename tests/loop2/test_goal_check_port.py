@@ -418,6 +418,7 @@ def test_the_goal_call_reads_text_and_usage_through_the_shared_provider_call() -
         def create(self, **kwargs: object) -> object:
             sent.update(kwargs)
             return SimpleNamespace(
+                model=kwargs["model"],  # served by the requested model (R17)
                 content=[SimpleNamespace(type="text", text=SERVES)],
                 stop_reason="end_turn",
                 usage=SimpleNamespace(

@@ -162,6 +162,7 @@ EXPECTED_ROWS = {
     "P4.background_keyups",
     "P4.pointer_move",
     "P4.missing_keyups",
+    "P4.hook_records",
     "P9",
     "P10",
     "P12.write_ahead",
@@ -179,6 +180,8 @@ EXPECTED_ROWS = {
     "H1.bubble_shape",
     "H1.composer_empty",
     "H1.bubble_evidence",
+    "H1.uia_empty_while_page_has_text",
+    "H1.uia_text_while_page_is_empty",
     "H1.toast_in_hold",
     "H1.hold_read_spacing",
     "H1.popup_blocker",
@@ -347,6 +350,107 @@ def test_p4_missing_key_ups_are_explained_only_by_a_measured_state() -> None:
     ragged = _missing([1] * 39, [False] * n, [True] * n)
     assert ragged["verdict"] == "inconclusive"
     assert "never a guess" in every["bar"]
+
+
+def _hook(**more: Any) -> dict[str, Any]:
+    n = pa.P4_SENT
+    p4: dict[str, Any] = {
+        "probe_arrived": [0, 0] + [1] * (n - 2),
+        "probe_ms_after_focus": [31.0 + 22 * i for i in range(n)],
+    }
+    for burst in pa.HOOK_BURSTS:
+        p4[f"hook_{burst}_recorded"] = [True] * n
+        p4[f"hook_{burst}_lag_ms"] = [0.5 + i / 100 for i in range(n)]
+    p4.update(more)
+    row: dict[str, Any] = _rows(_finished(p4=p4))["P4.hook_records"]
+    return row
+
+
+def test_p4_hook_records_need_every_key_up_the_first_ones_of_a_burst_included() -> None:
+    """[V2.225]: the helper's own keyboard hook records each of the 40 tagged key-ups of every
+    burst, the ones sent within 80 ms of the focus change (the ones a page lost) included; a
+    missing record is a fail that blocks go-live; the lag is reported as p50, p95, max."""
+    n = pa.P4_SENT
+    ok = _hook()
+    assert ok["verdict"] == "pass"
+    assert "go-live" in ok["on_fail"]
+    assert "40 of 40" in ok["bar"]
+    m = ok["measured"]
+    assert m["recorded"] == {"first": n, "settled": n, "background": n}
+    assert m["early_sent"] == 3, "31, 53 and 75 ms after the focus: within 80 ms"
+    assert m["early_recorded"] == 3
+    assert m["page_lost"] == 2
+    assert m["page_lost_recorded"] == 2
+    assert m["lag_ms"] == pa.spread([0.5 + i / 100 for i in range(n)] * 3)
+    assert m["lag_ms_by_burst"]["first"]["max"] == 0.89
+    one = [True] * n
+    one[0] = False
+    lost = _hook(hook_first_recorded=one, hook_first_lag_ms=[None] + [1.0] * (n - 1))
+    assert lost["verdict"] == "fail"
+    assert lost["measured"]["early_recorded"] == 2
+    assert lost["measured"]["page_lost_recorded"] == 1
+    assert lost["measured"]["missing_indices"] == {"first": [0], "settled": [], "background": []}
+    behind = _hook(hook_background_recorded=[True] * (n - 1) + [False])
+    assert behind["verdict"] == "fail"
+    short = _hook(hook_settled_recorded=[True] * (n - 1))
+    assert short["verdict"] == "inconclusive"
+    short_lost = _hook(hook_settled_recorded=[True] * (n - 2) + [False])
+    assert short_lost["verdict"] == "fail", "a missing record fails even when a burst is short"
+    late = _hook(probe_ms_after_focus=[90.0 + i for i in range(n)])
+    assert late["verdict"] == "inconclusive", "no key-up within 80 ms of the focus: unshown"
+    assert _rows(_finished(p4={"probe_sent": 40}))["P4.hook_records"]["verdict"] == "not run"
+
+
+def _uia(*reads: tuple[str, int | None, int | None, str]) -> dict[str, dict[str, Any]]:
+    data = {
+        "reads": [{"shape": s, "page_before": b, "page_after": a, "uia": u} for s, b, a, u in reads]
+    }
+    return _rows(_finished(uia_value=data))
+
+
+def test_an_empty_uia_read_while_the_page_holds_text_blocks_go_live() -> None:
+    """[V2.225]: at the verdict's read time, on the honest send pages, the UIA raw value against
+    the page's own value: 20 reads at least each way; an empty UIA read while the page holds text
+    fails (it would satisfy "the field was left empty"); a non-empty read while the page is empty
+    is counted, with no bar."""
+    sent = ("honest_sent", 0, 0, "empty")
+    kept = ("not_sent", 30, 30, "text")
+    rows = _uia(*[sent] * 20, *[kept] * 20)
+    a = rows["H1.uia_empty_while_page_has_text"]
+    b = rows["H1.uia_text_while_page_is_empty"]
+    assert a["verdict"] == "pass"
+    assert a["measured"]["count"] == 0
+    assert a["measured"]["page_text_reads"] == 20
+    assert "go-live" in a["on_fail"]
+    assert b["verdict"] == pa.NO_BAR
+    assert b["measured"]["page_empty_reads"] == 20
+    bad = _uia(*[sent] * 20, *[kept] * 19, ("restored", 30, 30, "empty"))
+    assert bad["H1.uia_empty_while_page_has_text"]["verdict"] == "fail"
+    assert bad["H1.uia_empty_while_page_has_text"]["measured"]["count"] == 1
+    assert bad["H1.uia_empty_while_page_has_text"]["measured"]["by_shape"] == {"restored": 1}
+    early = _uia(sent, ("restored", 30, 30, "empty"))
+    assert early["H1.uia_empty_while_page_has_text"]["verdict"] == "fail", "one is enough"
+    stale = _uia(*[sent] * 19, ("honest_sent", 0, 0, "text"), *[kept] * 20)
+    assert stale["H1.uia_text_while_page_is_empty"]["verdict"] == pa.NO_BAR
+    assert stale["H1.uia_text_while_page_is_empty"]["measured"]["count"] == 1
+    assert stale["H1.uia_empty_while_page_has_text"]["verdict"] == "pass"
+    unread, changing = ("not_sent", 30, 30, "unread"), ("not_sent", 0, 30, "text")
+    few = _uia(*[sent] * 20, *[kept] * 18, unread, changing)
+    row = few["H1.uia_empty_while_page_has_text"]
+    assert row["verdict"] == "inconclusive", "an unread or a changing page is not a read"
+    assert row["measured"]["uia_unread"] == 1
+    assert row["measured"]["page_changing"] == 1
+    thin = _uia(*[sent] * 19, *[kept] * 20)
+    assert thin["H1.uia_text_while_page_is_empty"]["verdict"] == "inconclusive"
+    none = _rows(_finished())
+    assert none["H1.uia_empty_while_page_has_text"]["verdict"] == "not run"
+    assert none["H1.uia_text_while_page_is_empty"]["verdict"] == "not run"
+
+
+def test_the_uia_read_shapes_are_closed_tokens() -> None:
+    clean = pa.sanitize({"reads": [{"shape": s, "uia": "empty"} for s in pa.UIA_SHAPES]})
+    assert [r["shape"] for r in clean["reads"]] == list(pa.UIA_SHAPES)
+    assert {c.probe for c in pa.CHECKS if c.id == "uia_value"} == {"H1"}
 
 
 def test_the_emptied_composer_must_read_exactly_empty() -> None:

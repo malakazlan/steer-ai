@@ -166,6 +166,8 @@ def test_nothing_else_in_loop2_imports_act_types_yet() -> None:
     for path in sorted(LOOP2.rglob("*.py")):
         if path.name in ("act_types.py", "ladder.py", "aim.py", "affordances.py", "__init__.py"):
             continue
+        if "ladder_probes" in path.parts:  # the step 5 probes, which nothing imports (5.0)
+            continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names: list[str] = []
             if isinstance(node, ast.ImportFrom):

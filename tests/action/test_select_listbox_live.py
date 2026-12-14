@@ -13,6 +13,7 @@ zero-distance mouse move inside `acquire_foreground`. The selects are semantic U
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -152,20 +153,21 @@ def test_select_picks_a_scrolled_listbox_option_and_a_native_list_row(tmp_path: 
             trace=ListTrace(),
         )
         option = session.run_step(_step("Kyoto", "s1"))
-        assert option.ok is True, option.to_dict()
-        assert option.evidence["scrolled"] == "delivered_verified", option.to_dict()
+        # a str message prints whole; pytest shortens a dict to '...' (#602)
+        assert option.ok is True, json.dumps(option.to_dict())
+        assert option.evidence["scrolled"] == "delivered_verified", json.dumps(option.to_dict())
         assert option.action is not None
         assert option.action.skipped is False
         assert [s.label for s in option.action.steps] == ["SelectionItemPattern.Select"]
         assert _status(model, window.hwnd) == "dest kyoto, size none"
         row = session.run_step(_step("L", "s2"))
-        assert row.ok is True, row.to_dict()
+        assert row.ok is True, json.dumps(row.to_dict())
         assert "scrolled" not in row.evidence, "the four rows of a size=4 select are on screen"
         assert row.action is not None
         assert [s.label for s in row.action.steps] == ["SelectionItemPattern.Select"]
         assert _status(model, window.hwnd) == "dest kyoto, size L"
         again = session.run_step(_step("L", "s3"))
-        assert again.ok is True, again.to_dict()
+        assert again.ok is True, json.dumps(again.to_dict())
         assert again.action is not None
         assert again.action.skipped is True
         assert _status(model, window.hwnd) == "dest kyoto, size L"

@@ -729,8 +729,8 @@ def test_only_ready_imports_affordances() -> None:
     root = Path(affordances.__file__).parents[1]
     users: list[str] = []
     for path in sorted(root.rglob("*.py")):
-        if path.name == "affordances.py":
-            continue
+        if path.name == "affordances.py" or "ladder_probes" in path.parts:
+            continue  # the step 5 probes (5.0) measure it; nothing imports them
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names: Sequence[str] = []
             if isinstance(node, ast.ImportFrom):

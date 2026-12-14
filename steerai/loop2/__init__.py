@@ -65,6 +65,7 @@ def ready(step: int) -> bool:
         step4_endings,
         task,
         text,
+        tiers,
         turn_trace,
         unstick_probe,
         verify,

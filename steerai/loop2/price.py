@@ -12,12 +12,20 @@ day. The model must be the one the run uses (a price for another model is not a 
 price); all five rates are finite and positive; the per-task cost cap is required, finite and
 positive. Anything else refuses to start (`GATE_BLOCKED` with a closed `price_*` token). A read
 date older than `STALE_DAYS` only warns: the owner decides when to re-read.
+
+Step 6 §3.3 ([V2.219] (7)): a run whose tiers are not `tiers.FROZEN` reads one file per model,
+in this format, at `<directory>/price-<model id>.json` (`%LOCALAPPDATA%/steer` on the machine;
+a FROZEN run keeps its `--price-file`, `price.json`). `price_by_role` maps each role to its own
+model's price, each file read once and checked against the model it is named for, so one
+model's price never prices another's tokens; `records_cost` prices each call record's usage at
+its role's price.
 """
 
 from __future__ import annotations
 
 import json
 import math
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -25,7 +33,9 @@ from typing import Final, TypeGuard
 from urllib.parse import urlsplit
 
 from steerai.errors import ErrorCode, SteerError
+from steerai.loop2.cache_watch import CallRecord, Role
 from steerai.loop2.task import TokenPrice
+from steerai.loop2.tiers import Tiers
 
 MAX_PRICE_FILE_BYTES: Final = 4096
 """A price file is a few hundred bytes; anything larger is never parsed (a boundary input)."""
@@ -74,6 +84,41 @@ def load_price(path: Path, *, model: str, today: date) -> PriceFile:
     )
     stale = (today - read_on).days > STALE_DAYS
     return PriceFile(price=price, max_cost_usd=float(cap), stale=stale)  # type: ignore[arg-type]  # checked by _finite_positive
+
+
+def price_path(directory: Path, model: str) -> Path:
+    """Step 6 §3.3: a model's price file, `price-<model id>.json` in `directory` (the id is held
+    to `tiers.MODEL_ID` by the flag's parser, so it is never a path)."""
+    return directory / f"price-{model}.json"
+
+
+def price_by_role(directory: Path, tiers: Tiers, *, today: date) -> Mapping[Role, TokenPrice]:
+    """Each role's price: `load_price` once per distinct model of `tiers`, from that model's own
+    file, and each role mapped to its model's price."""
+    roles: tuple[Role, ...] = ("controller", "intake", "audit", "goal_check")
+    models = {tiers.of(role).model for role in roles}
+    by_model = {
+        m: load_price(price_path(directory, m), model=m, today=today).price for m in sorted(models)
+    }
+    return {role: by_model[tiers.of(role).model] for role in roles}
+
+
+def records_cost(records: Iterable[CallRecord], prices: Mapping[Role, TokenPrice]) -> float:
+    """Step 6 §3.3, R22: the sum over the call records of each one's usage at its own role's
+    price; NaN when a record's usage was incomplete (the cost is then unknown, never a lower
+    bound read as complete)."""
+    total = 0.0
+    for record in records:
+        if record.usage is None:
+            return math.nan
+        used = record.usage
+        counts = (used.input_tokens, used.output_tokens, used.cache_write_5m,
+                  used.cache_write_1h, used.cache_read)  # fmt: skip
+        for tokens, rate in zip(counts, prices[record.role].rates(), strict=True):
+            if tokens and rate is None:
+                raise _refused("price_rate")
+            total += tokens * (rate or 0.0)
+    return total
 
 
 def _read(path: Path) -> dict[str, object]:
