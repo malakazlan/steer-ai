@@ -360,6 +360,10 @@ def test_the_emptied_composer_must_read_exactly_empty() -> None:
         assert row["measured"]["kinds"] == {"empty": 1, bad: 1}
     none = _rows(_finished(send_pages={"composer_kinds": []}))["H1.composer_empty"]
     assert none["verdict"] == "inconclusive"
+    other = {"composer_kinds": ["empty"] * 5, "composer_other_kinds": {"popup_window": ["text"]}}
+    row = _rows(_finished(send_pages=other))["H1.composer_empty"]
+    assert row["verdict"] == "pass", "a must-not-prove variant's composer is reported, not judged"
+    assert row["measured"]["other_variants"] == {"popup_window": ["text"]}
 
 
 def test_the_new_bubble_must_match_the_verdicts_evidence_rule() -> None:

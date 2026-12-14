@@ -1141,6 +1141,7 @@ class Checks:  # pragma: no cover - live, Windows only
         unread_facts: Counter[str] = Counter()
         bubble: dict[str, Any] = {}
         kinds: list[str] = []
+        other_kinds: dict[str, list[str]] = {}
         dom_lengths: list[int | None] = []
         evidence: list[dict[str, Any]] = []
         toast_reads = toast_mid_holds = toast_holds = 0
@@ -1189,10 +1190,12 @@ class Checks:  # pragma: no cover - live, Windows only
             if not isinstance(held, HeldWatch):
                 raise OSError("the full hold returned no reads")
             kind, length = self._emptied(held.after)
-            kinds.append(kind)
-            dom_lengths.append(length)
             if page.variant == "honest":
+                kinds.append(kind)
+                dom_lengths.append(length)
                 evidence.append(self._evidence(before, held.after, page.text))
+            else:
+                other_kinds.setdefault(page.variant, []).append(kind)
             stamps = [float(r.at_ms) for r in held.reads]
             out["spacing_ms"].extend(pa.gaps(stamps))
             mids = [r for i, r in enumerate(held.reads) if i != held.final]
@@ -1236,6 +1239,7 @@ class Checks:  # pragma: no cover - live, Windows only
                 "toast_seen_reads": toast_reads,
                 "toast_seen_mid_holds": toast_mid_holds,
                 "composer_kinds": kinds,
+                "composer_other_kinds": other_kinds,
                 "composer_dom_len": dom_lengths,
                 "bubble_evidence": evidence,
                 **bubble,

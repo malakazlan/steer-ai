@@ -1070,15 +1070,21 @@ H1_FAIL: Final = "fix the fixture so an honest send can be proven; never the ver
 
 
 def _composer_empty(data: Mapping[str, Any] | None) -> dict[str, Any]:
-    """H1 ([V2.222]): after each send on the live send pages, the composer's raw value (the
-    product's `UiaElements.raw_value`, as the verdict reads it) has length zero."""
+    """H1 ([V2.222]): after each honest send on the live send pages, the composer's raw value
+    (the product's `UiaElements.raw_value`, as the verdict reads it) has length zero. The
+    must-not-prove variants' reads are reported by variant, not judged: those sends must not
+    prove whatever their composer reads."""
     rid = "H1.composer_empty"
-    bar = 'every send\'s emptied composer reads exactly "" (length zero), [V2.172] (2)'
+    bar = 'the emptied composer of every honest send reads exactly "" (length zero), [V2.172] (2)'
     if data is None or "composer_kinds" not in data:
         return _row(rid, bar=bar, on_fail=H1_FAIL, verdict="not run")
     raw = data.get("composer_kinds")
     kinds = [str(k) for k in raw] if isinstance(raw, list) else []
-    measured = {"kinds": dict(Counter(kinds)), "dom_lengths": data.get("composer_dom_len")}
+    measured = {
+        "kinds": dict(Counter(kinds)),
+        "dom_lengths": data.get("composer_dom_len"),
+        "other_variants": data.get("composer_other_kinds"),
+    }
     if not kinds:
         return _row(rid, bar=bar, on_fail=H1_FAIL, verdict="inconclusive", measured=measured)
     verdict: Verdict = "pass" if set(kinds) == {"empty"} else "fail"
