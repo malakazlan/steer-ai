@@ -789,10 +789,7 @@ class V2Ledger:
         if fd is not None:
             with contextlib.suppress(OSError):  # an already-closed handle: nothing to release
                 os.close(fd)
-        if lock_fd is not None:
-            _release(lock_fd)
-        if root_fd is not None:
-            _release(root_fd)
+        _release_both(lock_fd, root_fd)
 
     def end(self) -> EndResult:
         """[V2.236] (4), [V2.238] (2), the task's end, in this fixed order: the thread check
@@ -831,10 +828,7 @@ class V2Ledger:
             if fd is not None:
                 with contextlib.suppress(OSError):  # interrupted before the close: give it back
                     os.close(fd)
-            if lock_fd is not None:
-                _release(lock_fd)
-            if root_fd is not None:
-                _release(root_fd)
+            _release_both(lock_fd, root_fd)
 
     def _judge_and_move(self) -> EndResult:
         try:
@@ -862,6 +856,21 @@ class V2Ledger:
 
     def __exit__(self, *_: object) -> None:
         self.close()
+
+
+def _release_both(lock_fd: int | None, root_fd: int | None) -> None:
+    """The task lock, then the root lock, each released even when the other's release raises
+    (an interrupt: `_release` suppresses OSError); the first error is the one re-raised."""
+    first: BaseException | None = None
+    for fd in (lock_fd, root_fd):
+        if fd is None:
+            continue
+        try:
+            _release(fd)
+        except BaseException as exc:  # noqa: BLE001 - kept and re-raised once both ran
+            first = first if first is not None else exc
+    if first is not None:
+        raise first
 
 
 def _release(lock_fd: int) -> None:

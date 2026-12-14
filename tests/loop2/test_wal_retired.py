@@ -963,3 +963,105 @@ def test_the_operator_help_says_the_retired_folder_must_not_be_cleaned(
     assert "repeat a send" in text
     doc = " ".join((wal.__doc__ or "").split())
     assert "must not be cleaned" in doc
+
+
+@pytest.mark.parametrize("own", ["top_level", "retired"])
+def test_the_budget_is_judged_before_the_tasks_own_file_is_decrypted(
+    tmp_path: Path, own: str
+) -> None:
+    """[V2.236] (3): by stat BEFORE any file is decrypted, the task's own (live or retired
+    candidate) included; the task's file is the only ledger under the root."""
+    ledger = _open(tmp_path)
+    _closed(ledger, "delivered_verified")
+    if own == "top_level":
+        ledger.close()
+        size = ledger_path(tmp_path, "t-1").stat().st_size
+    else:
+        assert ledger.end() == "retired"
+        size = retired_path(tmp_path, "t-1").stat().st_size
+    calls: list[bytes] = []
+
+    def unprotect(blob: bytes) -> bytes:
+        calls.append(blob)
+        return FAKE.unprotect(blob)
+
+    spy = wal.Codec(protect=FAKE.protect, unprotect=unprotect)
+    with pytest.raises(WalError, match="ledger_scan_over_budget"):
+        start(tmp_path, "t-1", codec=spy, scan_budget_bytes=size - 1)
+    assert calls == []
+    (_assert_live if own == "top_level" else _assert_retired)(tmp_path)
+
+
+def _spied_end(ledger: V2Ledger, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    touched: list[str] = []
+    monkeypatch.setattr(os, "fsync", lambda _fd: touched.append("fsync"))
+    monkeypatch.setattr(os, "rename", lambda *_a: touched.append("rename"))
+    monkeypatch.setattr(wal, "_replay", lambda *_a, **_k: touched.append("judge"))
+    with pytest.raises(WalError, match="wal_unavailable"):
+        ledger.end()
+    monkeypatch.undo()
+    return touched
+
+
+def test_a_second_end_is_refused_and_moves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = _open(tmp_path)
+    assert ledger.end() == "retired"
+    assert _spied_end(ledger, monkeypatch) == []
+    _assert_retired(tmp_path)
+    assert _root_free(tmp_path)
+
+
+def test_an_end_after_close_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ledger = _open(tmp_path)
+    _closed(ledger, "delivered_verified")
+    ledger.close()
+    assert _spied_end(ledger, monkeypatch) == []
+    _assert_live(tmp_path)
+    assert _root_free(tmp_path)
+
+
+@pytest.mark.parametrize("how", ["end", "close"])
+def test_a_failing_task_lock_release_still_releases_the_root_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    ledger = _open(tmp_path)
+    _closed(ledger, "delivered_verified")
+    task_fd = ledger._lock_fd
+    real = wal._release
+
+    def release(fd: int) -> None:
+        if fd == task_fd:
+            raise CrashError("the task lock's release")
+        real(fd)
+
+    monkeypatch.setattr(wal, "_release", release)
+    with pytest.raises(CrashError, match="task lock"):
+        ledger.end() if how == "end" else ledger.close()
+    monkeypatch.undo()
+    assert _root_free(tmp_path)
+    assert task_fd is not None
+    os.close(task_fd)  # the handle the failed release kept: the OS would close it at death
+    assert _task_free(tmp_path, "t-1")
+
+
+def test_when_both_releases_fail_the_first_error_is_raised(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ledger = _open(tmp_path)
+    held = [ledger._lock_fd, ledger._root_fd]
+    seen: list[int] = []
+
+    def release(fd: int) -> None:
+        seen.append(fd)
+        raise CrashError(f"release {len(seen)}")
+
+    monkeypatch.setattr(wal, "_release", release)
+    with pytest.raises(CrashError, match="release 1"):
+        ledger.close()
+    monkeypatch.undo()
+    assert seen == held
+    for fd in held:
+        assert fd is not None
+        os.close(fd)
