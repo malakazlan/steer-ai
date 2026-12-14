@@ -13,7 +13,20 @@ from pathlib import Path
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
-from steerai.loop2.price import MAX_PRICE_FILE_BYTES, STALE_DAYS, PriceFile, load_price
+from steerai.loop2 import price as price_module
+from steerai.loop2.cache_watch import CallRecord, Role
+from steerai.loop2.loop import TokenUsage
+from steerai.loop2.price import (
+    MAX_PRICE_FILE_BYTES,
+    STALE_DAYS,
+    PriceFile,
+    load_price,
+    price_by_role,
+    price_path,
+    records_cost,
+)
+from steerai.loop2.task import TokenPrice
+from steerai.loop2.tiers import RoleModel, Tiers
 
 MODEL = "claude-opus-5"
 TODAY = date(2026, 11, 15)
@@ -209,3 +222,98 @@ def test_a_duplicate_key_refuses(tmp_path: Path) -> None:
     assert _raw_refused(tmp_path, text) == "price_duplicate_key"
     nested = json.dumps(_doc()).replace('"input": 5.0', '"input": 5.0, "input": 0.0')
     assert _raw_refused(tmp_path, nested) == "price_duplicate_key"
+
+
+# ---- step 6 §3.3: one price file per model, each role priced at its own model's rates ----------
+
+RATES_B = {"input": 1.0, "output": 2.0, "cache_write_5m": 3.0, "cache_write_1h": 4.0,
+           "cache_read": 7.0}  # fmt: skip
+"""Test rates for a second model, distinct from `RATES` in every category (not real prices), so
+a token priced at the wrong model's rate changes the sum."""
+OTHER = "claude-opus-5-5"
+
+
+def _price_dir(tmp_path: Path, models: dict[str, dict[str, float]]) -> Path:
+    for model, rates in models.items():
+        doc = _doc(model=model, usd_per_million_tokens=dict(rates))
+        (tmp_path / f"price-{model}.json").write_text(json.dumps(doc), encoding="utf-8")
+    return tmp_path
+
+
+def _tiers(controller: str, judges: str) -> Tiers:
+    return Tiers(RoleModel(controller, "medium"), RoleModel(judges, "medium"),
+                 RoleModel(judges, "medium"), RoleModel(judges, "low"))  # fmt: skip
+
+
+def _record(role: Role, model: str, usage: TokenUsage | None) -> CallRecord:
+    return CallRecord(role, model, "medium", 0.0, 1.0, usage, "read")
+
+
+def test_the_price_file_of_a_model_is_named_by_its_id(tmp_path: Path) -> None:
+    assert price_path(tmp_path, OTHER) == tmp_path / "price-claude-opus-5-5.json"
+
+
+def test_each_role_gets_its_models_price_read_once_per_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = _price_dir(tmp_path, {MODEL: RATES, OTHER: RATES_B})
+    read: list[str] = []
+    real = price_module.load_price
+
+    def counted(path: Path, *, model: str, today: date) -> PriceFile:
+        read.append(path.name)
+        return real(path, model=model, today=today)
+
+    monkeypatch.setattr(price_module, "load_price", counted)
+    prices = price_by_role(directory, _tiers(OTHER, MODEL), today=TODAY)
+    assert sorted(read) == ["price-claude-opus-5-5.json", "price-claude-opus-5.json"]
+    assert prices["controller"].usd_per_input_token == pytest.approx(1.0e-6)
+    for role in ("intake", "audit", "goal_check"):
+        assert prices[role].usd_per_input_token == pytest.approx(5.0e-6)
+    read.clear()
+    one = price_by_role(directory, _tiers(OTHER, OTHER), today=TODAY)
+    assert read == ["price-claude-opus-5-5.json"]  # the design's example: one file, four roles
+    assert all(p.usd_per_output_token == pytest.approx(2.0e-6) for p in one.values())
+
+
+def test_a_price_file_for_another_model_never_prices_this_one(tmp_path: Path) -> None:
+    doc = _doc(model=MODEL)  # claude-opus-5's rates, filed under claude-opus-5-5's name
+    (tmp_path / f"price-{OTHER}.json").write_text(json.dumps(doc), encoding="utf-8")
+    _price_dir(tmp_path, {MODEL: RATES})
+    with pytest.raises(SteerError) as refused:
+        price_by_role(tmp_path, _tiers(OTHER, MODEL), today=TODAY)
+    assert refused.value.message == "price_model"
+    with pytest.raises(SteerError, match="price_missing"):
+        price_by_role(tmp_path / "none", _tiers(MODEL, MODEL), today=TODAY)
+
+
+def test_a_mixed_task_is_priced_per_role(tmp_path: Path) -> None:
+    """R22: a task's cost is each call record's usage at its own role's price."""
+    prices = price_by_role(
+        _price_dir(tmp_path, {MODEL: RATES, OTHER: RATES_B}), _tiers(OTHER, MODEL), today=TODAY
+    )
+    used = TokenUsage(input_tokens=1000, output_tokens=100, cache_write_5m=10,
+                      cache_write_1h=1, cache_read=4000)  # fmt: skip
+    records = [_record("controller", OTHER, used), _record("intake", MODEL, used),
+               _record("audit", MODEL, used)]  # fmt: skip
+    at_b = (1000 * 1.0 + 100 * 2.0 + 10 * 3.0 + 1 * 4.0 + 4000 * 7.0) / 1e6
+    at_a = (1000 * 5.0 + 100 * 25.0 + 10 * 6.25 + 1 * 10.0 + 4000 * 0.5) / 1e6
+    assert records_cost(records, prices) == pytest.approx(at_b + 2 * at_a)
+    assert records_cost([], prices) == 0.0
+
+
+def test_a_record_with_no_usage_makes_the_cost_incomplete(tmp_path: Path) -> None:
+    prices = price_by_role(_price_dir(tmp_path, {MODEL: RATES}), _tiers(MODEL, MODEL), today=TODAY)
+    records = [_record("controller", MODEL, TokenUsage(10, 1)), _record("audit", MODEL, None)]
+    assert math.isnan(records_cost(records, prices))
+
+
+def test_a_used_category_with_no_rate_is_refused_never_free() -> None:
+    price = TokenPrice(usd_per_input_token=1e-6, usd_per_output_token=1e-6,
+                       source="https://docs.example.com/pricing", read_on=TODAY)  # fmt: skip
+    prices: dict[Role, TokenPrice] = dict.fromkeys(("controller", "intake"), price)
+    assert records_cost([_record("controller", MODEL, TokenUsage(10, 1))], prices) == pytest.approx(
+        1.1e-5
+    )
+    with pytest.raises(SteerError, match="price_rate"):
+        records_cost([_record("intake", MODEL, TokenUsage(10, 1, cache_read=5))], prices)

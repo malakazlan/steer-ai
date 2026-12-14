@@ -236,6 +236,38 @@ def test_each_send_variant_runs_its_own_effect() -> None:
         assert "setTimeout" not in effects[variant], variant
 
 
+@pytest.mark.parametrize("page", SEND_PAGES, ids=lambda p: p.page_id)
+def test_every_clear_of_the_composer_sets_exactly_the_empty_string(page: SendPage) -> None:
+    """H1 ([V2.222]): the strict send needs the emptied composer to read exactly "" (length zero,
+    [V2.172] (2)); the only input kind the send pages use is a textarea, which starts empty and
+    is only ever cleared with the empty string literal, never a newline or a zero-width space."""
+    tree = _tree(render_send(page))
+    composer = _one(tree, id="composer")
+    assert composer.tag == "textarea"
+    assert composer.text == ""
+    cleared = re.findall(r"composer\.value\s*=\s*([^;]*);", tree.scripts)
+    assert set(cleared) <= {'""'}
+    assert bool(cleared) == (page.variant != "noop")
+    assert "textContent" not in "".join(re.findall(r"composer\.[A-Za-z]+", tree.scripts))
+
+
+def test_the_sent_bubble_is_an_unnamed_group_holding_one_text_span() -> None:
+    """H1 ([V2.222]), [V2.183] (6): the bubble the page's send appends has the shape the strict
+    verdict accepts as evidence: an unnamed group whose one child is a span of the text."""
+    scripts = _tree(render_send(send_page("s1"))).scripts
+    body = re.search(r"function bubble\(text\) \{(.*?)return b;", scripts, flags=re.S)
+    assert body is not None
+    lines = [line.strip() for line in body.group(1).strip().splitlines()]
+    assert lines == [
+        'var b = document.createElement("div");',
+        'b.className = "bubble out";',
+        'b.setAttribute("role", "group");',
+        'var s = document.createElement("span");',
+        "s.textContent = text;",
+        "b.appendChild(s);",
+    ]
+
+
 def test_the_timed_variants_cross_the_hold_as_their_issue_says() -> None:
     """#523 SC-02/SC-03 and the packet's 'bubble after the hold': the flash and the removal land
     inside the 5 s submit guard; the late bubble lands well after it."""
