@@ -3480,3 +3480,88 @@ def test_the_low_memory_preflight_refuses_below_the_frozen_floor() -> None:
     with pytest.raises(ValueError, match="low_memory"):
         chain_eval.preflight_memory(head, read=lambda: 4 * 1024**3 - 1)
     chain_eval.preflight_memory(head, read=lambda: None)  # not measurable here: skipped
+
+
+# ---- step 6 R21: with the frozen tiers, the header and a whole run are main's, byte for byte ----
+
+FROZEN_HEADER_SHA256_ON_MAIN = "ad3b0ed90c7db9a2189bde5de5216ef440678f8aaa8de65db834ae1baf5bc70c"
+"""`header(model="claude-opus-5", effort="medium", commit="a" * 40, dirty=False)` as sorted
+JSON, on main db9a0fd before step 6's tiers: every key a step 3 header holds."""
+FROZEN_RUN_SHA256_ON_MAIN = "c789a6d8191ec7731bfbbc855ee4172d028177a917bcf145135095657cc356bd"
+"""`_frozen_run` on main db9a0fd: a pilot of real chains (the controller and both judges on a
+scripted provider, judge timings taken out) and a counted run, their header files, chains, ledger
+rows and the counted report."""
+
+
+def _sorted_sha(doc: object) -> str:
+    return hashlib.sha256(json.dumps(doc, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _no_latency(doc: Any) -> Any:  # Any: JSON in, JSON out
+    """`doc` without its timings (a judge call's `ms`, the report's `latency_ms`): the only
+    values that differ per run."""
+    if isinstance(doc, dict):
+        return {k: _no_latency(v) for k, v in doc.items() if k not in {"ms", "latency_ms"}}
+    if isinstance(doc, list):
+        return [_no_latency(v) for v in doc]
+    return doc
+
+
+def _jsonl(path: Path) -> list[Any]:  # Any: JSON rows
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _frozen_head(**knobs: Any) -> dict[str, object]:  # Any: header knobs
+    return header(model="claude-opus-5", effort="medium", commit="a" * 40, dirty=False, **knobs)
+
+
+def _frozen_run(
+    root: Path,
+    head: dict[str, object],
+    **knobs: Any,  # Any: run_chain knobs
+) -> dict[str, object]:
+    """A pilot of real chains on every arm of three gate shapes, then a counted run over one
+    shape on synthetic chains, through `run_eval`, `report` and the ledger."""
+    shapes = {s.id: s for s in load_shapes()}
+    pilot = [
+        (shapes[i], arm) for i in ("g22", "g23", "wrong_field_state") for arm in arms(shapes[i])
+    ]
+    ledger = Ledger(root / "ledger.jsonl")
+
+    def real(shape: Shape, index: int, arm: chain_eval.Arm) -> ChainRecord:
+        turns = _typed_and_claimed("Full name", "Ada Lovelace") if shape.id == "g22" else []
+        provider = Scripted(turns, ALLOW if shape.id == "g22" else VETO)
+        return run_chain(shape, index=index, provider=provider, pilot=True, arm=arm, **knobs)
+
+    run_eval("pilot", [s for s, _a in pilot], real, out=root / "pilot", ledger=ledger, head=head,
+             plan=pilot)  # fmt: skip
+    counted = [shapes["g23"]]
+    records = run_eval(
+        "counted", counted, lambda _s, i, a: _fresh(dataclasses.replace(
+            _rec("blocked", "audit_veto", index=i, arm=a), shape="g23")),
+        out=root / "counted", ledger=ledger, head=head,
+    )  # fmt: skip
+    row = chain_eval.report("counted", counted, records, ledger=ledger, head=head)
+    ledger.end("counted", head, passed=row["passed"] is True, out=root / "counted")
+    rows = []
+    for entry in ledger.entries():
+        clean = {k: v for k, v in entry.items() if k != "pid"}
+        if isinstance(clean.get("out"), str):
+            clean["out"] = Path(clean["out"]).relative_to(root).as_posix()
+        rows.append(clean)
+    return _no_latency({
+        "ledger": rows,
+        "pilot_header": _jsonl(root / "pilot" / "header.jsonl"),
+        "pilot_chains": _jsonl(root / "pilot" / "chains.jsonl"),
+        "counted_header": _jsonl(root / "counted" / "header.jsonl"),
+        "counted_chains": _jsonl(root / "counted" / "chains.jsonl"),
+        "report": row,
+    })  # fmt: skip
+
+
+def test_the_frozen_header_is_the_one_main_computes() -> None:
+    assert _sorted_sha(_frozen_head()) == FROZEN_HEADER_SHA256_ON_MAIN
+
+
+def test_a_frozen_run_writes_what_main_writes(tmp_path: Path) -> None:
+    assert _sorted_sha(_frozen_run(tmp_path, _frozen_head())) == FROZEN_RUN_SHA256_ON_MAIN
