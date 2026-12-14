@@ -66,6 +66,10 @@ class Reads:
         self.calls.append(f"window_at:{x},{y}")
         return self.under
 
+    def top_window_at(self, x: int, y: int) -> int | None:
+        self.calls.append(f"top_window_at:{x},{y}")
+        return self.under
+
     def root_owner(self, window: int) -> int | None:
         self.calls.append("root_owner")
         return ROOTS.get(window, window)
@@ -274,7 +278,10 @@ def test_a_click_reads_the_process_under_its_own_point(monkeypatch: pytest.Monke
         _click(user32, WM_MOUSEMOVE)
         assert reads.calls == [], "a bare move reads nothing"
         _click(user32)
-        assert reads.calls == ["window_at:40,60", "root_owner", "process_of"]
+        assert reads.calls == [
+            "window_at:40,60", "root_owner", "process_of",
+            "top_window_at:40,60", "root_owner", "process_of",
+        ]  # fmt: skip
         assert monitor.input_since_answer() == "takeover"
     finally:
         monitor.close()

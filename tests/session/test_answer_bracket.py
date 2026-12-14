@@ -41,7 +41,7 @@ ENTER = 0x0D
 SHIFT = 0x10
 A_KEY = 0x41
 WM_LBUTTONUP = 0x0202
-AT_CONSOLE = Seen(foreground=CONSOLE, under=CONSOLE, lag_ms=0)
+AT_CONSOLE = Seen(foreground=CONSOLE, under=CONSOLE, lag_ms=0, top=CONSOLE)
 
 
 def _v2() -> Classifier:
@@ -215,10 +215,11 @@ def test_a_click_on_the_targets_process_is_a_takeover(message: int) -> None:
 
 
 def test_a_click_elsewhere_with_the_target_in_front_is_the_answer() -> None:
-    """A click goes where the pointer is: only the window under it decides."""
+    """A click goes where the pointer is: only the windows at its point decide (the window
+    under it and the first top-level window there, [V2.227]), never the foreground."""
     c = _v2()
     c.open_bracket(TARGET)
-    _mouse(c, seen=Seen(foreground=TARGET, under=CONSOLE, lag_ms=0))
+    _mouse(c, seen=Seen(foreground=TARGET, under=CONSOLE, lag_ms=0, top=CONSOLE))
     assert c.input_since_open() is None
 
 
@@ -544,6 +545,12 @@ class Reads:
             raise OSError(5, "access denied")
         return self.under
 
+    def top_window_at(self, x: int, y: int) -> int | None:
+        self.calls.append(f"top_window_at:{x},{y}")
+        if self.raises == "top_window_at":
+            raise OSError(5, "access denied")
+        return self.under
+
     def root_owner(self, window: int) -> int | None:
         self.calls.append(f"root_owner:{window:#x}")
         if self.raises == "root_owner":
@@ -562,7 +569,8 @@ class Reads:
 def test_a_key_reads_the_foregrounds_process_a_click_the_pointers_a_wheel_both() -> None:
     reads = Reads(front=TARGET_WIN, under=CONSOLE_WIN)
     assert read_seen(reads, message=None, pt=(0, 0), lag_ms=3) == Seen(TARGET, None, 3)
-    assert read_seen(reads, message=WM_LBUTTONDOWN, pt=(7, 9), lag_ms=0) == Seen(None, CONSOLE, 0)
+    click = read_seen(reads, message=WM_LBUTTONDOWN, pt=(7, 9), lag_ms=0)
+    assert click == Seen(None, CONSOLE, 0, CONSOLE)
     assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(1, 2), lag_ms=0) == Seen(TARGET, CONSOLE, 0)
     assert "window_at:7,9" in reads.calls
 
@@ -660,7 +668,8 @@ def test_a_window_another_process_created_reads_as_its_root_owners_process(windo
     would miss it."""
     reads = Reads(front=window, under=window)
     assert read_seen(reads, message=None, pt=(0, 0), lag_ms=0) == Seen(TARGET, None, 0)
-    assert read_seen(reads, message=WM_LBUTTONDOWN, pt=(3, 3), lag_ms=0) == Seen(None, TARGET, 0)
+    click = read_seen(reads, message=WM_LBUTTONDOWN, pt=(3, 3), lag_ms=0)
+    assert click == Seen(None, TARGET, 0, TARGET)
     assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(3, 3), lag_ms=0) == Seen(TARGET, TARGET, 0)
     assert f"process_of:{window:#x}" not in reads.calls, "the process of the root owner only"
     c = _v2()

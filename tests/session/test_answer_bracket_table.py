@@ -65,7 +65,7 @@ def pure(inside: Sequence[Ev], after: Sequence[Ev]) -> bool:
     return input_after_answer(events)
 
 
-AT_CONSOLE = Seen(foreground=CONSOLE_PROCESS, under=CONSOLE_PROCESS, lag_ms=0)
+AT_CONSOLE = Seen(foreground=CONSOLE_PROCESS, under=CONSOLE_PROCESS, lag_ms=0, top=CONSOLE_PROCESS)
 
 
 def feed_classifier(c: Classifier, events: Sequence[Ev], start: float) -> None:
@@ -96,6 +96,10 @@ class _Console:
         return CONSOLE
 
     def window_at(self, x: int, y: int) -> int | None:
+        del x, y
+        return CONSOLE
+
+    def top_window_at(self, x: int, y: int) -> int | None:
         del x, y
         return CONSOLE
 

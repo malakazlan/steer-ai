@@ -281,6 +281,10 @@ class _Windows:
         del x, y
         return None
 
+    def top_window_at(self, x: int, y: int) -> int | None:
+        del x, y
+        return None
+
     def root_owner(self, window: int) -> int | None:
         return self.roots.get(window)
 

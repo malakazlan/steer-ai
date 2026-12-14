@@ -5,7 +5,23 @@ helper process's hook callbacks. Reads only: nothing here sends input, so the he
 
 Microsoft Learn (read 2026-12-14; quotes in the D1 evidence file):
 - `GetForegroundWindow`: "The foreground window can be NULL in certain circumstances".
-- `WindowFromPoint`: NULL when no window exists at the point; never a hidden or disabled window.
+- `WindowFromPoint`: NULL when no window exists at the point; the page says it never returns a
+  hidden or disabled window. NOT RELIED ON: on Windows 10 19045, with injected input, it RETURNED a
+  disabled top-level window (the disabled target owner 3 of 3, a disabled cover 3 of 3; [V2.230],
+  PR #608). The owner session repeats that with the real mouse; until then the product relies on
+  the documented behaviour through the second read below, and on neither behaviour alone.
+- `ChildWindowFromPointEx` (read 2026-12-14), the second read of a click ([V2.227], [V2.230]): the
+  point is in CLIENT coordinates of the parent (`hwndParent`), so the hook's screen point is first
+  converted to the desktop window's client coordinates (`ScreenToClient`: nonzero on success, zero
+  on failure; "All coordinates are in device units"); only immediate children are searched (over
+  the desktop window: the top-level windows); with several containing the point it returns "the
+  first window in the list" (the list's order "depends on the Z order"; measured topmost 12 of 12,
+  [V2.230]); the parent itself when the point is in no child that meets the flags; NULL when the
+  point lies outside the parent or on failure. Flags `CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT`,
+  never `CWP_SKIPDISABLED`. A NULL, a failed conversion and the desktop window itself are unread,
+  hence a takeover. A point on a monitor other than the primary one, and the read's cost with a
+  hung window under a real mouse, are measured in the owner session ([V2.230]); the cost measured
+  here was p99 0.048 ms, max 3.2 ms over 505 samples, against the hook's 50 ms budget.
 - `GetAncestor(GA_ROOTOWNER)`: "the owned root window by walking the chain of parent and owner
   windows"; NULL on failure and for the desktop window.
 - `GetWindowThreadProcessId`: returns the id of the thread that CREATED the window, zero for an
@@ -39,11 +55,15 @@ GA_ROOTOWNER: Final = 3
 DPI_PER_MONITOR_V2: Final = -4
 """`DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` (windef.h)."""
 ERROR_ACCESS_DENIED: Final = 5
+CWP_SKIPINVISIBLE: Final = 0x0001
+CWP_SKIPTRANSPARENT: Final = 0x0004
+"""winuser.h (Microsoft Learn, ChildWindowFromPointEx); `CWP_SKIPDISABLED` (0x0002) is never
+used: the second read exists to see disabled windows ([V2.227])."""
 
 
 class Win32WindowReads:
     """`hook_classifier.WindowReads` over a user32 whose signatures are declared (`load_user32`);
-    a fake with the same five calls stands in for it in the unit tests. Every failure is None."""
+    a fake with the same calls stands in for it in the unit tests. Every failure is None."""
 
     def __init__(self, user32: Any) -> None:  # Any: a ctypes DLL (or its test stand-in)
         self._u32 = user32
@@ -53,6 +73,25 @@ class Win32WindowReads:
 
     def window_at(self, x: int, y: int) -> int | None:
         return int(self._u32.WindowFromPoint(wintypes.POINT(x, y)) or 0) or None
+
+    def top_window_at(self, x: int, y: int) -> int | None:
+        """[V2.227], [V2.230]: the first top-level window at screen point (x, y), disabled
+        windows included: the desktop window's child at the point converted to the desktop's
+        client coordinates. None when the desktop or the conversion cannot be read, on NULL, and
+        when the desktop itself comes back (no application window at the point)."""
+        desktop = int(self._u32.GetDesktopWindow() or 0)
+        if not desktop:
+            return None
+        point = wintypes.POINT(x, y)
+        if not self._u32.ScreenToClient(desktop, ctypes.byref(point)):
+            return None
+        found = int(
+            self._u32.ChildWindowFromPointEx(
+                desktop, point, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT
+            )
+            or 0
+        )
+        return found if found and found != desktop else None
 
     def root_owner(self, window: int) -> int | None:
         """The root owner, refused (None) when it is not a child of the desktop window: a
@@ -84,6 +123,10 @@ def load_user32() -> Any:  # pragma: no cover - Windows only; Any: the ctypes DL
     u.GetAncestor.restype = ctypes.c_void_p
     u.GetDesktopWindow.argtypes = ()
     u.GetDesktopWindow.restype = ctypes.c_void_p
+    u.ScreenToClient.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.POINT))
+    u.ScreenToClient.restype = wintypes.BOOL
+    u.ChildWindowFromPointEx.argtypes = (ctypes.c_void_p, wintypes.POINT, wintypes.UINT)
+    u.ChildWindowFromPointEx.restype = ctypes.c_void_p
     u.GetWindowThreadProcessId.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD))
     u.GetWindowThreadProcessId.restype = wintypes.DWORD
     u.SetProcessDpiAwarenessContext.argtypes = (ctypes.c_void_p,)

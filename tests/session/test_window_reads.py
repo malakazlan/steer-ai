@@ -12,6 +12,8 @@ import pytest
 
 from steerai.session.hook_classifier import WM_LBUTTONDOWN, Seen, read_seen, resolve_process
 from steerai.session.window_reads import (
+    CWP_SKIPINVISIBLE,
+    CWP_SKIPTRANSPARENT,
     DPI_PER_MONITOR_V2,
     GA_PARENT,
     GA_ROOTOWNER,
@@ -46,6 +48,24 @@ class FakeUser32:
         self.thread_but_no_write = False
         self.write_on_failure = False
         self.desktop = DESKTOP
+        self.top: int | None = TARGET
+        self.origin = (-1920, 0)
+        """The desktop window's client origin in screen coordinates (a monitor left of the
+        primary one makes it negative): `ScreenToClient` subtracts it."""
+        self.converts = True
+        self.child_calls: list[tuple[int, tuple[int, int], int]] = []
+
+    def ScreenToClient(self, window: int, point: Any) -> bool:  # noqa: N802 - user32's name
+        if not self.converts:
+            return False
+        assert window == self.desktop
+        point._obj.x -= self.origin[0]
+        point._obj.y -= self.origin[1]
+        return True
+
+    def ChildWindowFromPointEx(self, parent: int, point: Any, flags: int) -> int | None:  # noqa: N802 - user32's name
+        self.child_calls.append((parent, (point.x, point.y), flags))
+        return self.top
 
     def GetForegroundWindow(self) -> int | None:  # noqa: N802 - user32's name
         return self.front
@@ -146,13 +166,13 @@ def test_the_rule_over_the_live_reads_binds_the_root_owners_process() -> None:
     reads, _u = _reads()
     assert resolve_process(reads, CHILD) == 4321
     seen = read_seen(reads, message=WM_LBUTTONDOWN, pt=(5, 5), lag_ms=0)
-    assert seen == Seen(None, 4321, 0)
+    assert seen == Seen(None, 4321, 0, top=4321)
 
 
 def test_a_failed_ancestor_read_is_a_takeover() -> None:
     """R7: an event whose window has no readable root owner carries an unread process."""
     reads, u = _reads()
-    u.under = 0x0BAD
+    u.under = u.top = 0x0BAD
     assert read_seen(reads, message=WM_LBUTTONDOWN, pt=(5, 5), lag_ms=0) == Seen(None, None, 0)
 
 
@@ -182,3 +202,43 @@ def test_the_dpi_context_is_set_to_per_monitor_v2() -> None:
 def test_a_refused_set_is_true_only_when_per_monitor_v2_is_already_in_force() -> None:
     assert per_monitor_v2(FakeDpi(sets=False, current=ctypes.c_void_p(-4).value or 0))
     assert not per_monitor_v2(FakeDpi(sets=False, current=ctypes.c_void_p(-2).value or 0))
+
+
+# ---- [V2.227], [V2.230]: the second read, the first top-level window at a point ------------
+
+
+def test_the_second_read_asks_the_desktop_in_client_coordinates_with_disabled_included() -> None:
+    """Microsoft Learn, ChildWindowFromPointEx (read 2026-12-14): the point is in CLIENT
+    coordinates of the parent; only immediate children (the top-level windows) are searched;
+    CWP_SKIPDISABLED (0x0002) is never passed."""
+    reads, u = _reads()
+    assert reads.top_window_at(-100, 50) == TARGET
+    assert u.child_calls == [(DESKTOP, (1820, 50), 0x0001 | 0x0004)]
+    assert CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT == 0x0005
+    assert not u.child_calls[0][2] & 0x0002
+
+
+@pytest.mark.parametrize("empty", [None, 0])
+def test_a_null_second_read_is_none(empty: int | None) -> None:
+    """NULL: the point lies outside the parent, or the call failed (Microsoft Learn)."""
+    reads, u = _reads()
+    u.top = empty
+    assert reads.top_window_at(1, 1) is None
+
+
+def test_the_desktop_window_itself_is_no_top_level_window() -> None:
+    """The point is inside the desktop but in none of its children: the parent comes back
+    (Microsoft Learn); that names no application, so it is unread."""
+    reads, u = _reads()
+    u.top = DESKTOP
+    assert reads.top_window_at(1, 1) is None
+
+
+def test_a_failed_conversion_or_an_unread_desktop_makes_no_second_read() -> None:
+    reads, u = _reads()
+    u.converts = False
+    assert reads.top_window_at(1, 1) is None
+    u.converts = True
+    u.desktop = 0
+    assert reads.top_window_at(1, 1) is None
+    assert u.child_calls == []
