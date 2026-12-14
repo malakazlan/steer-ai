@@ -87,6 +87,12 @@ jobs:
           }
           Show-Defender 'after update'
       - run: uv run pytest
+      # Also the time of every Defender update event since this VM booted, id and UTC time only
+      # (no message text), to place a UIA-timeout failure against a signature load. Event ids
+      # (Microsoft Learn, Microsoft Defender Antivirus event IDs and error codes:
+      #   https://learn.microsoft.com/defender-endpoint/troubleshoot-microsoft-defender-antivirus):
+      # 2000 security intelligence updated, 2001 its update failed, 2002 engine updated,
+      # 2003 engine update failed, 2004 definitions reverted, 2010-2013 dynamic (cloud) intelligence.
       - name: Defender status after the tests (#602)
         if: always() && runner.os == 'Windows'
         continue-on-error: true
@@ -99,6 +105,17 @@ jobs:
               " updated $($s.AntivirusSignatureLastUpdated) (age $($s.AntivirusSignatureAge) d)" +
               " engine $($s.AMEngineVersion) real-time $($s.RealTimeProtectionEnabled) mode $($s.AMRunningMode)"
           } catch { "defender after tests: status unreadable: $($_.Exception.Message)" }
+          try {
+            $boot = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).LastBootUpTime
+            "defender events since boot at $($boot.ToUniversalTime().ToString('o')):"
+            $filter = @{
+              LogName = 'Microsoft-Windows-Windows Defender/Operational'
+              Id = 2000, 2001, 2002, 2003, 2004, 2010, 2011, 2012, 2013
+              StartTime = $boot
+            }
+            Get-WinEvent -FilterHashtable $filter -ErrorAction Stop | Sort-Object TimeCreated |
+              ForEach-Object { "defender event $($_.Id) at $($_.TimeCreated.ToUniversalTime().ToString('o'))" }
+          } catch { "defender events: none read: $($_.Exception.Message)" }
 
   audit:
     name: Dependency audit
