@@ -3,7 +3,11 @@ of a batch may run. It reads the report's class set, tokens and unread facts, ne
 
 from __future__ import annotations
 
-from steerai.world.effects import EffectReport
+from typing import Final
+
+from steerai.loop2.frame_noise import FrameChange
+from steerai.orchestrator.contracts import Risk
+from steerai.world.effects import EffectReport, Token
 
 OWN_CLASSES = frozenset({"own_state", "own_value", "focus"})
 """Effects that stayed on the acted element."""
@@ -22,3 +26,37 @@ def batch_continues(report: EffectReport, *, verified_type: bool, same_target: b
     if report.classes == frozenset({"none"}):
         return verified_type
     return report.classes <= OWN_CLASSES
+
+
+QUIET_TOKENS: Final[frozenset[Token]] = frozenset({"frame_changed", "title_only", "dismissed"})
+"""Step 6 only (design step 6 §3.2): tokens that may continue a batch when every other
+condition of `batch_continues_s6` holds."""
+
+
+def batch_continues_s6(  # noqa: PLR0913 - the design's keyword-only inputs, one per condition
+    report: EffectReport,
+    *,
+    verified_type: bool,
+    same_target: bool,
+    frame: FrameChange,
+    removals_owned: bool,
+    next_risk: Risk,
+) -> bool:
+    """Step 6's rule (§3.2, [V2.219] (4), [V2.221]); steps 3 to 5 keep `batch_continues`. True
+    only when: the next target re-resolved the same; nothing is unread; the classes are a
+    non-empty subset of `OWN_CLASSES`, or are empty or {`none`} after a verified type; the next
+    action is rated R0 or R1; every token is continuing or quiet; the frame is `none` or
+    `names_only`; and a `dismissed` came only from owned removals. Any other case is False."""
+    if not same_target or report.unread:
+        return False
+    own = bool(report.classes) and report.classes <= OWN_CLASSES
+    quiet_classes = report.classes in (frozenset(), frozenset({"none"}))
+    if not (own or (quiet_classes and verified_type)):
+        return False
+    if next_risk not in ("R0", "R1"):
+        return False
+    if report.tokens - CONTINUING_TOKENS - QUIET_TOKENS:
+        return False
+    if frame not in ("none", "names_only"):
+        return False
+    return "dismissed" not in report.tokens or removals_owned

@@ -31,6 +31,7 @@ def ready(step: int) -> bool:
         decision,
         focus_hit,
         form,
+        frame_noise,
         gate_key,
         gate_ledger,
         goal_check_latency,
