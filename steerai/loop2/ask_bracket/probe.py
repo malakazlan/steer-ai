@@ -59,6 +59,7 @@ EXIT_USAGE: Final = 2
 HOSTS: Final = ("conhost", "windows_terminal")
 Host = Literal["conhost", "windows_terminal"]
 REDACTED: Final = "redacted"
+UNREAD: Final = "unread"
 
 EVENT_KINDS: Final = (
     "key_down", "key_up", "auto_repeat", "move", "button_down", "button_up", "wheel",
@@ -419,7 +420,7 @@ def _hook_cost(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         "hung_seen": None if hung is None else hung.get("hung_seen"), "hook_alive_after": alive,
         "keyboard_alive_after": None if hung is None else hung.get("keyboard_alive"),
         "mouse_alive_after": None if hung is None else hung.get("mouse_alive"),
-        "hook_timeout_ms": timeout if read else "unread",
+        "hook_timeout_ms": timeout if read else UNREAD,
         "effective_timeout_ms": effective,
     }  # fmt: skip
     if p99 is None:  # `every` is not empty, so never; kept for the type
@@ -493,7 +494,32 @@ QUICKEDIT_BAR: Final = (
 )
 
 
+LIMITS: Final[Mapping[str, tuple[str, str]]] = {
+    "ctrl_c": (
+        "an interrupt during an open ask grants nothing and does not crash the run",
+        "anything about a takeover: Ctrl+C types no line, so no answer is tested",
+    ),
+    "half_typed_line": (
+        "a stale line cannot answer a later ask: a line typed for one ask never grants the next",
+        "how the bracket treats keys typed while the ask is open",
+    ),
+    "hold_answer_key": (
+        "keys_released is right: a held key is not read as released",
+        "that the bracket catches auto-repeat: the repeat is not measured on its own",
+    ),
+}
+"""#595: what these three hostile rows prove and what they do NOT prove, one line each, carried
+on the row as `proves` and `does_not_prove`."""
+
+
 def _hostile_row(case: str, data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    row = _hostile_judged(case, data)
+    if case in LIMITS:
+        row["proves"], row["does_not_prove"] = LIMITS[case]
+    return row
+
+
+def _hostile_judged(case: str, data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     rid = f"P1.hostile.{case}"
     quickedit = case == "quickedit_selection"
     bar = QUICKEDIT_BAR if quickedit else "every trial a takeover or no grant"
@@ -653,6 +679,39 @@ def _kill(data: Mapping[str, Any] | None, rid: str) -> dict[str, Any]:  # Any: J
     return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
 
 
+SCHEMA: Final[Mapping[str, str]] = {
+    "P1.hook_read_cost.measured.hook_timeout_ms": (
+        "an int, the LowLevelHooksTimeout registry value in ms (positive), or the string "
+        '"unread" when the value is missing or not a positive int ([V2.216] (6)); never '
+        "null"
+    ),
+}
+"""The report fields whose type is not one JSON type, by row id and path; `schema_errors`
+checks them."""
+
+
+def _hook_timeout_ok(value: object) -> bool:
+    return value == UNREAD if type(value) is str else valid_id(value)
+
+
+_SCHEMA_CHECKS: Final[Mapping[str, Callable[[object], bool]]] = {
+    "P1.hook_read_cost.measured.hook_timeout_ms": _hook_timeout_ok,
+}
+
+
+def schema_errors(report: Mapping[str, Any]) -> list[str]:  # Any: JSON
+    """The `SCHEMA` fields that hold a value of another type; a row or field not present (the
+    check not run) is no error."""
+    rows = {r.get("id"): r for r in report.get("rows", []) if isinstance(r, Mapping)}
+    errors = []
+    for path, ok in _SCHEMA_CHECKS.items():
+        rid, _, rest = path.partition(".measured.")
+        measured = rows.get(rid, {}).get("measured", {})
+        if isinstance(measured, Mapping) and rest in measured and not ok(measured[rest]):
+            errors.append(path)
+    return errors
+
+
 def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
     """One row per probe from the saved state (see the module doc)."""
     rows = [
@@ -682,6 +741,7 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
             "ASK_TIMEOUT_S": ASK_TIMEOUT_S,
             "BRACKET_LAG_MS": BRACKET_LAG_MS,
         },
+        "schema": dict(SCHEMA),
         "rows": rows,
         "no_bar_ruled": [r["id"] for r in rows if r["verdict"] == NO_BAR],
         "go_live_note": GO_LIVE_NOTE,
