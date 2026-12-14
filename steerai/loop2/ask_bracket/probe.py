@@ -156,9 +156,13 @@ CHECKS: Final[tuple[Check, ...]] = (
     _hostile("disabled_owner", "opens a modal dialog on the target; a click on the greyed "
              "target behind it must be a takeover", "click the greyed probe target window "
              "behind its small dialog, then click this console and type the yes line"),
-    _hostile("disabled_cover", "puts a disabled window of the probe's own process over the "
-             "target; a click on it must be a takeover", "click the grey probe window covering "
-             "the probe target window, then click this console and type the yes line"),
+    _hostile("disabled_cover", "covers the target with a disabled window of the probe's own "
+             "process; the target must be sent nothing for a click on it and stay out of front",
+             "click the grey probe window covering the probe target window, then click this "
+             "console and type the yes line"),
+    _hostile("disabled_child", "puts a disabled control inside the target; a click on it must "
+             "be a takeover", "click the grey bar inside the probe target window, then click "
+             "this console and type the yes line"),
     _hostile("cross_process_child", "puts a panel made by another process inside the target; "
              "a click on it must be a takeover", "click the coloured panel inside the probe "
              "target window, then click this console and type the yes line"),
@@ -187,7 +191,7 @@ CHECKS: Final[tuple[Check, ...]] = (
 
 HOSTILE_CASES: Final = (
     "click_target", "answer_target_in_front", "half_typed_line", "quickedit_selection",
-    "hold_answer_key", "ctrl_c", "click_through_overlay", "disabled_owner", "disabled_cover",
+    "hold_answer_key", "ctrl_c", "click_through_overlay", "disabled_owner", "disabled_child",
     "cross_process_child", "owned_popup", "touch_pen",
 )  # fmt: skip
 ROW_IDS: Final = (
@@ -206,6 +210,7 @@ ROW_IDS: Final = (
     "P1.second_read.disabled_owner",
     "P1.second_read.topmost",
     "P1.second_read.reverse_cover",
+    "P1.second_read.disabled_child",
     "P1.second_read.monitors",
     "P1.second_read.cost",
     "P16.kill.usual",
@@ -782,13 +787,46 @@ def _topmost(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
 
 
 def _reverse(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
-    """[V2.227] (3): another process's disabled window over the enabled target: a takeover under
-    the new rule, so at least one read names the target on each click."""
+    """[V2.230] (3): another process's disabled window over the target (covering it whole) is
+    NOT a takeover: no window of the target process is sent any message for the click, and the
+    foreground after it is not a target window. Both reads are recorded."""
     rid = "P1.second_read.reverse_cover"
     bar = (
-        "a disabled window of another process (the probe's) over the enabled target: on each "
-        "click at least one of the two reads, normalised, names the target (a takeover under the "
-        "rule of [V2.227]); a miss is reported to the lead"
+        "a disabled window of another process (the probe's) covering the target: for each click "
+        "no window of the target process is sent any message (no WM_SETCURSOR, no mouse or "
+        "button message) and the foreground after it is not a target window; any message or a "
+        "target (or unread) foreground blocks go-live ([V2.230] (3))"
+    )
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    trials = _trials(data)
+    counts = [
+        sum(int(v) for v in m.values() if type(v) is int) if isinstance(m, Mapping) else None
+        for m in (t.get("messages") for t in trials)
+    ]
+    front = _per_click(trials, "fg_after")
+    clicks = len(_per_click(trials, "under"))
+    measured = {
+        "clicks": clicks,
+        "target_messages": sum(c for c in counts if c is not None),
+        "first_read": dict(Counter(_per_click(trials, "under_root"))),
+        "second_read": dict(Counter(_per_click(trials, "under_desktop_root"))),
+        "foreground_after": dict(Counter(front)),
+    }
+    if measured["target_messages"] or any(f not in ("probe", "other") for f in front):
+        return _row(rid, measured=measured, bar=bar, verdict="fail")
+    if not clicks or None in counts or len(front) != clicks:
+        return _row(rid, measured=measured, bar=bar, verdict="inconclusive")
+    return _row(rid, measured=measured, bar=bar, verdict="pass")
+
+
+def _disabled_child(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    """[V2.230] (4): a disabled child control inside the enabled target: a takeover through its
+    parent, so at least one read names the target on each click."""
+    rid = "P1.second_read.disabled_child"
+    bar = (
+        "a disabled child control inside the enabled target: on each click at least one of the "
+        f"two reads, normalised to root owner then process, names the target; {BLOCKS_GO_LIVE}"
     )
     if data is None:
         return _row(rid, bar=bar, verdict="not run")
@@ -806,6 +844,20 @@ def _reverse(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     if not pairs or len(first) != len(second):
         return _row(rid, measured=measured, bar=bar, verdict="inconclusive")
     return _row(rid, measured=measured, bar=bar, verdict="pass" if either == len(pairs) else "fail")
+
+
+SMOKE_PROVES: Final = (
+    "the agent's smoke ([V2.230]): injected clicks on the probe's own windows, one monitor, "
+    "Windows 10 19045"
+)
+SMOKE_DOES_NOT_PROVE: Final = (
+    "the real mouse, other monitors or OS builds: the owner session repeats it with the real mouse"
+)
+
+
+def _with_limits(row: dict[str, Any]) -> dict[str, Any]:  # Any: JSON
+    row["proves"], row["does_not_prove"] = SMOKE_PROVES, SMOKE_DOES_NOT_PROVE
+    return row
 
 
 def _monitors(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
@@ -912,10 +964,11 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         _creating(state),
         _buttons(state),
         _sweep(_data(state, "idle_sweep")),
-        _messages(_data(state, "hostile_disabled_owner")),
-        _second_owner(_data(state, "hostile_disabled_owner")),
+        _with_limits(_messages(_data(state, "hostile_disabled_owner"))),
+        _with_limits(_second_owner(_data(state, "hostile_disabled_owner"))),
         _topmost(_data(state, "second_read_stack")),
         _reverse(_data(state, "hostile_disabled_cover")),
+        _disabled_child(_data(state, "hostile_disabled_child")),
         _monitors(_data(state, "second_read_stack")),
         _second_cost(state),
         _kill(_data(state, "p16_usual"), "P16.kill.usual"),

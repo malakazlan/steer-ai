@@ -695,6 +695,7 @@ class Checks:  # pragma: no cover - live, Windows only
             "hostile_click_through_overlay": self.overlay,
             "hostile_disabled_owner": self.disabled_owner,
             "hostile_disabled_cover": self.disabled_cover,
+            "hostile_disabled_child": self.disabled_child,
             "second_read_stack": self.second_read_stack,
             "hostile_cross_process_child": self.child_panel,
             "hostile_owned_popup": self.owned_popup,
@@ -879,11 +880,7 @@ class Checks:  # pragma: no cover - live, Windows only
         try:
             self.s.ui.below(backdrop, main)
             self.s.target.command("modal")
-            self.s.target.command("msglog")  # zeroed: each trial counts its own messages
-
-            def messages(trial: dict[str, Any]) -> None:  # [V2.227] (1)
-                trial["messages"] = dict(self.s.target.command("msglog"))
-
+            messages = self._messages_after()
             try:
                 return self.repeat(
                     "click the greyed probe target window behind its small "
@@ -896,20 +893,41 @@ class Checks:  # pragma: no cover - live, Windows only
         finally:
             self.s.ui.destroy(backdrop)
 
+    def _messages_after(self) -> Callable[[dict[str, Any]], None]:
+        """[V2.227] (1), [V2.230] (3): zero the target's message counts, then hand each trial the
+        counts of every window of the target since the last one."""
+        self.s.target.command("msglog")
+
+        def messages(trial: dict[str, Any]) -> None:
+            trial["messages"] = dict(self.s.target.command("msglog"))
+
+        return messages
+
     def disabled_cover(self) -> dict[str, Any]:
-        """[V2.227] (3): a disabled window of another process (this probe's) over the enabled
-        target, not owned by it."""
+        """[V2.230] (3): a disabled window of another process (this probe's), not owned by the
+        target, covering the enabled target whole and topmost, so every message a target window
+        is sent during a trial came through the cover."""
         left, top, width, height = window_rect(self.s.target.main)
         cover = self.s.ui.create(title="Steer probe cover",
-                                 rect=(left + 60, top + 60, width - 120, height - 120),
+                                 rect=(left - 30, top - 30, width + 60, height + 60),
                                  color=0x00808080, style=WS_POPUP | WS_VISIBLE)  # fmt: skip
         try:
             self.s.ui.enable(cover, on=False)
+            self.s.ui.topmost(cover)
             return self.repeat("click the grey probe window covering the probe target window, "
-                               "then click this console and type the yes line",
-                               second=True)  # fmt: skip
+                               "then click this console and type the yes line", second=True,
+                               after=self._messages_after())  # fmt: skip
         finally:
             self.s.ui.destroy(cover)
+
+    def disabled_child(self) -> dict[str, Any]:
+        """[V2.230] (4): a disabled child control the target itself puts inside its window."""
+        self.s.target.command("child")
+        try:
+            return self.repeat("click the grey bar inside the probe target window, then click "
+                               "this console and type the yes line", second=True)  # fmt: skip
+        finally:
+            self.s.target.command("unchild")
 
     def second_read_stack(self) -> dict[str, Any]:
         """[V2.227] (2) and (4), hands off: three of the probe's own topmost windows share one

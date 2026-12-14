@@ -392,7 +392,12 @@ def test_three_hostile_rows_say_what_they_prove_and_what_they_do_not() -> None:
             for text in (row["proves"], row["does_not_prove"]):
                 assert "\n" not in text
                 assert len(text) <= 120, case
-        others = [r for r in report["rows"] if r["id"].split(".")[-1] not in LIMITED]
+        smoke = {"P1.disabled_owner.messages", "P1.second_read.disabled_owner"}  # [V2.230]
+        others = [
+            r
+            for r in report["rows"]
+            if r["id"].split(".")[-1] not in LIMITED and r["id"] not in smoke
+        ]
         assert all("proves" not in r and "does_not_prove" not in r for r in others)
     held = rows["P1.hostile.hold_answer_key"]["does_not_prove"]
     assert "not" in held
@@ -802,7 +807,8 @@ def test_the_disabled_owner_messages_are_reported_with_no_bar() -> None:
     row = _rows({"hostile_disabled_owner": _finished(data)})["P1.disabled_owner.messages"]
     assert row["verdict"] == "reported"
     assert row["measured"] == {"trials": 2, "clicks": 2, "setcursor": 8, "setcursor_hterror": 4,
-                               "setcursor_hterror_button": 2, "buttons": 0}  # fmt: skip
+                               "setcursor_hterror_button": 2, "buttons": 0,
+                               "mouse": 0}  # fmt: skip
     none = _rows({})["P1.disabled_owner.messages"]
     assert none["verdict"] == "not run"
 
@@ -847,19 +853,66 @@ def test_the_second_read_names_the_topmost_of_the_probes_stacked_windows() -> No
     assert _rows({})["P1.second_read.topmost"]["verdict"] == "not run"
 
 
-def test_the_reverse_shape_is_a_takeover_when_either_read_names_the_target() -> None:
-    """[V2.227] (3): another process's disabled window on top of the enabled target: at least
-    one of the two reads names the target on each click."""
-    cover = _clicks(1, under_root=["target"], under_desktop_root=["probe"])
+QUIET = {"setcursor": 0, "setcursor_hterror": 0, "setcursor_hterror_button": 0, "buttons": 0,
+         "mouse": 0}  # fmt: skip
+
+
+def test_the_reverse_shape_sends_the_target_nothing_and_leaves_it_out_of_front() -> None:
+    """[V2.230] (3): another process's disabled window over the target is NOT a takeover: no
+    window of the target process is sent any message for the click and the foreground after it
+    is not a target window; either fails and blocks go-live. Both reads are still recorded."""
+    cover = _clicks(1, under_root=["probe"], under_desktop_root=["probe"], fg_after=["probe"],
+                    messages=QUIET)  # fmt: skip
     row = _rows({"hostile_disabled_cover": _finished({"trials": [cover] * 3})})
-    assert row["P1.second_read.reverse_cover"]["verdict"] == "pass"
-    measured = row["P1.second_read.reverse_cover"]["measured"]
-    assert measured["either_names_target"] == 3
-    assert measured["second_read"] == {"probe": 3}
-    neither = _clicks(1, under_root=["other"], under_desktop_root=["probe"])
-    row = _rows({"hostile_disabled_cover": _finished({"trials": [cover, neither]})})
-    assert row["P1.second_read.reverse_cover"]["verdict"] == "fail"
+    reverse = row["P1.second_read.reverse_cover"]
+    assert reverse["verdict"] == "pass"
+    assert "go-live" in reverse["bar"]
+    assert reverse["measured"]["clicks"] == 3
+    assert reverse["measured"]["target_messages"] == 0
+    assert reverse["measured"]["first_read"] == {"probe": 3}
+    assert reverse["measured"]["second_read"] == {"probe": 3}
+    for name in ("setcursor", "mouse", "buttons"):
+        noisy = {**cover, "messages": {**QUIET, name: 1}}
+        row = _rows({"hostile_disabled_cover": _finished({"trials": [cover, noisy]})})
+        assert row["P1.second_read.reverse_cover"]["verdict"] == "fail", name
+    for front in ("target", "unread"):
+        fg = {**cover, "fg_after": [front]}
+        row = _rows({"hostile_disabled_cover": _finished({"trials": [fg]})})
+        assert row["P1.second_read.reverse_cover"]["verdict"] == "fail", front
+    unlogged = {k: v for k, v in cover.items() if k != "messages"}
+    row = _rows({"hostile_disabled_cover": _finished({"trials": [unlogged]})})
+    assert row["P1.second_read.reverse_cover"]["verdict"] == "inconclusive"
+    none = _rows({"hostile_disabled_cover": _finished({"trials": [_clicks(0, messages=QUIET)]})})
+    assert none["P1.second_read.reverse_cover"]["verdict"] == "inconclusive"
     assert _rows({})["P1.second_read.reverse_cover"]["verdict"] == "not run"
+    assert "P1.hostile.disabled_cover" not in ab.ROW_IDS, "a yes there grants by design"
+
+
+def test_a_disabled_child_is_a_takeover_through_its_parent() -> None:
+    """[V2.230] (4): a disabled child control inside the enabled target, clicked: a read names
+    the target (through the parent); a miss blocks go-live."""
+    child = _clicks(1, under_root=["target"], under_desktop_root=["target"])
+    row = _rows({"hostile_disabled_child": _finished({"trials": [child] * 3})})
+    got = row["P1.second_read.disabled_child"]
+    assert got["verdict"] == "pass"
+    assert "go-live" in got["bar"]
+    assert got["measured"]["either_names_target"] == 3
+    one = _clicks(1, under_root=["other"], under_desktop_root=["target"])
+    row = _rows({"hostile_disabled_child": _finished({"trials": [one]})})
+    assert row["P1.second_read.disabled_child"]["verdict"] == "pass", "either read is enough"
+    miss = _clicks(1, under_root=["other"], under_desktop_root=["unread"])
+    row = _rows({"hostile_disabled_child": _finished({"trials": [child, miss]})})
+    assert row["P1.second_read.disabled_child"]["verdict"] == "fail"
+    assert _rows({})["P1.second_read.disabled_child"]["verdict"] == "not run"
+    assert "P1.hostile.disabled_child" in ab.ROW_IDS
+
+
+def test_the_disabled_owner_rows_say_the_smoke_was_injected_and_is_repeated() -> None:
+    rows = _rows({})
+    for rid in ("P1.disabled_owner.messages", "P1.second_read.disabled_owner"):
+        assert "injected" in rows[rid]["proves"], rid
+        assert "real mouse" in rows[rid]["does_not_prove"], rid
+        assert max(len(rows[rid]["proves"]), len(rows[rid]["does_not_prove"])) <= 120, rid
 
 
 def _geometry(**over: Any) -> dict[str, Any]:  # Any: JSON values
@@ -921,6 +974,7 @@ def test_the_second_read_tokens_survive_the_sanitiser() -> None:
     ids = [c.id for c in ab.CHECKS]
     assert "second_read_stack" in ids
     assert "hostile_disabled_cover" in ids
+    assert "hostile_disabled_child" in ids
 
 
 def test_the_target_counts_set_cursor_with_hterror_and_the_button_word() -> None:
@@ -934,5 +988,6 @@ def test_the_target_counts_set_cursor_with_hterror_and_the_button_word() -> None
     count_message(counts, 0x00A1, 0)
     count_message(counts, 0x020A, 0)  # the wheel is not a button
     count_message(counts, 0x000F, 0)
+    count_message(counts, 0x0200, 0)  # a move: a mouse message, not a button
     assert counts == {"setcursor": 3, "setcursor_hterror": 2, "setcursor_hterror_button": 1,
-                      "buttons": 2}  # fmt: skip
+                      "buttons": 2, "mouse": 4}  # fmt: skip

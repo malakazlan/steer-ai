@@ -10,8 +10,10 @@ It shows one window titled "Steer probe target" and writes one JSON line `{"main
 - `modal`: opens a small dialog owned by the target and disables the target behind it
   (`{"modal": <handle>}`), as a modal dialog does.
 - `unmodal`: closes that dialog and enables the target again.
-- `msglog`: the counts of the messages the target's main window procedure was sent since the
-  last `msglog` (`MESSAGE_COUNTS`, [V2.227] (1)), then zeroed.
+- `child`: puts a disabled child control inside the target window (`{"child": <handle>}`,
+  [V2.230] (4)); `unchild` removes it.
+- `msglog`: the counts of the messages every window of the target was sent since the last
+  `msglog` (`MESSAGE_COUNTS`, [V2.227] (1), [V2.230] (3)), then zeroed.
 - `hang <seconds>`: answers first, then stops pumping its window thread for that many seconds
   (at most `HANG_MAX_S`), so the window turns hung.
 - `quit`, or the end of stdin: closes and exits.
@@ -66,13 +68,19 @@ BUTTON_MESSAGES: Final = frozenset({*range(0x0201, 0x020A), *range(0x020B, 0x020
 is not a button)."""
 NC_BUTTON_MESSAGES: Final = frozenset({*range(0x00A1, 0x00AA), *range(0x00AB, 0x00AE)})
 """WM_NCLBUTTONDOWN .. WM_NCMBUTTONDBLCLK and WM_NCXBUTTONDOWN .. WM_NCXBUTTONDBLCLK."""
-MESSAGE_COUNTS: Final = ("setcursor", "setcursor_hterror", "setcursor_hterror_button", "buttons")
+MOUSE_MESSAGES: Final = frozenset({*range(0x0200, 0x020F), *range(0x00A0, 0x00AE)})
+"""Every client mouse message (WM_MOUSEMOVE .. WM_MOUSEHWHEEL) and non-client one
+(WM_NCMOUSEMOVE .. WM_NCXBUTTONDBLCLK), buttons included."""
+MESSAGE_COUNTS: Final = (
+    "setcursor", "setcursor_hterror", "setcursor_hterror_button", "buttons", "mouse",
+)  # fmt: skip
 
 
 def count_message(counts: Counter[str], message: int, lparam: int) -> None:
-    """[V2.227] (1): one message the target's main window was sent, counted: every WM_SETCURSOR,
-    those whose hit-test code (the low word of lParam, signed) is HTERROR, those of them whose
-    high word is a button message, and every client or non-client button message. Codes only."""
+    """[V2.227] (1), [V2.230] (3): one message a window of the target was sent, counted: every
+    WM_SETCURSOR, those whose hit-test code (the low word of lParam, signed) is HTERROR, those of
+    them whose high word is a button message, every client or non-client button message, and
+    every mouse message (buttons included). Codes only."""
     if message == WM_SETCURSOR:
         low = lparam & 0xFFFF
         hit = low - 0x1_0000 if low & 0x8000 else low
@@ -81,14 +89,17 @@ def count_message(counts: Counter[str], message: int, lparam: int) -> None:
             counts["setcursor_hterror"] += 1
             if (lparam >> 16) & 0xFFFF in BUTTON_MESSAGES:
                 counts["setcursor_hterror_button"] += 1
-    elif message in BUTTON_MESSAGES or message in NC_BUTTON_MESSAGES:
-        counts["buttons"] += 1
+    else:
+        if message in BUTTON_MESSAGES or message in NC_BUTTON_MESSAGES:
+            counts["buttons"] += 1
+        if message in MOUSE_MESSAGES:
+            counts["mouse"] += 1
 
 
 def parse_command(line: str) -> tuple[str, int] | None:
     """One stdin line as (command, seconds); None for anything else (refused, never run)."""
     words = line.split()
-    if words in (["modal"], ["unmodal"], ["quit"], ["msglog"]):
+    if words in (["modal"], ["unmodal"], ["child"], ["unchild"], ["quit"], ["msglog"]):
         return words[0], 0
     if len(words) == 2 and words[0] == "hang" and words[1].isdigit():
         seconds = int(words[1])
@@ -331,7 +342,7 @@ def main() -> int:  # pragma: no cover - Windows only, the probe's child process
     main_hwnd = ui.create(title=TARGET_TITLE, rect=TARGET_RECT, color=0x00C8E6F0,
                           style=WS_OVERLAPPEDWINDOW | WS_VISIBLE, logged=True)  # fmt: skip
     _say({"main": main_hwnd, "pid": os.getpid()})
-    dialog = 0
+    dialog = child = 0
     for line in sys.stdin:
         command = parse_command(line)
         if command is None:
@@ -344,13 +355,23 @@ def main() -> int:  # pragma: no cover - Windows only, the probe's child process
             left, top, _w, _h = window_rect(main_hwnd)
             dialog = ui.create(title="Steer probe dialog", rect=(left + 90, top + 80, 300, 160),
                                color=0x00F0F0F0, style=WS_POPUP | WS_CAPTION | WS_VISIBLE,
-                               parent=main_hwnd)  # fmt: skip
+                               parent=main_hwnd, logged=True)  # fmt: skip
             ui.enable(main_hwnd, on=False)
             _say({"modal": dialog})
         elif name == "unmodal" and dialog:
             ui.enable(main_hwnd, on=True)
             ui.destroy(dialog)
             dialog = 0
+            _say({"ok": 1})
+        elif name == "child" and not child:
+            child = ui.create(title="", rect=(60, 60, 200, 80), color=0x00909090,
+                              style=WS_CHILD | WS_VISIBLE, parent=main_hwnd,
+                              logged=True)  # fmt: skip
+            ui.enable(child, on=False)
+            _say({"child": child})
+        elif name == "unchild" and child:
+            ui.destroy(child)
+            child = 0
             _say({"ok": 1})
         elif name == "msglog":
             _say(ui.take_messages())
