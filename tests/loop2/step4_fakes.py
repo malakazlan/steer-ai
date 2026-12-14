@@ -152,6 +152,10 @@ class Gate:
     fronts: list[bool] = field(default_factory=list)
     same: list[bool] = field(default_factory=list)
     raised: list[bool] = field(default_factory=list)
+    proofs: list[str] = field(default_factory=list)
+    """[V2.240] (1): each after-yes keyboard proof in turn (then `alive`)."""
+    gated_ended: int = 0
+    """[V2.240] (5): how many times the runner said a gate pass was over."""
     ask_s: float = 0.0
     goal_s: float = 0.0
     during_ask: Callable[[World], None] | None = None
@@ -253,7 +257,16 @@ class Gate:
             gate_key=self.armed,
             read_pattern_facts=self._pattern,
             read_raw_value=self._raw,
+            prove_keyboard=self._prove,  # type: ignore[arg-type]  # a scripted closed token
+            gated_act_ended=self._ended,
         )
+
+    def _prove(self) -> str:
+        self.world.events.append("keyboard_proof")
+        return self.proofs.pop(0) if self.proofs else "alive"
+
+    def _ended(self) -> None:
+        self.gated_ended += 1
 
     def _pattern(self, element: Element) -> PatternRead | None:
         self.world.events.append("pattern")

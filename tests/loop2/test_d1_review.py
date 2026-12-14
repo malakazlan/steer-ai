@@ -143,7 +143,7 @@ def test_input_after_the_yes_blocks_the_raise() -> None:
     end = run(script)
     assert (end.kind, end.status, end.token) == ("ended", "stopped", TAKEOVER)
     assert "raise_window" not in script.events
-    assert script.events.index("input_check") == script.events.index("keys_up") + 1
+    assert script.events.index("input_check") == script.events.index("keys_up") + 2
     assert "write_ahead" not in script.events
     assert script.dispatched == []
 
@@ -187,7 +187,7 @@ def test_no_input_read_before_a_window_that_is_not_raised() -> None:
     """The read is the raise's: with no raise (not in front at the ask) the order is as before."""
     script = Script(foreground_at_ask=False)
     run(script)
-    assert script.events.index("after_yes") == script.events.index("keys_up") + 1
+    assert script.events.index("after_yes") == script.events.index("keys_up") + 2
 
 
 # ---- (2): what counts since the close (the classifier's v2 bracket mode) ------------------------

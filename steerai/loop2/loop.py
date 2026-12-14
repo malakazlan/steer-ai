@@ -27,7 +27,7 @@ from steerai.action.dispositions import ActionResult, Delivery
 from steerai.errors import ErrorCode, SteerError
 from steerai.goal_match import Verdict
 from steerai.loop2.claims import Withheld
-from steerai.loop2.consent import NO_CALLS_LEFT, GoalFailure, GoalRow, InputClass
+from steerai.loop2.consent import NO_CALLS_LEFT, GoalFailure, GoalRow, InputClass, KeyboardProof
 from steerai.loop2.decision import ActionDoc, Decision
 from steerai.loop2.form import (
     ACTING_ROLES,
@@ -650,6 +650,14 @@ class Step4Ports:
     """[V2.171] Q-B: the strict verdict's pattern read of a candidate element (4c.4d2)."""
     read_raw_value: ReadRawValuePort
     """[V2.172] (2): the strict verdict's one value read of the sent field (4c.4d2)."""
+    prove_keyboard: Callable[[], KeyboardProof] = lambda: "not_sent"
+    """[V2.222] (1), [V2.240] (1): the gate's after-yes keyboard proof
+    (`HelperMonitor.prove_keyboard_after_yes`); the live assembly passes it (G1c, #616).
+    Unwired, nothing is proven and every gated act is refused (fail closed)."""
+    gated_act_ended: Callable[[], None] = lambda: None
+    """[V2.240] (5): the gate pass is over (its dispatch returned, or none was made); the
+    periodic probe sends both halves again (`HelperMonitor.end_gated_act`). The live assembly
+    passes it (G1c, #616); unwired, the periodic probe stays pointer-only after the first ask."""
 
 
 class WatchPort(Protocol):

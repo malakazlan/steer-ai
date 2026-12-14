@@ -17,7 +17,7 @@ import pytest
 from steerai.session.helper_core import HelperCore
 from steerai.session.helper_monitor import HelperMonitor
 from steerai.session.hook_classifier import HOOKS, LLKHF_INJECTED, LLKHF_UP
-from steerai.session.hook_layout import STATUS_WORDS, HISTOGRAMS, Words, unpack_bracket_input
+from steerai.session.hook_layout import HISTOGRAMS, STATUS_WORDS, Words, unpack_bracket_input
 from steerai.session.probe_ledger import ProbeLedger
 from tests.session.test_helper_monitor import (
     DEADLINE_S,

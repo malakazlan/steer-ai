@@ -51,6 +51,8 @@ def test_step4_ports_are_the_final_protocol() -> None:
         "gate_key",  # c2d O32: the arming side of the act port's key
         "read_pattern_facts",  # [V2.171] Q-B, [V2.172] (3): 4c.4d1, nothing calls it yet
         "read_raw_value",  # [V2.172] (2): 4c.4d1, nothing calls it yet
+        "prove_keyboard",  # [V2.240] (1): the after-yes keyboard proof
+        "gated_act_ended",  # [V2.240] (5): the periodic probe's key-up again
     ]
 
 
