@@ -178,6 +178,12 @@ ROWS: Final[tuple[Row, ...]] = (
         expand=(("EXP", "expand_collapse", None), ("CLK", "expand_collapse", None)),
     ),
     _row(
+        "L2",
+        frozenset({"ListItem"}),
+        absent=frozenset({"selection_item"}),
+        activate=(("INV", "invoke", None), ("ROW", "invoke", None), ("CLK", None, None)),
+    ),
+    _row(
         "T1",
         frozenset({"TreeItem"}),
         present=frozenset({"expand_collapse"}),
@@ -204,7 +210,12 @@ ROWS: Final[tuple[Row, ...]] = (
         activate=(("CLK", None, None),),
     ),
 )
-"""The 3.2 control-type table, exactly; its rows are mutually exclusive (a test pins it)."""
+"""The 3.2 control-type table, exactly; its rows are mutually exclusive (a test pins it).
+
+L2 ([V2.223] (1)), measured by the step 5 probes on a web page: a plain list item exposes
+Invoke and no SelectionItem, and an ARIA option drops its child link from the tree, so without
+L2 no row matched the real row-with-a-link shape and ROW was unreachable. L2 needs
+SelectionItem absent, L1 needs it present."""
 
 
 def intent_of(verb: str) -> Intent | None:
