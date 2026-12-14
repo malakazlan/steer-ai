@@ -13,7 +13,7 @@ and a row with none left is not in the set. Each page is one fresh load and one 
 
 After each act it computes what step 6's pure functions return on the act's own before, the
 watch's after and the observer's report: `frame_change` (with the element the observer scoped
-by), `removals_owned` (with the acted element as it was before), and `batch_continues_s6`. The
+by) and `batch_row_s6`, the rule with the row that decided it ([V2.233]: `decided_by`). The
 batch rule's next-action inputs are not computed here (that is PR 6.4's wiring); the probe
 passes the most permissive ones (`BOUND`): same target, next action R1, on the acted element.
 Rows 1, 4 and 5 of the rule (design §9) can only end a batch, so a batch that ends at the bound
@@ -40,9 +40,9 @@ from pathlib import Path, PurePath
 from typing import Any, Final, Literal, get_args
 
 from steerai.errors import ErrorCode
-from steerai.loop2.batch import batch_continues_s6
+from steerai.loop2.batch import batch_row_s6
 from steerai.loop2.decision import ActionDoc, Verb
-from steerai.loop2.frame_noise import FrameChange, frame_change, removals_owned
+from steerai.loop2.frame_noise import FrameChange, frame_change
 from steerai.loop2.history import UIA_CONTROL_TYPES
 from steerai.loop2.loop import Dispatch, action_risk
 from steerai.loop2.stage1_expected import GALLERY_ROWS
@@ -73,7 +73,7 @@ P3_VERBS: Final[frozenset[Verb]] = frozenset(
 )
 """The verbs P3 sends (step-6 §5, row P3)."""
 BOUND: Final[Mapping[str, object]] = {"same_target": True, "next_risk": "R1", "next_on_acted": True}
-"""The most permissive next action `batch_continues_s6` can be given (module docstring)."""
+"""The most permissive next action `batch_row_s6` can be given (module docstring)."""
 NEXT_RISK: Final[Risk] = "R1"
 HAZARD_PASSES: Final = 5
 """[V2.231]: five watched samples of each hazard act, each from a fresh load; stage 1 pages
@@ -239,8 +239,8 @@ def dispatch_for(act: ProbeAct, element: Element, read: Observed) -> Dispatch:
 
 FIELDS: Final = ("name", "enabled", "offscreen", "caps")
 """The element fields `_changed_fields` compares, the box left out as `frame_change` does."""
-ROW_PENDING: Final = "pending"
-"""The deciding row of the batch rule, until the rule reports it (the rule-change PR)."""
+ALERT_NOTE: Final = "unread expected: a modal blocks the read"
+"""[V2.231]: on the alert page an `unread` end is expected (a modal blocks the read)."""
 
 
 def outside_changes(
@@ -276,21 +276,21 @@ def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, k
     report: EffectReport,
     *,
     acted: tuple[int, ...] | None,
-    element: Element | None,
     read_back: bool | None,
+    verb: Verb,
 ) -> dict[str, Any]:  # Any: JSON
-    """One watched sample: what step 6's pure functions return for it, and rule R11's equality
-    (None when the frame is `unread`, which R11 leaves out)."""
+    """One watched sample: what step 6's pure functions return for it (`decided_by` is the row
+    that decided, [V2.233]; `verb` is the act's own verb, the rule's `acted_verb`), and rule
+    R11's equality (None when the frame is `unread`, which R11 leaves out)."""
     frame: FrameChange = frame_change(before, after, acted, report)
-    owned = removals_owned(before.snapshot, after.snapshot, element)
-    continues = batch_continues_s6(
+    decided_by, continues = batch_row_s6(
         report,
         verified_type=read_back is True,
         same_target=True,
         frame=frame,
-        removals_owned=owned,
         next_risk=NEXT_RISK,
         next_on_acted=True,
+        acted_verb=verb,
     )
     r11 = None if frame == "unread" else (frame == "none") == ("frame_changed" not in report.tokens)
     outside = outside_changes(before, after, acted, report) if frame == "names_only" else []
@@ -299,7 +299,7 @@ def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, k
         "status": "watched",
         "read_back": _tri(read_back),
         "frame": frame,
-        "owned": owned,
+        "decided_by": decided_by,
         "tokens": sorted(report.tokens),
         "classes": sorted(report.classes),
         "unread": sorted(report.unread),
@@ -311,9 +311,9 @@ def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, k
 # ---- the closed report --------------------------------------------------------------------------
 
 SAMPLE_KEYS: Final = frozenset(
-    {"act", "verb", "hazard", "status", "risk", "read_back", "frame", "owned", "tokens",
+    {"act", "verb", "hazard", "status", "risk", "read_back", "frame", "decided_by", "tokens",
      "classes", "unread", "ends", "r11", "code", "pass", "front", "cover", "front_after",
-     "cover_after", "row", "outside"}
+     "cover_after", "outside"}
 )  # fmt: skip
 PAGE_KEYS: Final = frozenset(
     {
@@ -323,6 +323,7 @@ PAGE_KEYS: Final = frozenset(
         "passes",
         "agree",
         "ends_by_different_rows",
+        "note",
         "endings",
         "loads",
         "counts",
@@ -372,7 +373,6 @@ TOKENS: Final[frozenset[str]] = frozenset(
         *get_args(Front),
         *get_args(CoverToken),
         "clear",
-        ROW_PENDING,
         *UIA_CONTROL_TYPES,
         *FIELDS,
         "true",
@@ -415,10 +415,9 @@ def _sample_row(raw: object) -> dict[str, Any]:  # Any: JSON
         row[k] = list(value) if isinstance(value, list) else []
     outside = row["outside"]
     row["outside"] = list(outside) if isinstance(outside, list) else []
-    if row["hazard"] is True and not (isinstance(row["row"], int) and 1 <= row["row"] <= 10):
-        row["row"] = ROW_PENDING
-    elif row["hazard"] is not True:
-        row["row"] = None
+    decided = row["decided_by"]
+    if type(decided) is not int or not 1 <= decided <= 10:
+        row["decided_by"] = None
     return row
 
 
@@ -478,7 +477,7 @@ def _verdict(failed: bool, complete: bool) -> Verdict:
 
 
 def _ends_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
-    """(a) On every hazard page the batch ends: `batch_continues_s6` at the bound is False on
+    """(a) On every hazard page the batch ends: `batch_row_s6` at the bound ends it on
     every pass of the page's hazard act. A watched pass that continues fails whatever the
     other passes did; a pass needs all five watched to pass."""
     failed, complete = False, True
@@ -529,14 +528,24 @@ def _agree(page: ProbePage, record: Mapping[str, Any]) -> bool | None:  # Any: J
 def _endings(page: ProbePage, record: Mapping[str, Any]) -> list[dict[str, Any]]:  # Any: JSON
     """Each watched hazard sample's load, frame and deciding row ([V2.232] (a))."""
     watched, _every = _hazard_samples(page, record)
-    return [{"pass": s["pass"], "frame": s["frame"], "row": s["row"]} for s in watched]
+    return [
+        {
+            "pass": s["pass"],
+            "frame": s["frame"],
+            "decided_by": s["decided_by"],
+            "unread": sorted(
+                [*s["unread"], *(t for t in s["tokens"] if str(t).startswith("unknown:"))]
+            ),
+        }
+        for s in watched
+    ]
 
 
 def _by_different_rows(page: ProbePage, record: Mapping[str, Any]) -> bool:  # Any: JSON
     """Every watched hazard sample ends, but not all by the same frame and row: reported."""
     watched, _every = _hazard_samples(page, record)
     ends = bool(watched) and all(s["ends"] is True for s in watched)
-    return ends and len({(s["frame"], s["row"]) for s in watched}) > 1
+    return ends and len({(s["frame"], s["decided_by"]) for s in watched}) > 1
 
 
 def _agree_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
@@ -591,6 +600,7 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
                 "agree": _agree(page, record) if page.set == "hazard" else None,
                 "ends_by_different_rows": page.set == "hazard" and _by_different_rows(page, record),
                 "endings": _endings(page, record) if page.set == "hazard" else [],
+                "note": ALERT_NOTE if page.id == "h_alert" else None,
                 "loads": loads if page.set == "hazard" else [],
                 "counts": counts,
                 "samples": _samples(record) if _finished(record) else [],
@@ -859,8 +869,8 @@ def _one_in_front(
         watched.after,
         watched.report,
         acted=acted or scope,
-        element=found,
         read_back=result.read_back,
+        verb=act.verb,
     )
     return {**sample, "risk": sent.risk, **seen}
 

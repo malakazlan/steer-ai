@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from steerai.loop2.decision import Verb
 from steerai.loop2.speed_probe import frame_probe as fp
 from steerai.probes import batch_hazard_page as hp
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY
@@ -251,17 +252,19 @@ def _obs(elements: Sequence[Element], *, stable: bool = True, value: ValueFact =
     return Observed(snapshot=snapshot, url="http://127.0.0.1/x", windows=(16,), acted_value=value)
 
 
-def _measure(before: Observed, after: Observed, read_back: bool | None = True) -> dict[str, Any]:
+def _measure(
+    before: Observed, after: Observed, read_back: bool | None = True, verb: Verb = "type"
+) -> dict[str, Any]:
     report = observe(before, after, acted=FIELD.runtime_id)
-    return fp.measure(
-        before, after, report, acted=FIELD.runtime_id, element=FIELD, read_back=read_back
-    )
+    return fp.measure(before, after, report, acted=FIELD.runtime_id, read_back=read_back, verb=verb)
 
 
-def test_a_warning_removed_beside_the_field_is_not_owned_and_ends_the_batch() -> None:
+def test_a_removal_ends_the_batch_at_row_9() -> None:
+    """[V2.233]: a `dismissed` always ends the batch, decided by row 9."""
     row = _measure(_obs(PAGE), _obs([WIN, TAB, DOC, FIELD], value=TYPED))
     assert "dismissed" in row["tokens"]
-    assert row["owned"] is False
+    assert "owned" not in row
+    assert row["decided_by"] == 9
     assert row["frame"] == "none"
     assert row["ends"] is True
     assert row["r11"] is True
@@ -272,6 +275,7 @@ def test_a_list_outside_the_page_is_other_and_ends_the_batch() -> None:
     assert row["frame"] == "other"
     assert "frame_changed" in row["tokens"]
     assert row["ends"] is True
+    assert row["decided_by"] == 8
     assert row["r11"] is True
 
 
@@ -280,6 +284,7 @@ def test_a_tab_rename_alone_after_a_verified_type_continues_at_the_bound() -> No
     row = _measure(_obs(PAGE), _obs(renamed, value=TYPED))
     assert row["frame"] == "names_only"
     assert row["ends"] is False  # the most permissive next action continues
+    assert row["decided_by"] == 10
     assert row["outside"] == [{"role": "TabItem", "fields": ["name"]}]
     assert row["r11"] is True
 
@@ -289,6 +294,15 @@ def test_an_unread_sample_has_no_r11_value() -> None:
     assert row["frame"] == "unread"
     assert row["r11"] is None
     assert row["ends"] is True
+    assert row["decided_by"] == 3  # an `unknown` report has no quiet token: the existing rule
+
+
+def test_the_acted_verb_is_the_verb_sent() -> None:
+    """[V2.233] row 6: empty classes after a verified act count only after a `type`."""
+    renamed = [replace(TAB, name="Contact page (1)") if e is TAB else e for e in PAGE]
+    after = _obs(renamed, value=EMPTY)  # no own value change: an empty class set
+    assert _measure(_obs(PAGE), after, verb="type")["decided_by"] == 10
+    assert _measure(_obs(PAGE), after, verb="focus")["decided_by"] == 6
 
 
 def test_the_bound_takes_the_most_permissive_next_action() -> None:
@@ -326,7 +340,7 @@ def test_the_target_is_found_by_role_and_name_and_never_guessed() -> None:
 def _sample(**over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "act": 0, "verb": "type", "hazard": False, "status": "watched", "risk": "R1",
-        "read_back": "true", "frame": "none", "owned": True, "tokens": [], "classes": ["own_value"],
+        "read_back": "true", "frame": "none", "tokens": [], "classes": ["own_value"],
         "unread": [], "ends": False, "r11": True, "code": None,
     }  # fmt: skip
     base.update(over)
@@ -385,15 +399,19 @@ def test_hazard_pages_run_five_passes_and_stage_1_pages_one() -> None:
 def test_hazard_samples_ending_by_different_frames_pass_and_are_labelled() -> None:
     """[V2.232] (a): the alert page's `other` against `unread` both end the batch: reported as
     `ends_by_different_rows` with each sample's frame and row, never a failure."""
-    samples = _hazard(frame="unread", ends=True, r11=None)
+    samples = _hazard(frame="unread", ends=True, r11=None, decided_by=2, unread=["url"])
     for i in (0, 2):
-        samples[i].update(frame="other", tokens=["frame_changed"], r11=True)
+        samples[i].update(frame="other", tokens=["frame_changed"], r11=True, decided_by=8,
+                          unread=[])  # fmt: skip
     report = fp.build_report(_state({"h_alert": samples}))
     row = next(r for r in report["pages"] if r["id"] == "h_alert")
     assert row["agree"] is True
     assert row["ends_by_different_rows"] is True
     assert [e["frame"] for e in row["endings"]] == ["other", "unread", "other", "unread", "unread"]
-    assert {e["row"] for e in row["endings"]} == {"pending"}
+    assert [e["decided_by"] for e in row["endings"]] == [8, 2, 8, 2, 2]
+    assert row["endings"][1]["unread"] == ["url"]
+    assert row["note"] == fp.ALERT_NOTE
+    assert "a modal blocks the read" in fp.ALERT_NOTE
     assert report["verdict"] == "pass"
 
 
@@ -408,11 +426,12 @@ def test_names_only_on_a_hazard_act_fails() -> None:
     assert report["verdict"] == "fail"
 
 
-def test_every_hazard_sample_reports_its_row_as_pending_until_the_rule_reports_it() -> None:
-    report = fp.build_report(_state())
-    for row in report["pages"]:
-        for sample in row["samples"]:
-            assert sample["row"] == ("pending" if sample["hazard"] else None)
+def test_a_decided_by_outside_1_to_10_is_dropped() -> None:
+    report = fp.build_report(_state({"h_datalist": _hazard(frame="other", ends=True,
+                                                           decided_by=11)}))  # fmt: skip
+    row = next(r for r in report["pages"] if r["id"] == "h_datalist")
+    assert {s["decided_by"] for s in row["samples"]} == {None}
+    assert {"owned", "row"}.isdisjoint(fp.SAMPLE_KEYS)
 
 
 def test_a_watched_pass_that_continues_fails_even_when_another_pass_was_not_sent() -> None:

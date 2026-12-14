@@ -152,7 +152,9 @@ def test_steps_3_to_5_batch_rule_is_unchanged() -> None:
                         assert got is expected, (classes, tokens, unread, verified, same)
     package = Path(__file__).resolve().parents[2] / "steerai"
     callers = sorted(
-        p.name for p in package.rglob("*.py") if "batch_continues_s6" in p.read_text("utf-8")
+        p.name
+        for p in package.rglob("*.py")
+        if any(n in p.read_text("utf-8") for n in ("batch_continues_s6", "batch_row_s6"))
     )
     assert callers == ["batch.py", "frame_probe.py"]
     assert "batch_continues(report" in (package / "loop2" / "runner.py").read_text("utf-8")
