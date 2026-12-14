@@ -203,6 +203,11 @@ def test_a_cache_counter_that_is_not_a_whole_number_at_or_above_zero_fails(
 # ---- (c) the read count after the first run ------------------------------------------------
 
 
+def test_the_second_counted_run_reading_nothing_fails(folder: Folder) -> None:
+    folder.runs([final_line(usage(w5=4426, rd=0)), final_line(usage(w5=4426, rd=0))])
+    assert folder.check() == "fail: cache_read_zero at counted run 2"
+
+
 def test_a_first_counted_run_may_read_nothing_but_a_later_one_may_not(folder: Folder) -> None:
     finals = [final_line(usage(w5=4426, rd=0)), final_line(usage(rd=4426)),
               final_line(usage(w5=4426, rd=0))]  # fmt: skip
