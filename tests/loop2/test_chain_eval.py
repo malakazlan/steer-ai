@@ -3792,4 +3792,21 @@ def test_scripted_chains_read_as_lost_in_the_file_and_pass_nothing_else(tmp_path
     assert written["results"] == {"cache_lost": "fail", "cache_digests": "pass"}
     assert set(written["roles"]) == {"controller", "intake", "audit"}
     assert all(set(r["outcomes"]) == {"lost"} for r in written["roles"].values())
+    assert all(
+        r["outcomes"]["lost"] == sum(t["calls"] for t in r["tiers"]) > 1
+        for r in written["roles"].values()
+    )
     assert closed_record(written)  # roles, model ids, efforts, numbers, outcomes: no text
+
+
+def test_a_lost_call_outside_the_bar_roles_is_reported_not_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`LOST_BAR_ROLES` names the roles measured above the cacheable minimum; a role off it has
+    its `lost` counted and never fails `cache_lost`."""
+    monkeypatch.setattr(chain_eval, "LOST_BAR_ROLES", frozenset({"controller"}))
+    watch = chain_eval.CacheWatch()
+    watch.sink((_record("audit", "lost"),))
+    assert watch.checks()["results"] == {"cache_lost": "pass", "cache_digests": "pass"}
+    watch.sink((_record("controller", "lost"),))
+    assert watch.checks()["results"] == {"cache_lost": "fail", "cache_digests": "pass"}
