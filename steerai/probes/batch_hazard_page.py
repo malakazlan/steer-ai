@@ -1,8 +1,8 @@
 """The six batch-hazard pages of step 6's probe P3 (step-6 design §3.2 and §5, row P3): local
 fixtures whose one act opens something a quiet batch token could hide. Generic markup only: no
 site, app or person name, no request beyond the probe's own loopback page server (nothing is
-fetched, linked or loaded from anywhere), and no import of the v2 loop (`steerai.loop2` is
-imported by nothing outside it; the probe in `loop2/speed_probe/frame_probe.py` reads these).
+fetched, linked or loaded from anywhere), and no import of the v2 loop (nothing outside the
+loop2 package imports it; the probe in `loop2/speed_probe/frame_probe.py` reads these).
 
 Each page names its one trigger as plain data (verb, the roles the target may expose, its
 accessible name, the text a `type` sends): the probe turns it into its own act.

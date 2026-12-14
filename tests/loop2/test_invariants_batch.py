@@ -135,7 +135,8 @@ _STEP5_UNREAD: tuple[frozenset[Unread], ...] = (frozenset(), frozenset({"caps"})
 
 def test_steps_3_to_5_batch_rule_is_unchanged() -> None:
     """R10 (step 6 §4): `batch_continues`, which the runner calls at steps 3, 4 and 5, keeps the
-    step 3 truth table on every combination, and no product module calls the step 6 rule."""
+    step 3 truth table on every combination, and no product module calls the step 6 rule (probe
+    P3, PR 6.0b, computes it and is imported by nothing in the product)."""
     own = frozenset({"own_state", "own_value", "focus"})
     for classes in _STEP5_CLASSES:
         for tokens in _STEP5_TOKENS:
@@ -153,5 +154,5 @@ def test_steps_3_to_5_batch_rule_is_unchanged() -> None:
     callers = sorted(
         p.name for p in package.rglob("*.py") if "batch_continues_s6" in p.read_text("utf-8")
     )
-    assert callers == ["batch.py"]
+    assert callers == ["batch.py", "frame_probe.py"]
     assert "batch_continues(report" in (package / "loop2" / "runner.py").read_text("utf-8")
