@@ -1,7 +1,6 @@
 """Step 6 frame noise (design step 6 §3.2, [V2.219] (4), [V2.221]): `frame_change` reads what
-changed outside the scope Document with the observer's own comparisons, and `removals_owned`
-says whether every removed element belonged to the acted element or to what an earlier action
-on it revealed. Every report here comes from the real observer on page-shaped snapshots."""
+changed outside the scope Document with the observer's own comparisons. Every report here comes
+from the real observer on page-shaped snapshots."""
 
 from __future__ import annotations
 
@@ -12,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from steerai.loop2.frame_noise import FrameChange, frame_change, removals_owned
+from steerai.loop2.frame_noise import FrameChange, frame_change
 from steerai.world.effects import Observed, ValueFact, observe
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot
@@ -322,98 +321,6 @@ def test_caps_are_compared_only_when_the_report_read_them() -> None:
     assert frame_change(before, after, FIELD.runtime_id, unread) == "none"
 
 
-# ---- removals_owned ([V2.224]) -----------------------------------------------------------------
-
-BOX_EDIT = _el(40, "Edit", "Folder name", 14)
-"""An Edit whose parent is the ComboBox: the ComboBox's subtree counts (`key_targets`)."""
-
-
-def _owned(before: Sequence[Element], after: Sequence[Element], acted: Element | None) -> bool:
-    return removals_owned(_obs(before).snapshot, _obs(after).snapshot, acted)
-
-
-def test_an_empty_gone_list_is_owned_whatever_acted_is() -> None:
-    assert _owned(PAGE, PAGE, None) is True
-    assert _owned(PAGE, PAGE, BACK) is True
-    assert _owned(PAGE, PAGE, _el(77, "Edit", "Gone", 10)) is True
-
-
-def test_a_removal_with_no_acted_element_is_not_owned() -> None:
-    assert _owned(PAGE, _drop(PAGE, WARN), None) is False
-
-
-def test_a_removal_with_an_acted_element_missing_before_is_not_owned() -> None:
-    stranger = _el(77, "ComboBox", "Gone", 10)
-    assert _owned(PAGE, _drop(PAGE, OPTIONS, OPTION), stranger) is False
-
-
-@pytest.mark.parametrize(
-    ("role", "owned"),
-    [
-        ("Edit", True),
-        ("ComboBox", True),
-        ("Document", False),
-        ("Pane", False),
-        ("List", False),
-        ("Group", False),
-        ("Button", False),
-    ],
-)
-def test_removals_are_owned_only_by_an_edit_or_combobox(role: str, owned: bool) -> None:
-    """Every removed element sits under the acted element; only an Edit or a ComboBox (their own
-    suggestion list closing) owns it. A Document, Pane or List would own the whole page."""
-    host = _el(50, role, "Host", 10)
-    child = _el(51, "List", "Suggestions", 50)
-    row = _el(52, "ListItem", "First", 51)
-    assert _owned([*PAGE, host, child, row], [*PAGE, host], host) is owned
-
-
-def test_an_edit_inside_a_combobox_owns_the_combobox_subtree() -> None:
-    with_edit = [*PAGE, BOX_EDIT]
-    assert _owned(with_edit, _drop(with_edit, OPTIONS, OPTION), BOX_EDIT) is True
-    assert _owned(with_edit, _drop(with_edit, OPTIONS, OPTION, WARN), BOX_EDIT) is False
-
-
-def test_a_combobox_inside_a_combobox_owns_only_its_own_subtree() -> None:
-    """Only an Edit borrows its ComboBox parent's subtree (`key_targets`), never a ComboBox."""
-    inner = _el(41, "ComboBox", "Subfolder", 14)
-    assert _owned([*PAGE, inner], _drop([*PAGE, inner], OPTIONS, OPTION), inner) is False
-
-
-def test_an_edit_outside_a_combobox_owns_only_its_own_subtree() -> None:
-    hint = _el(53, "List", "Suggestions", 12)
-    assert _owned([*PAGE, hint], PAGE, FIELD) is True
-    assert _owned(PAGE, _drop(PAGE, WARN), FIELD) is False, "an inline warning beside it"
-
-
-def test_a_list_under_the_acted_combobox_closing_is_owned() -> None:
-    assert _owned(PAGE, _drop(PAGE, OPTIONS, OPTION), COMBO) is True
-
-
-def test_a_list_an_earlier_action_revealed_beside_the_target_is_not_owned() -> None:
-    """[V2.224]: the `revealed` path is dropped; a list outside the target is never owned."""
-    popup = _el(20, "List", "Folders", 10)
-    entry = _el(21, "ListItem", "Archive", 20)
-    assert _owned([*PAGE, popup, entry], PAGE, COMBO) is False
-
-
-def test_one_unowned_removal_among_owned_ones_is_not_owned() -> None:
-    assert _owned(PAGE, _drop(PAGE, OPTIONS, OPTION, WARN), COMBO) is False
-
-
-def test_the_role_is_read_from_the_before_snapshot() -> None:
-    """The acted element is found in `before` by RuntimeId; its role there decides."""
-    as_button = replace(COMBO, role="Button")
-    assert _owned(PAGE, _drop(PAGE, OPTIONS, OPTION), as_button) is True
-    assert _owned(_set(PAGE, COMBO, role="Button"), _drop(PAGE, OPTIONS, OPTION), COMBO) is False
-
-
-def test_a_rerender_pair_is_not_a_removal() -> None:
-    """The gone list is the observer's, re-render pairs dropped (effects.py:468-488)."""
-    swapped = replace(WARN, runtime_id=(9, 77))
-    assert _owned(PAGE, [*_drop(PAGE, WARN), swapped], BACK) is True
-
-
 # ---- who imports it ----------------------------------------------------------------------------
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -435,10 +342,15 @@ def _imports_frame_noise(path: Path) -> bool:
 
 
 def test_only_ready_and_the_batch_rule_import_frame_noise() -> None:
-    """PR 6.3 wires nothing: the module is reached only by `ready()` and `batch.py` until 6.4."""
+    """PR 6.3 wires nothing: the module is reached only by `ready()`, `batch.py` and probe P3
+    (PR 6.0b, imported by nothing in the product) until 6.4."""
     importers = sorted(
         str(p.relative_to(ROOT)).replace("\\", "/")
         for p in (ROOT / "steerai").rglob("*.py")
         if _imports_frame_noise(p)
     )
-    assert importers == ["steerai/loop2/__init__.py", "steerai/loop2/batch.py"]
+    assert importers == [
+        "steerai/loop2/__init__.py",
+        "steerai/loop2/batch.py",
+        "steerai/loop2/speed_probe/frame_probe.py",
+    ]
