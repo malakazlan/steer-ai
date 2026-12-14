@@ -68,6 +68,24 @@ keeps the writes and the closes as a pure function (`record.close_dispatch`). A 
 dispatch call was never made; `not_delivered` by an outcome event means it was made and
 provably sent nothing. Only the thread that started the ledger writes ([V2.92] W4).
 
+**Retirement of settled ledgers ([V2.222] P12, [V2.236]).** `V2Ledger.end`, the task's end:
+fsync, close the data handle, judge from a fresh replay of the file on disk whether EVERY record's
+own effective outcome is done or released (never the scan's done-wins roll-up; an open record or
+any `unknown`/`delivery_uncertain` one keeps the file), and if so rename it to
+`<root>/retired/<same name>`, then release the task lock and the root lock. One rename, no marker:
+a crash before it leaves a settled file at the top level (scanned, no refusal), after it the file
+lies retired. `Path.rename` on Windows raises FileExistsError when the target exists, and on POSIX
+replaces it silently (docs.python.org/3.12/library/pathlib.html#pathlib.Path.rename); `end`
+checks first, so both behave alike. A rename that fails for any OS reason is `wal_unavailable`,
+and the file stays at the top level. The scan reads the top level only. A start for a task whose
+file is retired takes both locks, replays it read-only where it lies, moves it back only when it
+reads clean with this task's digest and then appends at the top level; otherwise
+`ledger_unreadable` and the file stays.
+The same stem live and retired is `ledger_unreadable`. `replay_retired` reads one for an audit.
+`SCAN_BUDGET_BYTES` bounds the top-level bytes a start scans (by `stat`, before any decrypt):
+over it, `ledger_scan_over_budget`, nothing skipped. `end`, `replay_retired` and the budget are
+reachable only from tests until G2: a recorded exception to the no-dead-code rule (#616).
+
 **A damaged ledger ([V2.93] Q5).** It refuses every start under its root. The operator command
 `--retire` moves it aside and records that in a marker; the retired task id is then refused.
 
@@ -113,6 +131,8 @@ from steerai.loop2.record import (
     CAUTION_ONLY,
     DONE,
     FINDINGS,
+    KEY_DONE,
+    KEY_RELEASED,
     KINDS,
     OUTCOMES,
     RELEASED,
@@ -176,6 +196,13 @@ ROOT_LOCK: Final = "root.v2rootlock"
 ROOT_WAIT_S: Final = 2.0
 """X15: how long a start waits for another start's scan; provisional, unmeasured."""
 ROOT_POLL_S: Final = 0.01
+RETIRED_DIR: Final = "retired"
+"""[V2.222] P12, [V2.236]: settled ledgers move here, same name; the scan reads the top level."""
+SCAN_BUDGET_BYTES: Final[int | None] = None
+"""[V2.236] (3): the most bytes of top-level ledger files a start scans, summed by `stat`
+before any file is decrypted; over it the start refuses `ledger_scan_over_budget`. None is no
+limit (today's behaviour), a pre-session value: the owner session sets it from P12 (#616,
+`session_set.SESSION_SET`)."""
 CONTENDED: Final = (
     frozenset({errno.EACCES})
     if sys.platform == "win32"
@@ -205,6 +232,7 @@ WalToken = Literal[
     "ledger_root_busy",
     "ledger_root_lock_unusable",
     "ledger_root_remote",
+    "ledger_scan_over_budget",
 ]
 
 _FIELDS: Final[dict[str, frozenset[str]]] = {
@@ -301,7 +329,14 @@ def _lock_path(root: Path, stem: str) -> Path:
 
 
 def _retired_path(root: Path, stem: str) -> Path:
+    """The operator's marker for a damaged ledger moved aside ([V2.93] Q5): the task is refused.
+    Not the `retired/` folder of settled ledgers, whose task may start again."""
     return root / f"{stem}.v2retired"
+
+
+def retired_path(root: Path, task_id: str) -> Path:
+    """[V2.236]: where the task's settled ledger lies once retired: `retired/`, the same name."""
+    return root / RETIRED_DIR / ledger_path(root, task_id).name
 
 
 # ---- the rules every event obeys, live and on replay -------------------------------------------
@@ -383,6 +418,13 @@ class _State:
 
     def refusal(self) -> StartRefusal | None:
         return start_refusal([(e.record, e.effective) for e in self.entries])
+
+    def settled(self) -> bool:
+        """[V2.236] (1), for retirement only: EVERY record's own effective outcome (its
+        finding applied; `cannot_tell` keeps its own) is done or released. An open record is
+        not settled, and the key's done-wins roll-up of the start scan never applies: a later
+        done record does not hide an earlier `unknown` or `delivery_uncertain` one."""
+        return all(e.effective in KEY_DONE | KEY_RELEASED for e in self.entries)
 
 
 def _seq(event: dict[str, Any], state: _State) -> _Entry:
@@ -499,8 +541,11 @@ class V2Ledger:
         codec: Codec,
         max_record_bytes: int,
         root_fd: int | None = None,
+        task_id: str | None = None,
     ) -> None:
         self.path = path
+        self._task_id = task_id
+        """`end` replays the file against this task's digest (None: its digest name)."""
         self._fd: int | None = fd
         self._lock_fd: int | None = lock_fd
         self._root_fd: int | None = root_fd
@@ -704,6 +749,51 @@ class V2Ledger:
         if root_fd is not None:
             _release(root_fd)
 
+    def end(self) -> bool:
+        """[V2.236] (4), the task's end, in this fixed order: fsync, close the data handle,
+        judge settled ([V2.236] (1)) from a fresh replay of the file on disk, rename it into
+        `retired/`, THEN release the task lock and the root lock. True when retired. A file not
+        settled, or one that does not read clean, stays at the top level, where the next start
+        reads it. A crash before the rename leaves a settled file at the top level (scanned,
+        no refusal); after it, the file lies retired and the OS releases a dead holder's locks.
+        Raises `wal_unavailable` on an OS error (the locks are released, the file stays put) or
+        when the ledger is already closed, `ledger_unreadable` when the task's file is already
+        retired too. Called by tests only until G2 (#616)."""
+        fd, lock_fd, root_fd = self._fd, self._lock_fd, self._root_fd
+        if fd is None or lock_fd is None or root_fd is None:
+            self.close()
+            raise WalError("wal_unavailable", "the v2 ledger is closed or holds no root lock")
+        self._fd = self._lock_fd = self._root_fd = None
+        try:
+            return self._retire_held(fd)
+        finally:
+            _release(lock_fd)
+            _release(root_fd)
+
+    def _retire_held(self, fd: int) -> bool:
+        try:
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise WalError("wal_unavailable", f"not durable: {type(exc).__name__}") from None
+        try:
+            state = _replay(self.path, self._codec, task_id=self._task_id)
+        except WalError:  # the answer sought: not clean, so it stays and the next start refuses
+            return False
+        if not state.settled():
+            return False
+        target = self.path.parent / RETIRED_DIR / self.path.name
+        try:
+            target.parent.mkdir(exist_ok=True)
+            if target.exists():
+                raise WalError("ledger_unreadable", "the task's ledger is retired already")
+            self.path.rename(target)
+        except OSError as exc:
+            raise WalError("wal_unavailable", f"not retired: {type(exc).__name__}") from None
+        return True
+
     def __enter__(self) -> V2Ledger:
         return self
 
@@ -821,13 +911,14 @@ def _others(root: Path, own: Path | None) -> list[Path]:
     return sorted(p for p in root.glob("*.v2wal") if p != own)
 
 
-def start(
+def start(  # noqa: PLR0913 - the root, the task and keyword-only seams
     root: Path,
     task_id: str,
     *,
     codec: Codec = DPAPI,
     max_record_bytes: int = DEFAULT_MAX_RECORD_BYTES,
     root_wait_s: float = ROOT_WAIT_S,
+    scan_budget_bytes: int | None = SCAN_BUDGET_BYTES,
 ) -> V2Ledger | StartRefusal:
     """Take the root lock, then the task's lock, and read every v2 file under `root` (its own
     under the task lock): the ledger, or the refusal naming the first unsettled action in any
@@ -835,8 +926,11 @@ def start(
     ledger holds the root lock until it is closed ([V2.191] (4)): one step 4 task per root.
     Raises `WalError`: `ledger_root_remote`, `ledger_root_lock_unusable`, `ledger_root_busy`
     (the root held past `root_wait_s`), `ledger_locked`, `ledger_retired`,
-    `ledger_unreadable` (torn or malformed, any file: fails closed) or `wal_unavailable` (no
-    absolute local directory, no codec, no durable write, any other OS error)."""
+    `ledger_scan_over_budget` (the top-level ledgers pass `scan_budget_bytes`),
+    `ledger_unreadable` (torn or malformed, any file: fails closed; the task's file both live and
+    retired; a retired file that does not read clean, left where it lies) or `wal_unavailable`
+    (no absolute local directory, no codec, no durable write, any other OS error). A task whose
+    file is retired starts from it, moved back to the top level ([V2.236] (2))."""
     _check_root(root)
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -845,7 +939,12 @@ def start(
     root_fd = _take_root_lock(root, root_wait_s)
     try:
         opened = _start_under_root(
-            root, task_id, root_fd=root_fd, codec=codec, max_record_bytes=max_record_bytes
+            root,
+            task_id,
+            root_fd=root_fd,
+            codec=codec,
+            max_record_bytes=max_record_bytes,
+            scan_budget_bytes=scan_budget_bytes,
         )
     except BaseException:  # LS-11: any exit with no ledger gives the root back
         _release(root_fd)
@@ -855,8 +954,14 @@ def start(
     return opened
 
 
-def _start_under_root(
-    root: Path, task_id: str, *, root_fd: int, codec: Codec, max_record_bytes: int
+def _start_under_root(  # noqa: PLR0913 - the start's parts, keyword-only
+    root: Path,
+    task_id: str,
+    *,
+    root_fd: int,
+    codec: Codec,
+    max_record_bytes: int,
+    scan_budget_bytes: int | None,
 ) -> V2Ledger | StartRefusal:
     stem = _stem(task_id)
     lock_fd = _take_lock(root, stem)
@@ -868,6 +973,7 @@ def _start_under_root(
             root_fd=root_fd,
             codec=codec,
             max_record_bytes=max_record_bytes,
+            scan_budget_bytes=scan_budget_bytes,
         )
     except OSError as exc:  # [V2.191] (2): closed, its text (which can name a path) dropped
         _release(lock_fd)
@@ -888,19 +994,30 @@ def _scan_and_open(  # noqa: PLR0913 - the start's parts, keyword-only
     root_fd: int,
     codec: Codec,
     max_record_bytes: int,
+    scan_budget_bytes: int | None,
 ) -> V2Ledger | StartRefusal:
     stem = _stem(task_id)
     if _retired_path(root, stem).exists():  # LS-05: under the task lock
         raise WalError("ledger_retired", "the operator retired this task's ledger")
     path = ledger_path(root, task_id)
-    state = _replay(path, codec, task_id=task_id) if path.exists() else None
+    retired = retired_path(root, task_id)
+    if path.exists() and retired.exists():  # [V2.236] (2): one file per task, never two
+        raise WalError("ledger_unreadable", "the task's ledger lies both live and retired")
+    _check_budget(root, scan_budget_bytes)
+    if path.exists():
+        state: _State | None = _replay(path, codec, task_id=task_id)
+    elif retired.exists():  # [V2.236] (2): read where it lies; moved back only when clean
+        state = _replay(retired, codec, task_id=task_id)
+        retired.rename(path)
+    else:
+        state = None
     refusals = [state.refusal()] if state is not None else []
     refusals += [_replay(p, codec, task_id=None).refusal() for p in _others(root, path)]
     refusal = next((r for r in refusals if r is not None), None)
     if refusal is not None:
         return refusal
     if state is not None:
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | _BINARY)
+        fd = _open_append(path)
     else:
         fd, state = _create(path, task_id, codec)
     return V2Ledger(
@@ -911,7 +1028,28 @@ def _scan_and_open(  # noqa: PLR0913 - the start's parts, keyword-only
         codec=codec,
         max_record_bytes=max_record_bytes,
         root_fd=root_fd,
+        task_id=task_id,
     )
+
+
+def _open_append(path: Path) -> int:
+    return os.open(path, os.O_WRONLY | os.O_APPEND | _BINARY)
+
+
+def _check_budget(root: Path, budget: int | None) -> None:
+    """[V2.236] (3): the top-level ledger files' summed size, by `stat`, before any of them is
+    decrypted; over `budget` the start refuses, never skipping a record. `retired/` is not
+    counted. An OS error propagates (the start maps it to `wal_unavailable`)."""
+    if budget is None:
+        return
+    total = sum(p.stat().st_size for p in _others(root, None))
+    if total > budget:
+        raise WalError(
+            "ledger_scan_over_budget",
+            "the ledgers under the root pass the start-scan budget: list them with "
+            "`python -m steerai.loop2.wal --list-unsettled` and move aside what the operator's "
+            "`--retire` takes",
+        )
 
 
 def unsettled(
@@ -943,6 +1081,52 @@ def unsettled(
             if state.unsettled(e)
         ]
     return rows
+
+
+@dataclass(frozen=True)
+class RecordRow:
+    """One record of a retired ledger for an audit: closed facts and ids, never a name or text."""
+
+    seq: int
+    subgoal: str
+    verb: str
+    role: str
+    phase: Phase
+    outcome: str | None
+    finding: str | None
+
+
+@dataclass(frozen=True)
+class RetiredReplay:
+    """A retired ledger read back by task id: its digest name and every record in order."""
+
+    ledger: str
+    records: tuple[RecordRow, ...]
+
+
+def replay_retired(root: Path, task_id: str, *, codec: Codec = DPAPI) -> RetiredReplay:
+    """[V2.222] P12, [V2.236]: read the task's retired ledger, read-only (no lock, no write,
+    nothing created), with every check a live file gets and the head held to this task's
+    digest. `ledger_absent` when no file lies in `retired/` for the task id (a live file at the
+    top level is not a retired one); `ledger_unreadable` when it is torn, malformed, another
+    task's or sealed by another codec."""
+    path = retired_path(root, task_id)
+    if not path.is_file():
+        raise WalError("ledger_absent", "no retired v2 ledger for that task")
+    state = _replay(path, codec, task_id=task_id)
+    rows = tuple(
+        RecordRow(
+            seq=seq,
+            subgoal=e.record.subgoal,
+            verb=e.record.verb,
+            role=e.record.role,
+            phase=e.record.phase,
+            outcome=e.outcome,
+            finding=e.finding,
+        )
+        for seq, e in enumerate(state.entries)
+    )
+    return RetiredReplay(ledger=path.stem, records=rows)
 
 
 def _readable(path: Path, codec: Codec) -> bool:

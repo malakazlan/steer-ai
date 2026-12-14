@@ -5,8 +5,6 @@ value it holds before the session. This module imports none of those modules; a 
 every path and checks the value still equals the recorded one, and a second test, expected to
 fail until G2 (#616), fails while any entry still holds its pre-session value. G2 cannot merge
 with an entry left at its pre-session value.
-
-A ledger root's start-scan budget (P12) is added with its constant.
 """
 
 from __future__ import annotations
@@ -30,4 +28,5 @@ SESSION_SET: Final[tuple[SessionValue, ...]] = (
     SessionValue("steerai.loop2.consent.ASK_TIMEOUT_S", "P1", 120.0),
     SessionValue("steerai.session.hook_classifier.BRACKET_LAG_MS", "P1", 100),
     SessionValue("steerai.loop2.runner.NOT_READY_LIMIT", "P13", 3),
+    SessionValue("steerai.loop2.wal.SCAN_BUDGET_BYTES", "P12", None),
 )
