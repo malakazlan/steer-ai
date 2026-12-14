@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
+from steerai.loop2.ask_bracket.target import MESSAGE_COUNTS
 from steerai.loop2.ask_console import POLL_S
 from steerai.loop2.consent import ASK_TIMEOUT_S, KEYS_UP_WAIT_S
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY, LowMemory, preflight
@@ -70,6 +71,10 @@ RELATIONS: Final = ("target", "probe", "other", "unread")
 STATUSES: Final = ("finished", "interrupted", "skipped", "refused")
 REASONS: Final = ("owner_skipped", "wrong_host", "keyboard_interrupt", "error", "low_memory")
 SINCE: Final = ("takeover", "other_steer_input")
+NAMED: Final = ("top", "lower", "null")
+"""[V2.227]: what the second read named on the probe's stacked windows: the topmost one, one of
+the lower ones, or nothing (NULL); `other` (RELATIONS) is a window the probe did not stack."""
+ONE_MONITOR: Final = "not_measurable_one_monitor"
 
 
 def flip_class(*, in_bracket: bool, kind: str, reason: str | None) -> str:
@@ -81,7 +86,8 @@ def flip_class(*, in_bracket: bool, kind: str, reason: str | None) -> str:
 
 TOKENS: Final[frozenset[str]] = frozenset(
     {
-        *HOSTS, *ANSWERS, *RELATIONS, *STATUSES, *REASONS, *SINCE, REDACTED,
+        *HOSTS, *ANSWERS, *RELATIONS, *STATUSES, *REASONS, *SINCE, *NAMED, ONE_MONITOR,
+        REDACTED,
         *(flip_class(in_bracket=False, kind=k, reason=None) for k in EVENT_KINDS),
         *(flip_class(in_bracket=True, kind=k, reason=r) for k in EVENT_KINDS
           for r in BRACKET_REASONS),
@@ -117,6 +123,10 @@ CHECKS: Final[tuple[Check, ...]] = (
     Check("setup", "P1", "reads the hook timeout, the touch and pen digitizers, this console's "
           "host and QuickEdit mode", "nothing: keep your hands off for a few seconds", 1.0,
           "any"),
+    Check("second_read_stack", "P1", "stacks its own windows in every order, a disabled one on top "
+          "or not, and reads the first top-level window at their shared point; reads the "
+          "desktop's client origin and the monitors", "nothing: keep your hands off for half a "
+          "minute", 1.0, "any"),
     Check("idle_sweep", "P1", "scans every key and button ten times a second for two minutes "
           "and counts stuck keys", "keep your hands off the keyboard and mouse for two minutes",
           3.0, "any"),
@@ -146,6 +156,9 @@ CHECKS: Final[tuple[Check, ...]] = (
     _hostile("disabled_owner", "opens a modal dialog on the target; a click on the greyed "
              "target behind it must be a takeover", "click the greyed probe target window "
              "behind its small dialog, then click this console and type the yes line"),
+    _hostile("disabled_cover", "puts a disabled window of the probe's own process over the "
+             "target; a click on it must be a takeover", "click the grey probe window covering "
+             "the probe target window, then click this console and type the yes line"),
     _hostile("cross_process_child", "puts a panel made by another process inside the target; "
              "a click on it must be a takeover", "click the coloured panel inside the probe "
              "target window, then click this console and type the yes line"),
@@ -174,7 +187,7 @@ CHECKS: Final[tuple[Check, ...]] = (
 
 HOSTILE_CASES: Final = (
     "click_target", "answer_target_in_front", "half_typed_line", "quickedit_selection",
-    "hold_answer_key", "ctrl_c", "click_through_overlay", "disabled_owner",
+    "hold_answer_key", "ctrl_c", "click_through_overlay", "disabled_owner", "disabled_cover",
     "cross_process_child", "owned_popup", "touch_pen",
 )  # fmt: skip
 ROW_IDS: Final = (
@@ -189,6 +202,12 @@ ROW_IDS: Final = (
     "P1.creating_process",
     "P1.button_held_at_close",
     "P1.idle_key_sweep",
+    "P1.disabled_owner.messages",
+    "P1.second_read.disabled_owner",
+    "P1.second_read.topmost",
+    "P1.second_read.reverse_cover",
+    "P1.second_read.monitors",
+    "P1.second_read.cost",
     "P16.kill.usual",
     "P16.kill.other",
 )
@@ -679,6 +698,171 @@ def _kill(data: Mapping[str, Any] | None, rid: str) -> dict[str, Any]:  # Any: J
     return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
 
 
+# ---- [V2.227] the disabled-owner case: the second read ---------------------------------------
+
+BLOCKS_GO_LIVE: Final = "a miss blocks go-live ([V2.227])"
+SECOND_READ_CALLS: Final = 200
+
+
+def _per_click(trials: Sequence[Mapping[str, Any]], key: str) -> list[str]:  # Any: JSON
+    return [str(v) for t in trials for v in t.get(key, []) or []]
+
+
+def _messages(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    """[V2.227] (1): a fact for the design, no bar."""
+    rid = "P1.disabled_owner.messages"
+    bar = (
+        "reported, no bar ([V2.227] (1)): per click on the disabled owner, the WM_SETCURSOR "
+        "messages with HTERROR and the button word, and the button messages, its window "
+        "procedure received"
+    )
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    trials = _trials(data)
+    measured: dict[str, Any] = {"trials": len(trials), "clicks": len(_per_click(trials, "under"))}
+    for name in MESSAGE_COUNTS:
+        measured[name] = sum(
+            int(v)
+            for t in trials
+            if isinstance(t.get("messages"), Mapping) and type(v := t["messages"].get(name)) is int
+        )
+    return _row(rid, measured=measured, bar=bar, verdict="reported")
+
+
+def _second_owner(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    """[V2.227] (2): on the disabled owner, the second read (root owner, then process) names the
+    target on every click."""
+    rid = "P1.second_read.disabled_owner"
+    bar = (
+        "on every click on the disabled owner the second read (ChildWindowFromPointEx over the "
+        "desktop, invisible and transparent skipped, disabled included), normalised to its root "
+        f"owner then process, names the probe's target; {BLOCKS_GO_LIVE}"
+    )
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    trials = _trials(data)
+    second = _per_click(trials, "under_desktop_root")
+    measured = {
+        "clicks": len(second),
+        "second_read": dict(Counter(second)),
+        "second_read_raw": dict(Counter(_per_click(trials, "under_desktop"))),
+        "first_read": dict(Counter(_per_click(trials, "under_root"))),
+        "foreground_after": dict(Counter(_per_click(trials, "fg_after"))),
+    }
+    if not second:
+        return _row(rid, measured=measured, bar=bar, verdict="inconclusive")
+    ok = set(second) == {"target"}
+    return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
+
+
+def _topmost(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    """[V2.227] (2): "the first window in the list" is the topmost of the probe's own stacked
+    windows, a disabled one on top included."""
+    rid = "P1.second_read.topmost"
+    bar = (
+        "on the probe's own stacked windows, in every order, the second read names the topmost, "
+        f"a disabled one on top included; {BLOCKS_GO_LIVE}"
+    )
+    if data is None or "stack" not in data:
+        return _row(rid, bar=bar, verdict="not run")
+    raw = data.get("stack")
+    stack = [s for s in raw if isinstance(s, Mapping)] if isinstance(raw, list) else []
+    named = [str(s.get("named")) for s in stack]
+    measured = {
+        "arrangements": len(stack),
+        "named_top": named.count("top"),
+        "top_disabled": sum(s.get("top_disabled") is True for s in stack),
+        "named": dict(Counter(named)),
+    }
+    if any(n != "top" for n in named):
+        return _row(rid, measured=measured, bar=bar, verdict="fail")
+    if not measured["top_disabled"] or measured["top_disabled"] == len(stack):
+        return _row(rid, measured=measured, bar=bar, verdict="inconclusive")
+    return _row(rid, measured=measured, bar=bar, verdict="pass")
+
+
+def _reverse(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    """[V2.227] (3): another process's disabled window over the enabled target: a takeover under
+    the new rule, so at least one read names the target on each click."""
+    rid = "P1.second_read.reverse_cover"
+    bar = (
+        "a disabled window of another process (the probe's) over the enabled target: on each "
+        "click at least one of the two reads, normalised, names the target (a takeover under the "
+        "rule of [V2.227]); a miss is reported to the lead"
+    )
+    if data is None:
+        return _row(rid, bar=bar, verdict="not run")
+    trials = _trials(data)
+    first, second = _per_click(trials, "under_root"), _per_click(trials, "under_desktop_root")
+    pairs = list(zip(first, second, strict=False))
+    either = sum("target" in pair for pair in pairs)
+    measured = {
+        "clicks": len(pairs),
+        "either_names_target": either,
+        "first_read": dict(Counter(first)),
+        "second_read": dict(Counter(second)),
+        "foreground_after": dict(Counter(_per_click(trials, "fg_after"))),
+    }
+    if not pairs or len(first) != len(second):
+        return _row(rid, measured=measured, bar=bar, verdict="inconclusive")
+    return _row(rid, measured=measured, bar=bar, verdict="pass" if either == len(pairs) else "fail")
+
+
+def _monitors(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
+    """[V2.227] (4): the screen-to-client conversion's frame and, with more than one monitor,
+    what the second read names at a point on a non-primary monitor (the probe's own topmost
+    window there); one monitor is not measurable, never a pass."""
+    rid = "P1.second_read.monitors"
+    bar = (
+        "the desktop window's client origin and rect and the monitor count reported; on a "
+        "non-primary monitor the second read names the probe's own window at the point (a NULL "
+        f"would make every click there a false takeover); {BLOCKS_GO_LIVE}; one monitor: "
+        f"{ONE_MONITOR}, never a pass"
+    )
+    if data is None or "monitors" not in data:
+        return _row(rid, bar=bar, verdict="not run")
+    monitors = data.get("monitors")
+    measured = {
+        k: data.get(k) for k in ("desktop_origin", "desktop_client", "monitors", "non_primary")
+    }
+    if not isinstance(monitors, int) or isinstance(monitors, bool) or monitors < 2:
+        return _row(rid, measured=measured, bar=bar, verdict=ONE_MONITOR)
+    ok = data.get("non_primary") == "top"
+    return _row(rid, measured=measured, bar=bar, verdict="pass" if ok else "fail")
+
+
+def _second_cost(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    """[V2.227] (5): the second read timed inside the low-level hook callback."""
+    rid = "P1.second_read.cost"
+    bar = (
+        f"the second read inside the hook callback over at least {SECOND_READ_CALLS} calls, the "
+        f"hung window under the pointer included: p99 under {HOOK_BUDGET_MS:g} ms; a p99 over "
+        "it blocks go-live ([V2.227])"
+    )
+    costs: list[float] = []
+    for cid in ("hostile_disabled_owner", "hostile_disabled_cover"):
+        data = _data(state, cid)
+        if data is not None:
+            costs += _numbers(data.get("second_cost_ms", []) or [])
+    hung = _data(state, "hung_window")
+    hung_costs = _numbers(hung.get("hung_second_cost_ms", []) or []) if hung is not None else []
+    every = costs + hung_costs
+    if not every:
+        return _row(rid, bar=bar, verdict="not run")
+    p99 = nearest_rank(every, 99)
+    measured = {
+        "samples": len(every), "hung_samples": len(hung_costs),
+        "p50_ms": nearest_rank(every, 50), "p95_ms": nearest_rank(every, 95), "p99_ms": p99,
+        "max_ms": max(every), "hung_p99_ms": nearest_rank(hung_costs, 99),
+        "hung_max_ms": max(hung_costs, default=None),
+    }  # fmt: skip
+    if p99 is not None and p99 >= HOOK_BUDGET_MS:
+        return _row(rid, measured=measured, bar=bar, verdict="fail")
+    if len(every) < SECOND_READ_CALLS or not hung_costs:
+        return _row(rid, measured=measured, bar=bar, verdict="inconclusive")
+    return _row(rid, measured=measured, bar=bar, verdict="pass")
+
+
 SCHEMA: Final[Mapping[str, str]] = {
     "P1.hook_read_cost.measured.hook_timeout_ms": (
         "an int, the LowLevelHooksTimeout registry value in ms (positive), or the string "
@@ -728,6 +912,12 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         _creating(state),
         _buttons(state),
         _sweep(_data(state, "idle_sweep")),
+        _messages(_data(state, "hostile_disabled_owner")),
+        _second_owner(_data(state, "hostile_disabled_owner")),
+        _topmost(_data(state, "second_read_stack")),
+        _reverse(_data(state, "hostile_disabled_cover")),
+        _monitors(_data(state, "second_read_stack")),
+        _second_cost(state),
         _kill(_data(state, "p16_usual"), "P16.kill.usual"),
         _kill(_data(state, "p16_other"), "P16.kill.other"),
     ]  # fmt: skip

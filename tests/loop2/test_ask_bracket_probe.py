@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+from collections import Counter
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from typing import Any
 import pytest
 
 from steerai.loop2.ask_bracket import probe as ab
-from steerai.loop2.ask_bracket.target import HANG_MAX_S, parse_command
+from steerai.loop2.ask_bracket.target import HANG_MAX_S, count_message, parse_command
 from steerai.loop2.consent import ASK_TIMEOUT_S
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY
 from steerai.session.hook_classifier import BRACKET_LAG_MS, Seen
@@ -774,3 +775,164 @@ def test_the_target_accepts_only_its_closed_commands() -> None:
     assert parse_command("hang 2 3") is None
     assert parse_command("rm -rf") is None
     assert parse_command("") is None
+    assert parse_command("msglog") == ("msglog", 0)
+
+
+# ---- [V2.227] the disabled-owner case: the second read ------------------------------------------
+
+
+def _clicks(n: int, **over: Any) -> dict[str, Any]:  # Any: JSON values
+    """One trial with `n` clicks: both reads at each click, normalised, and the foreground after."""
+    base: dict[str, Any] = {
+        "under": ["other"] * n,
+        "under_root": ["other"] * n,
+        "under_desktop": ["target"] * n,
+        "under_desktop_root": ["target"] * n,
+        "fg_after": ["other"] * n,
+        "messages": {"setcursor": 4, "setcursor_hterror": 2, "setcursor_hterror_button": 1,
+                     "buttons": 0},
+    }  # fmt: skip
+    return _trial(answer="no", since="takeover", **{**base, **over})
+
+
+def test_the_disabled_owner_messages_are_reported_with_no_bar() -> None:
+    """[V2.227] (1): the disabled owner's window procedure counts WM_SETCURSOR with HTERROR and
+    the button word, and button messages: a fact for the design, no bar."""
+    data = {"trials": [_clicks(1), _clicks(1)]}
+    row = _rows({"hostile_disabled_owner": _finished(data)})["P1.disabled_owner.messages"]
+    assert row["verdict"] == "reported"
+    assert row["measured"] == {"trials": 2, "clicks": 2, "setcursor": 8, "setcursor_hterror": 4,
+                               "setcursor_hterror_button": 2, "buttons": 0}  # fmt: skip
+    none = _rows({})["P1.disabled_owner.messages"]
+    assert none["verdict"] == "not run"
+
+
+def test_the_second_read_must_name_the_target_on_every_click_of_the_disabled_owner() -> None:
+    """[V2.227] (2): the first top-level window at the point, disabled included, normalised to
+    its root owner's process, names the target on every click; a miss blocks go-live."""
+    ok = _rows({"hostile_disabled_owner": _finished({"trials": [_clicks(1)] * 3})})
+    row = ok["P1.second_read.disabled_owner"]
+    assert row["verdict"] == "pass"
+    assert "go-live" in row["bar"]
+    assert row["measured"]["clicks"] == 3
+    assert row["measured"]["second_read"] == {"target": 3}
+    assert row["measured"]["first_read"] == {"other": 3}
+    assert row["measured"]["foreground_after"] == {"other": 3}
+    miss = _clicks(1, under_desktop_root=["other"])
+    bad = _rows({"hostile_disabled_owner": _finished({"trials": [_clicks(1), miss]})})
+    assert bad["P1.second_read.disabled_owner"]["verdict"] == "fail"
+    unread = _clicks(1, under_desktop_root=["unread"])
+    bad = _rows({"hostile_disabled_owner": _finished({"trials": [unread]})})
+    assert bad["P1.second_read.disabled_owner"]["verdict"] == "fail"
+    empty = _rows({"hostile_disabled_owner": _finished({"trials": [_clicks(0)]})})
+    assert empty["P1.second_read.disabled_owner"]["verdict"] == "inconclusive"
+    assert _rows({})["P1.second_read.disabled_owner"]["verdict"] == "not run"
+
+
+def test_the_second_read_names_the_topmost_of_the_probes_stacked_windows() -> None:
+    """[V2.227] (2): "the first window in the list" is the topmost, disabled ones included."""
+    stack = [{"top_disabled": d, "named": "top"} for d in (False, True) * 6]
+    row = _rows({"second_read_stack": _finished({"stack": stack})})["P1.second_read.topmost"]
+    assert row["verdict"] == "pass"
+    assert row["measured"] == {"arrangements": 12, "named_top": 12, "top_disabled": 6,
+                               "named": {"top": 12}}  # fmt: skip
+    assert "go-live" in row["bar"]
+    for wrong in ("lower", "other", "null"):
+        bad = [*stack[:-1], {"top_disabled": True, "named": wrong}]
+        row = _rows({"second_read_stack": _finished({"stack": bad})})["P1.second_read.topmost"]
+        assert row["verdict"] == "fail", wrong
+    enabled_only = [{"top_disabled": False, "named": "top"}] * 6
+    row = _rows({"second_read_stack": _finished({"stack": enabled_only})})
+    assert row["P1.second_read.topmost"]["verdict"] == "inconclusive", "needs a disabled top"
+    assert _rows({})["P1.second_read.topmost"]["verdict"] == "not run"
+
+
+def test_the_reverse_shape_is_a_takeover_when_either_read_names_the_target() -> None:
+    """[V2.227] (3): another process's disabled window on top of the enabled target: at least
+    one of the two reads names the target on each click."""
+    cover = _clicks(1, under_root=["target"], under_desktop_root=["probe"])
+    row = _rows({"hostile_disabled_cover": _finished({"trials": [cover] * 3})})
+    assert row["P1.second_read.reverse_cover"]["verdict"] == "pass"
+    measured = row["P1.second_read.reverse_cover"]["measured"]
+    assert measured["either_names_target"] == 3
+    assert measured["second_read"] == {"probe": 3}
+    neither = _clicks(1, under_root=["other"], under_desktop_root=["probe"])
+    row = _rows({"hostile_disabled_cover": _finished({"trials": [cover, neither]})})
+    assert row["P1.second_read.reverse_cover"]["verdict"] == "fail"
+    assert _rows({})["P1.second_read.reverse_cover"]["verdict"] == "not run"
+
+
+def _geometry(**over: Any) -> dict[str, Any]:  # Any: JSON values
+    data: dict[str, Any] = {"stack": [], "desktop_origin": [0, 0],
+                            "desktop_client": [0, 0, 1920, 1080], "monitors": 1,
+                            "non_primary": "not_measurable_one_monitor"}  # fmt: skip
+    data.update(over)
+    return data
+
+
+def test_one_monitor_is_never_a_pass_for_the_non_primary_point() -> None:
+    """[V2.227] (4): the desktop window's client origin and rect and the monitor count are
+    reported; with one monitor the non-primary point is not measurable, never a pass."""
+    row = _rows({"second_read_stack": _finished(_geometry())})["P1.second_read.monitors"]
+    assert row["verdict"] == "not_measurable_one_monitor"
+    assert row["measured"]["desktop_origin"] == [0, 0]
+    assert row["measured"]["desktop_client"] == [0, 0, 1920, 1080]
+    two = _geometry(monitors=2, non_primary="top")
+    row = _rows({"second_read_stack": _finished(two)})["P1.second_read.monitors"]
+    assert row["verdict"] == "pass"
+    for wrong in ("null", "other", "lower", "unread"):
+        bad = _geometry(monitors=2, non_primary=wrong)
+        row = _rows({"second_read_stack": _finished(bad)})["P1.second_read.monitors"]
+        assert row["verdict"] == "fail", wrong
+        assert "go-live" in row["bar"]
+    lying = _geometry(monitors=1, non_primary="top")
+    row = _rows({"second_read_stack": _finished(lying)})["P1.second_read.monitors"]
+    assert row["verdict"] == "not_measurable_one_monitor"
+    assert _rows({})["P1.second_read.monitors"]["verdict"] == "not run"
+
+
+def test_the_second_reads_cost_in_the_hook_is_judged_at_p99_against_50_ms() -> None:
+    """[V2.227] (5): p50, p95, p99 and max over at least 200 calls inside the hook callback, the
+    hung window under the pointer included; a p99 over 50 ms blocks go-live."""
+    owner = _finished({"trials": [], "second_cost_ms": [0.1] * 150})
+    hung = _finished({"trials": [], "hung_second_cost_ms": [0.3] * 50})
+    row = _rows({"hostile_disabled_owner": owner, "hung_window": hung})["P1.second_read.cost"]
+    assert row["verdict"] == "pass"
+    assert row["measured"]["samples"] == 200
+    assert row["measured"]["hung_samples"] == 50
+    assert row["measured"]["p99_ms"] == 0.3
+    assert set(row["measured"]) >= {"p50_ms", "p95_ms", "p99_ms", "max_ms"}
+    assert "go-live" in row["bar"]
+    slow = _finished({"trials": [], "hung_second_cost_ms": [60.0] * 50})
+    row = _rows({"hostile_disabled_owner": owner, "hung_window": slow})["P1.second_read.cost"]
+    assert row["verdict"] == "fail"
+    few = _finished({"trials": [], "second_cost_ms": [0.1] * 149})
+    row = _rows({"hostile_disabled_owner": few, "hung_window": hung})["P1.second_read.cost"]
+    assert row["verdict"] == "inconclusive"
+    alone = _finished({"trials": [], "second_cost_ms": [0.1] * 250})
+    row = _rows({"hostile_disabled_owner": alone})["P1.second_read.cost"]
+    assert row["verdict"] == "inconclusive", "the hung window is part of the bar"
+    assert _rows({})["P1.second_read.cost"]["verdict"] == "not run"
+
+
+def test_the_second_read_tokens_survive_the_sanitiser() -> None:
+    clean = ab.sanitize({"named": ["top", "lower", "null", "not_measurable_one_monitor"]})
+    assert clean["named"] == ["top", "lower", "null", "not_measurable_one_monitor"]
+    ids = [c.id for c in ab.CHECKS]
+    assert "second_read_stack" in ids
+    assert "hostile_disabled_cover" in ids
+
+
+def test_the_target_counts_set_cursor_with_hterror_and_the_button_word() -> None:
+    """[V2.227] (1): WM_SETCURSOR's low word of lParam is the hit-test code, signed (HTERROR is
+    -2), its high word the mouse message; button messages are counted, client and non-client."""
+    counts: Counter[str] = Counter()
+    count_message(counts, 0x0020, (0x0201 << 16) | 0xFFFE)  # HTERROR, WM_LBUTTONDOWN
+    count_message(counts, 0x0020, (0x0200 << 16) | 0xFFFE)  # HTERROR, a move
+    count_message(counts, 0x0020, (0x0201 << 16) | 0x0001)  # HTCLIENT
+    count_message(counts, 0x0201, 0)
+    count_message(counts, 0x00A1, 0)
+    count_message(counts, 0x020A, 0)  # the wheel is not a button
+    count_message(counts, 0x000F, 0)
+    assert counts == {"setcursor": 3, "setcursor_hterror": 2, "setcursor_hterror_button": 1,
+                      "buttons": 2}  # fmt: skip
