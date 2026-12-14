@@ -306,7 +306,7 @@ class HelperMonitor:
         deadline = math.floor(deadline_s * self._freq)
         try:
             tag = self._ledger.probe_sent(now=self._now(), begin=self._publish_probe_tag,
-                                          hooks=("keyboard",))  # fmt: skip
+                                          keyboard_only=True)  # fmt: skip
             sent = self._qpc()
             self._key_probe(tag)
         except (OSError, RuntimeError):  # a failed send, or no tag could be drawn

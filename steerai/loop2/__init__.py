@@ -56,6 +56,7 @@ def ready(step: int) -> bool:
         send_judge,
         send_shape,
         send_verdict,
+        session_set,
         stage1,
         stage1_expected,
         stage2,

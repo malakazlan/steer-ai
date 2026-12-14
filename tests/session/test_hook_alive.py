@@ -21,7 +21,6 @@ from steerai.session.helper_monitor import (
     hook_record_counts,
 )
 from steerai.session.helper_reader import QPC_TICK, ReaderState, last_user_seconds, read_status
-from steerai.session.hook_classifier import HOOKS
 from steerai.session.hook_layout import pack_last_user
 from steerai.session.probe_ledger import ProbeLedger
 from tests.session.test_helper_monitor import (
@@ -333,7 +332,7 @@ def test_the_ledger_without_a_margin_is_unchanged() -> None:
     ledger = ProbeLedger(per_hook=True, deadline_s=1.0)
     tag = ledger.probe_sent(now=10.0, begin=lambda: 77)
     assert ledger.probe_seen(counts=_Counts(tag, 11.0))
-    assert ledger.probe_sent(now=20.0, begin=lambda: 78, hooks=HOOKS) == 78
+    assert ledger.probe_sent(now=20.0, begin=lambda: 78, keyboard_only=False) == 78
 
 
 @pytest.mark.parametrize(("age", "stale"), [(-1, False), (0, True)])
