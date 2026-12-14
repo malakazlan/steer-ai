@@ -500,7 +500,7 @@ LIMITS: Final[Mapping[str, tuple[str, str]]] = {
         "anything about a takeover: Ctrl+C types no line, so no answer is tested",
     ),
     "half_typed_line": (
-        "a stale line cannot answer a later ask: a line typed for the first ask never grants the second",
+        "a stale line cannot answer a later ask: a line typed for one ask never grants the next",
         "how the bracket treats keys typed while the ask is open",
     ),
     "hold_answer_key": (
