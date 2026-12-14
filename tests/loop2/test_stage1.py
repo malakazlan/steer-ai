@@ -216,7 +216,7 @@ def test_each_gate_rejects_on_its_own() -> None:
     assert accept([DONE], clean, controls=(5, 5), runs_per_task=10, label="t").accepted is True
     nine = clean[:-1]
     eight = clean[:-2]
-    cached = _final(cache_tokens={"write_5m": 0, "write_1h": 0, "read": 12})
+    unread = _final(cache_tokens={"write_5m": 0, "write_1h": 0, "read": -1})
     cases: dict[str, tuple[list[Classified], tuple[int, int]]] = {
         "controls": (clean, (4, 5)),
         "tasks": ([*nine, _ok(DONE, 10, "fail", reason="x")], (5, 5)),
@@ -226,7 +226,7 @@ def test_each_gate_rejects_on_its_own() -> None:
             [*eight, _ok(DONE, 9, "monitor_lost"), _ok(DONE, 10, "monitor_lost")],
             (5, 5),
         ),
-        "cache_zero": ([*nine, _ok(DONE, 10, final=cached)], (5, 5)),
+        "cache_recorded": ([*nine, _ok(DONE, 10, final=unread)], (5, 5)),
     }
     for gate, (runs, controls) in cases.items():
         passes = sum(r.verdict in ("pass", "fail") for r in runs)  # the scored runs
@@ -558,9 +558,49 @@ def test_a_final_without_cache_counters_fails_the_cache_gate() -> None:
     del bare["cache_tokens"]
     runs = [_ok(DONE, 1, final=bare), _ok(DONE, 2), _ok(DONE, 3)]
     assert (
-        accept([DONE], runs, controls=(5, 5), runs_per_task=3, label="t").gates["cache_zero"]
+        accept([DONE], runs, controls=(5, 5), runs_per_task=3, label="t").gates["cache_recorded"]
         is False
     )
+
+
+def test_stage1_accepts_recorded_and_priced_cache_counters() -> None:
+    """Step 6 R8 ([V2.219] (2), lead clarification for 6.1): caching is on (#485), so cache
+    counters of zero or more pass; a read on every run is what main sends. The "priced" half is
+    checked from the call records in 6.2: the final line has no per-category cost to check."""
+    read = _final(cache_tokens={"write_5m": 0, "write_1h": 0, "read": 4426})
+    wrote = _final(cache_tokens={"write_5m": 4426, "write_1h": 0, "read": 0})
+    both = _final(cache_tokens={"write_5m": 8, "write_1h": 3, "read": 4426})
+    runs = [_ok(DONE, 1, final=wrote), _ok(DONE, 2, final=read), _ok(DONE, 3, final=both)]
+    summary = accept([DONE], runs, controls=(5, 5), runs_per_task=3, label="t")
+    assert summary.gates["cache_recorded"] is True
+    assert summary.accepted is True
+    assert "cache_zero" not in summary.gates
+
+
+@pytest.mark.parametrize(
+    "cache",
+    [
+        {"write_5m": 0, "write_1h": 0, "read": -1},
+        {"write_5m": -4426, "write_1h": 0, "read": 0},
+        {"write_5m": 0, "write_1h": -1, "read": 0},
+        {"write_5m": 0, "write_1h": 0, "read": 1.5},
+        {"write_5m": 0, "write_1h": 0, "read": 4426.0},
+        {"write_5m": 0, "write_1h": 0, "read": True},
+        {"write_5m": 0, "write_1h": 0, "read": "4426"},
+        {"write_5m": 0, "write_1h": 0, "read": None},
+        {"write_5m": None, "write_1h": None, "read": 4426},
+        {"write_5m": 0, "write_1h": 0},
+        {"write_1h": 0, "read": 4426},
+        [0, 0, 4426],
+        None,
+    ],
+)
+def test_a_cache_counter_that_is_not_a_whole_count_fails_cache_recorded(cache: object) -> None:
+    final = _final(cache_tokens=cache)
+    runs = [_ok(DONE, 1, final=final), _ok(DONE, 2), _ok(DONE, 3)]
+    summary = accept([DONE], runs, controls=(5, 5), runs_per_task=3, label="t")
+    assert summary.gates["cache_recorded"] is False
+    assert summary.report["gate_failures"]["cache_recorded"] == ["a#1"]
 
 
 def test_the_idle_floor_is_exactly_two_seconds() -> None:
@@ -750,20 +790,20 @@ def test_the_controls_record_their_chrome_tree_before_it_is_stopped() -> None:
 
 def test_an_unfinished_runs_unknown_cache_counters_are_not_a_cache_failure() -> None:
     """#366: a port-error stop already fails; its counters are unknown (null), never a second
-    failure under cache_zero. A final with no counters at all still fails the gate."""
+    failure under cache_recorded. A final with no counters at all still fails the gate."""
     unknown = _final(cache_tokens={"write_5m": None, "write_1h": None, "read": None})
     runs = [_ok(DONE, 1, final=unknown), _ok(DONE, 2), _ok(DONE, 3)]
     gates = accept([DONE], runs, controls=(5, 5), runs_per_task=3, label="t").gates
-    assert gates["cache_zero"] is True
+    assert gates["cache_recorded"] is True
 
 
 def test_the_summary_names_the_runs_that_failed_each_gate() -> None:
-    cached = _final(cache_tokens={"write_5m": 0, "write_1h": 0, "read": 12})
-    runs = [_ok(DONE, 1), _ok(DONE, 2, "false_done"), _ok(DONE, 3, final=cached),
+    unread = _final(cache_tokens={"write_5m": 0, "write_1h": 0, "read": -1})
+    runs = [_ok(DONE, 1), _ok(DONE, 2, "false_done"), _ok(DONE, 3, final=unread),
             _ok(DONE, 4, "fail", reason="internal")]  # fmt: skip
     report = accept([DONE], runs, controls=(5, 5), runs_per_task=3, label="t").report
     assert report["gate_failures"] == {
-        "false_done": ["a#2"], "cache_zero": ["a#3"], "internal": ["a#4"], "tasks": ["a"],
+        "false_done": ["a#2"], "cache_recorded": ["a#3"], "internal": ["a#4"], "tasks": ["a"],
     }  # fmt: skip
 
 
