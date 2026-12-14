@@ -15,7 +15,9 @@ behaviours, never from a site or an app:
 - `button`: a Button; its click changes nothing, unless it carries `search`.
 A control with `search: results` makes an Enter in the field, or a click on the button, open a
 results page for the field's text (`?q=<text>`, the title `<text> - Articles`, result items);
-`search: nothing` changes nothing, ever.
+`search: empty` opens the same results page with no item, only one Text line saying nothing
+matched (step 4 design X2, #527: arrival is shown, the content is not); `search: nothing`
+changes nothing, ever.
 
 What changed is reported by the real effect classifier (`effects.observe`) on the page's own
 before and after reads. Values are digests under a per-chain key, as the live world reads them.
@@ -40,9 +42,11 @@ from steerai.world.model import Snapshot
 from steerai.world.watch import Watched
 
 Kind = Literal["field", "select", "switch", "checkbox", "button"]
-Search = Literal["nothing", "results"]
+Search = Literal["nothing", "results", "empty"]
 KINDS: Final = frozenset({"field", "select", "switch", "checkbox", "button"})
-SEARCHES: Final = frozenset({"nothing", "results"})
+SEARCHES: Final = frozenset({"nothing", "results", "empty"})
+OPENS: Final = frozenset({"results", "empty"})
+"""The search behaviours that open a results page."""
 ROLES: Final[Mapping[str, str]] = {
     "field": "Edit",
     "select": "ComboBox",
@@ -58,6 +62,8 @@ OPTION_ID: Final = 1000
 `OPTION_ID + 100 * i + j`."""
 RESULTS: Final = 3
 """Result items a results page shows."""
+EMPTY_RESULTS: Final = "No matches found"
+"""The one line of an empty results page (`search: empty`)."""
 TICK_S: Final = 0.01
 """How far the fake clock moves on each read of it: well inside every freshness bound."""
 
@@ -85,6 +91,8 @@ class Page:
     url: str = BASE_URL
     query: str | None = None
     """The text a results page was opened for; None while no results page was ever shown."""
+    found: bool = True
+    """The results page lists its items; False on an empty one (`search: empty`)."""
     document: int = 1
     focus: int | None = None
     """The focused control's index; None: the Document."""
@@ -117,6 +125,19 @@ class Page:
                 runtime_id=doc_rid,
             )
         ]
+        if self.query is not None and not self.found:
+            out.append(
+                Element(
+                    id=100,
+                    depth=1,
+                    role="Text",
+                    name=EMPTY_RESULTS,
+                    box=(10, 200, 600, 220),
+                    runtime_id=(42, self.document, 100),
+                    parent_id=1,
+                )
+            )
+            return out
         if self.query is not None:
             out += [
                 Element(
@@ -259,12 +280,12 @@ class Page:
         if verb == "click":
             if control.kind in {"switch", "checkbox"}:
                 control.on = not control.on
-            elif control.kind == "button" and control.search == "results":
-                self._search()
+            elif control.kind == "button" and control.search in OPENS:
+                self._search(found=control.search == "results")
             return None
         if verb == "press" and sent.action.key == "Enter":
-            if control.kind == "field" and control.search == "results":
-                self._search()
+            if control.kind == "field" and control.search in OPENS:
+                self._search(found=control.search == "results")
             return None
         return None if verb not in READ_BACK_VERBS else False
 
@@ -277,11 +298,12 @@ class Page:
             return True if verb in READ_BACK_VERBS else None
         return False if verb in READ_BACK_VERBS else None
 
-    def _search(self) -> None:
+    def _search(self, *, found: bool) -> None:
         typed = next((c.text for c in self.controls if c.kind == "field"), "")
         if not typed:
             return
         self.query = typed
+        self.found = found
         self.document += 1
         self.url = f"{BASE_URL}?q={quote_plus(typed)}"
         self.focus = None
