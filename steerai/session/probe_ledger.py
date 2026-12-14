@@ -35,11 +35,18 @@ class HookCounts(Protocol):
 
 class ProbeLedger:
     """`per_hook` (v2, [V2.57] LW-01): each hook proves itself against `deadline_s`. Without it
-    (v1): one proof for both, against `PROBE_DEADLINE_S`."""
+    (v1): one proof for both, against `PROBE_DEADLINE_S`. `margin_s` ([V2.222] (5)): one tick of
+    the clock the echo's stamp and the send's share when they come from two processes (the
+    helper's monitor passes one QPC tick); an echo within it of the deadline is late. 0 for the
+    in-process monitor, whose stamps come from one clock in one process."""
 
-    def __init__(self, *, per_hook: bool, deadline_s: float) -> None:
+    def __init__(self, *, per_hook: bool, deadline_s: float, margin_s: float = 0.0) -> None:
         self._per_hook = per_hook
         self._deadline_s = deadline_s
+        self._margin_s = margin_s
+        self._hooks: tuple[str, ...] = HOOKS
+        """The hooks the last probe was sent to: both, or the keyboard alone for the after-yes
+        key-up ([V2.222] (1))."""
         self._tag = 0
         """The last probe's tag (0: none sent, or v1); both hooks must have seen exactly it."""
         self._lock = threading.Lock()
@@ -49,14 +56,14 @@ class ProbeLedger:
     def probe_due(self, *, now: float, counts: HookCounts) -> bool:
         if self._per_hook:
             if self._tag and not self.probe_seen(counts=counts):
-                return False  # one probe in flight until both hooks saw it
+                return False  # one probe in flight until every hook it was sent to saw it
             return now - min(counts.last_own(h) for h in HOOKS) >= PROBE_PERIOD_S
         if self._probe_sent_at is not None and self._probe_sent_at >= counts.last_steer():
             return False  # one probe in flight
         return now - counts.last_steer() >= PROBE_PERIOD_S
 
     def probe_seen(self, *, counts: HookCounts) -> bool:
-        """The last probe was seen, by its own tag, on both hooks."""
+        """The last probe was seen, by its own tag, on every hook it was sent to."""
         return self._tag > 0 and not self._unproven(counts)
 
     def lost_hooks(self, *, now: float, counts: HookCounts) -> tuple[str, ...]:
@@ -66,13 +73,17 @@ class ProbeLedger:
             return ()
         return self._unproven(counts)
 
-    def probe_sent(self, *, now: float, begin: Callable[[], int]) -> int:
+    def probe_sent(
+        self, *, now: float, begin: Callable[[], int], hooks: tuple[str, ...] = HOOKS
+    ) -> int:
         """Start a probe: `begin` draws its tag and registers it where the hooks read it (before
-        anything is injected); the tag its events must carry. Under one lock, so two threads
-        never interleave a draw and its record."""
+        anything is injected); the tag its events must carry. `hooks`: the hooks it is sent to
+        (both, or the keyboard alone). Under one lock, so two threads never interleave a draw
+        and its record."""
         with self._lock:
             self._tag = begin()
             self._probe_sent_at = now
+            self._hooks = hooks
             return self._tag
 
     def probe_ok(self, *, now: float, counts: HookCounts) -> bool:
@@ -88,5 +99,7 @@ class ProbeLedger:
         """The hooks whose echo is not this probe's own, or came after its deadline: a late echo
         is a lost hook, not a slow one ([V2.59], #364)."""
         sent = self._probe_sent_at
-        late = float("inf") if sent is None else sent + self._deadline_s
-        return tuple(h for h in HOOKS if counts.proof(h) != self._tag or counts.proof_at(h) > late)
+        late = float("inf") if sent is None else sent + self._deadline_s - self._margin_s
+        return tuple(
+            h for h in self._hooks if counts.proof(h) != self._tag or counts.proof_at(h) > late
+        )

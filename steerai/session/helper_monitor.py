@@ -27,12 +27,13 @@ import math
 import threading
 from collections.abc import Callable
 from ctypes import wintypes
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol
 
 from steerai.errors import ErrorCode, SteerError
 from steerai.session.helper_core import KILL_ACK_S, KILL_EXIT_CODE
 from steerai.session.helper_launch import CLOSE_TIMEOUT_MS
 from steerai.session.helper_reader import (
+    QPC_TICK,
     ReaderState,
     StatusRead,
     bracket_fault,
@@ -76,8 +77,33 @@ ACK_HEARTBEATS: Final = 2
 to acknowledge an open (`bracket_input` carrying the open's count); without it no bracket opens."""
 ACK_POLL_S: Final = 0.005
 """How often Steer re-reads `bracket_input` while it waits for the acknowledgement (the helper
-wakes nobody when it publishes it); unmeasured, far under a heartbeat."""
+wakes nobody when it publishes it), and the after-yes key-up's record; unmeasured, far under a
+heartbeat and under the record's deadline."""
 _UNSET: Final = object()
+HOOK_ALIVE_DEADLINE_S: Final[float | None] = None
+"""[V2.225]: how long after the after-yes key-up is sent its tagged record may be stamped and
+still prove the keyboard hook alive. Set by the owner session from the hook-lag probe (P3h; an
+entry of `loop2.session_set.SESSION_SET`). Pre-session None: the wait today's code allows the
+same tagged key-up, the monitor's own `deadline_s` (`monitor.probe_deadline_s` of the hook timeout
+read at start, which `LiveWorld._prove_hooks` waits out for the act port's probe on main)."""
+KeyProof = Literal["alive", "unproven", "target_in_front", "foreground_unread", "not_sent"]
+"""[V2.222] (1), [V2.225]: the after-yes key-up's outcome. `alive`: the helper recorded its tag
+stamped after the send and within the deadline, each by `QPC_TICK`; `unproven`: sent, and its
+record missing, late, stamped before the send or of another tag; `target_in_front` and
+`foreground_unread`: nothing sent (never with the target in front, and an unread foreground may
+be the target); `not_sent`: no bracket was ever bound, no key-up sender, the monitor closed or lost,
+or the send failed. Only `alive` proves the hook; what the gate does with each other outcome is
+for the rulings (G1b gaps G-2, G-3)."""
+
+
+def hook_record_counts(*, sent_qpc: int, record_qpc: int, deadline_qpc: int) -> bool:
+    """[V2.225], [V2.222] (5): whether a tagged record proves the hook: stamped after the send
+    and by the deadline, each with one `QPC_TICK` in the direction that fails closed (inside the
+    margin a record counts as before the send, or as late). A record before the send never
+    counts."""
+    return sent_qpc + QPC_TICK < record_qpc <= sent_qpc + deadline_qpc - QPC_TICK
+
+
 _OURS: Final[dict[str, object]] = {"lock": 1, "desktop": "Default"}
 """HM-01: the state a task may start in: unlocked (WTS_SESSIONSTATE_UNLOCK, 1) on the Default
 desktop. Anything else at the first poll is a transition already."""
@@ -145,11 +171,15 @@ class HelperMonitor:
         start_thread: bool = True,
         reads: WindowReads | None = None,
         nap: Callable[[float], None] | None = None,
+        key_probe: Callable[[int], None] | None = None,
     ) -> None:
         """`reads` ([V2.193], [V2.194]): resolves the ask's target window to its root owner's
         process at the open; None refuses every open. `nap`: the plain wait between two reads
-        of the open's acknowledgement ([V2.198] Q11); None waits on an event never set."""
+        of the open's acknowledgement ([V2.198] Q11) and of the after-yes key-up's record; None
+        waits on an event never set. `key_probe`: the tagged key-up alone, for
+        `prove_keyboard_after_yes` ([V2.222] (1)); None never sends it."""
         self._reads = reads
+        self._key_probe = key_probe
         self._helper = helper
         self._session = session
         self._clock = clock
@@ -164,7 +194,7 @@ class HelperMonitor:
         self._nonce = (config.get("nonce_lo"), config.get("nonce_hi"))
         self._pid = helper.pid()
         self._counts = _WordCounts(helper, freq)
-        self._ledger = ProbeLedger(per_hook=True, deadline_s=deadline_s)
+        self._ledger = ProbeLedger(per_hook=True, deadline_s=deadline_s, margin_s=QPC_TICK / freq)
         self._tags = ProbeTags(config.get("run_tag"))
         self._loop_state = ReaderState()
         self._watch_state = ReaderState()
@@ -255,6 +285,59 @@ class HelperMonitor:
             config.set(name, ring[i] if i < len(ring) else 0)  # tag changes, so it is ready
         config.set("probe_tag", tag)  # x64 stores are not reordered with each other (TSO)
         return tag
+
+    def prove_keyboard_after_yes(self) -> KeyProof:
+        """[V2.222] (1), [V2.225]: the keyboard hook proven by one tagged key-up after the yes,
+        sent only while the foreground is not the target (the process the last bracket was bound
+        to, read through the foreground's root owner). The tag is published first, then the send
+        is stamped on QPC, then the key-up alone goes; the helper's record of that tag decides
+        (`hook_record_counts`), polled until it arrives or the deadline passes on QPC. A page
+        is never part of the judgement. Reachable only from tests until the gate's after-yes step
+        calls it (G1b gaps; #616)."""
+        target = self._process
+        if self._closed or self._lost is not None or not target or self._key_probe is None:
+            return "not_sent"
+        front = self._foreground_process()
+        if front is None:
+            return "foreground_unread"
+        if front == target:
+            return "target_in_front"
+        deadline_s = self._deadline_s if HOOK_ALIVE_DEADLINE_S is None else HOOK_ALIVE_DEADLINE_S
+        deadline = math.floor(deadline_s * self._freq)
+        try:
+            tag = self._ledger.probe_sent(now=self._now(), begin=self._publish_probe_tag,
+                                          hooks=("keyboard",))  # fmt: skip
+            sent = self._qpc()
+            self._key_probe(tag)
+        except (OSError, RuntimeError):  # a failed send, or no tag could be drawn
+            return "not_sent"
+        return self._key_record(tag, sent=sent, deadline=deadline)
+
+    def _key_record(self, tag: int, *, sent: int, deadline: int) -> KeyProof:
+        """The after-yes key-up's record, polled on QPC until it arrives or `deadline` counts
+        after `sent` pass; words that cannot be read, or a loss, prove nothing."""
+        while True:
+            try:
+                status = self._helper.status
+                proof, stamp = status.get("proof_keyboard"), status.get("proof_qpc_keyboard")
+            except (OSError, RuntimeError):  # the helper's words are gone: nothing can vouch
+                return "unproven"
+            if proof == tag:
+                counts = hook_record_counts(sent_qpc=sent, record_qpc=stamp, deadline_qpc=deadline)
+                return "alive" if counts else "unproven"
+            if self._qpc() - sent > deadline or self._lost is not None:
+                return "unproven"
+            self._ack_nap(ACK_POLL_S)
+
+    def _foreground_process(self) -> int | None:
+        """The foreground window's root owner's process; None when unread."""
+        if self._reads is None:
+            return None
+        try:
+            window = self._reads.foreground()
+        except Exception:  # noqa: BLE001 - [V2.193] AB-08: a raising read is unread
+            return None
+        return resolve_process(self._reads, window)
 
     def lost_hooks(self) -> tuple[str, ...]:
         """The hooks that missed the last probe past its deadline (the start self-check reads
