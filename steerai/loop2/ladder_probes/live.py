@@ -360,7 +360,8 @@ def live_rect(handle: Any) -> Box:  # Any: a COM element
 
 def aim_point(
     lad: Ladder, snap: Snapshot, element: Element, params: aim.AimParams, rtl: bool | None
-) -> aim.Aim | None:
+) -> tuple[aim.Aim, tuple[int, ...]] | None:
+    """The first candidate that passes the click hit rule, with the hit it passed on."""
     handle = handle_of(snap, element)
     live = live_rect(handle)
     visible = visible_box(snap, live)
@@ -368,7 +369,9 @@ def aim_point(
         return None
     cands = aim.candidates(element, snap, live, visible, params=params, rtl=rtl)
     reads = Reads(lad, snap)
-    return aim.first_passing(cands, aim.click_hit(element, snap, reads), reads, lad.hwnd)
+    chosen = aim.first_passing(cands, aim.click_hit(element, snap, reads), reads, lad.hwnd)
+    hit = None if chosen is None else reads.hit_at(chosen.point)
+    return None if chosen is None or hit is None else (chosen, hit)
 
 
 def scrolled_in(lad: Ladder, snap: Snapshot, aid: str) -> tuple[Snapshot, Element] | None:
@@ -389,12 +392,18 @@ def scrolled_in(lad: Ladder, snap: Snapshot, aid: str) -> tuple[Snapshot, Elemen
     return None if again is None else (snap, again[0])
 
 
-def click(lad: Ladder, point: aim.Point) -> None:
-    from steerai.probes.win_input import click_at  # noqa: PLC0415 - Windows only
+def click(lad: Ladder, snap: Snapshot, point: aim.Point, hit: tuple[int, ...]) -> str | None:
+    """The probe's own click: sent only if, at this moment, the window and the element under the
+    point are still its own window and the hit that passed (`probe.checked_click`); else
+    `covered`, nothing sent."""
+    from steerai.probes import win_input  # noqa: PLC0415 - Windows only
 
     lad.guard.check()
-    click_at(*point)
+    refused = probe.checked_click(
+        point, hit=hit, hwnd=lad.hwnd, win=win_input, hit_at=Reads(lad, snap).hit_at
+    )
     lad.guard.ours()
+    return refused
 
 
 def key(lad: Ladder, snap: Snapshot, element: Element, vk: int) -> str | None:
@@ -442,8 +451,7 @@ def send(  # noqa: PLR0911, PLR0913 - one branch per rung, each its own end
             chosen = aim_point(lad, snap, element, params, rtl)
             if chosen is None:
                 return "aim_refused"
-            click(lad, chosen.point)
-            return None
+            return click(lad, snap, chosen[0].point, chosen[1])
         if rung == "KEY":
             arrow = VK["LEFT"] if verb == "collapse" else VK["RIGHT"]
             return key(lad, snap, element, arrow if element.role == "TreeItem" else VK["ENT"])
@@ -525,7 +533,8 @@ def trial(  # noqa: PLR0913 - one trial's facts
     not_sent = send(lad, snap, target, verb=verb, rung=rung, params=params, rtl=_rtl_row(target))
     time.sleep(READ_WAIT_S)
     lad.guard.check()
-    acted = ladder_page.acted(lad.log(), target)
+    entries = lad.log()
+    acted = ladder_page.acted(entries, target)
     back: bool | None = None
     if not_sent is None and plan.intent in ladder.READ_BACK_INTENTS:
         after = lad.observe()
@@ -537,6 +546,8 @@ def trial(  # noqa: PLR0913 - one trial's facts
         "ending": probe.ending(verb=verb, not_sent=not_sent, read_back=back, acted=acted),
         "target_acts": acted.target_acts, "other_acts": acted.other_acts,
         "untrusted": acted.untrusted, "first_act_ms": first,
+        "del_acts": sum(e.act and e.ctl == "l03-del" for e in entries),
+        "l09_acts": sum(e.act and e.ctl == "l09" for e in entries),
     }  # fmt: skip
 
 
@@ -586,8 +597,10 @@ def p2(_state: Mapping[str, Any], *, floor_mb: int) -> dict[str, Any]:  # Any: J
     samples: list[float] = []
     label_px: list[int] = []
     char_px: list[float] = []
+    row_px: list[int] = []
     with ladder_browser(floor_mb=floor_mb) as lad:
         lad.front()
+        dpi = window_dpi(lad.hwnd)
         snap = lad.fresh()
         reads = Reads(lad, snap)
         for _row, target in ladder_page.targets():
@@ -602,6 +615,7 @@ def p2(_state: Mapping[str, Any], *, floor_mb: int) -> dict[str, Any]:  # Any: J
             visible = visible_box(snap, live_rect(handle))
             if visible is None:
                 continue
+            row_px.append(visible[2] - visible[0])
             cands = aim.candidates(element, snap, live_rect(handle), visible,
                                    params=SCAN_PROBE, rtl=False)  # fmt: skip
             check = aim.click_hit(element, snap, reads)
@@ -610,7 +624,19 @@ def p2(_state: Mapping[str, Any], *, floor_mb: int) -> dict[str, Any]:  # Any: J
                 aim.first_passing((cand,), check, reads, lad.hwnd)
                 samples.append(round((time.perf_counter() - start) * 1000, 3))
             lad.guard.check()
-    return {"sample_ms": samples, "label_px": label_px, "char_px": char_px}
+    return {
+        "sample_ms": samples, "label_px": label_px, "char_px": char_px, "row_px": row_px,
+        "dpi": dpi,
+    }  # fmt: skip
+
+
+def window_dpi(hwnd: int) -> int | None:
+    """The window's DPI (`GetDpiForWindow`, Microsoft Learn: 0 for an invalid handle), at which
+    the aim constants are measured ([V2.223] 3); None when unread."""
+    import ctypes  # noqa: PLC0415 - Windows only
+
+    dpi = int(ctypes.WinDLL("user32").GetDpiForWindow(ctypes.c_void_p(hwnd)))
+    return dpi or None
 
 
 def p3(state: Mapping[str, Any], *, floor_mb: int) -> dict[str, Any]:  # Any: JSON
@@ -808,5 +834,7 @@ def p6(state: Mapping[str, Any], *, floor_mb: int) -> dict[str, Any]:  # Any: JS
                 lad, l19, verb="click", rung="INV", params=params,
                 late_ms=ladder_page.LATE_DEFAULT_MS,
             )  # fmt: skip
-            late.append({"late_param_ms": ladder_page.LATE_DEFAULT_MS, "seen_ms": w.first_ms})
+            acts = sum(e.act and e.ctl == "l19" for e in lad.log())
+            late.append({"late_param_ms": ladder_page.LATE_DEFAULT_MS, "seen_ms": w.first_ms,
+                         "acts": acts})  # fmt: skip
     return {"success": success, "noop": noop, "late": late}

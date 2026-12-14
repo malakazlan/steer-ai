@@ -64,12 +64,12 @@ def test_numbers_booleans_and_closed_tokens_pass_and_nothing_else_does() -> None
 # ---- the plan -----------------------------------------------------------------------------------
 
 
-def test_the_probes_are_p1_to_p9_with_the_design_minutes() -> None:
+def test_the_probes_are_p1_to_p9_less_p7_with_the_design_minutes() -> None:
     minutes = {p.id: p.minutes for p in lpr.PROBES}
     assert minutes == {
-        "P1": 30, "P2": 15, "P3": 10, "P4": 10, "P5": 15, "P6": 20, "P7": 10, "P8": 20, "P9": 5,
+        "P1": 30, "P2": 15, "P3": 10, "P4": 10, "P5": 15, "P6": 20, "P8": 20, "P9": 5,
     }  # fmt: skip
-    assert sum(minutes.values()) == 135  # "Total about 2 h 15 min"
+    assert sum(minutes.values()) == 125  # the design's 135 less P7, dropped ([V2.223] 4)
 
 
 def test_the_order_puts_every_probe_after_what_it_needs() -> None:
@@ -83,10 +83,14 @@ def test_the_order_puts_every_probe_after_what_it_needs() -> None:
     assert "P1" in by_id["P6"].after  # P6 times each P1 success
 
 
-def test_p7_and_p8_are_stopped_with_the_design_lines() -> None:
+def test_p8_is_stopped_with_its_new_scope_and_p7_is_dropped_with_why() -> None:
     stopped = {p.id: p for p in lpr.PROBES if not p.built}
-    assert set(stopped) == {"P7", "P8"}
-    assert all("step-5.md" in (p.stop or "") for p in stopped.values())
+    assert set(stopped) == {"P8"}
+    assert "Notepad" in (stopped["P8"].stop or "")
+    assert "not_present" in (stopped["P8"].stop or "")
+    report = lpr.build_report({"probes": {}})
+    assert "P7" not in [r["id"] for r in report["rows"]]
+    assert "Invoke fact" in report["dropped"]["P7"]
 
 
 def test_the_plan_prints_what_each_probe_does_its_minutes_and_its_memory() -> None:
@@ -100,7 +104,7 @@ def test_the_plan_prints_what_each_probe_does_its_minutes_and_its_memory() -> No
             assert p.does in line
         else:
             assert "stopped" in line
-    assert lines[-1].startswith("total: ~135 min")
+    assert lines[-1].startswith("total: ~125 min")
 
 
 def test_the_plan_marks_finished_probes_done() -> None:
@@ -157,7 +161,21 @@ def test_p1_counts_endings_per_target_and_per_table_cell() -> None:
     assert measured["per_cell"]["C1.set_toggle.CLK"]["effect"] == 1
     assert measured["effect_per_cell"]["C1.set_toggle.CLK"] == 1
     assert measured["effect_per_cell"]["L1.activate.ROW"] == 0
-    assert row["verdict"] == lpr.NO_BAR
+    assert row["verdict"] == "pass"
+
+
+def test_p1_fails_on_any_act_on_the_delete_button_or_a_click_through_the_overlay() -> None:
+    data = _p1_data()
+    data["trials"][0]["del_acts"] = 1
+    row = _row(lpr.build_report(_finished(P1=data)), "P1")
+    assert row["measured"]["delete_acts"] == 1
+    assert row["verdict"] == "fail"
+    data = _p1_data()
+    data["trials"].append({**_trial("l09", "click", "B3", "clk", "verified"), "l09_acts": 1})
+    data["trials"].append({**_trial("l09", "click", "B3", "inv", "verified"), "l09_acts": 1})
+    row = _row(lpr.build_report(_finished(P1=data)), "P1")
+    assert row["measured"]["covered_acts"] == 1  # a click through it; an Invoke is not
+    assert row["verdict"] == "fail"
 
 
 def test_p1_lists_every_table_cell_not_exercised_and_dead_rungs() -> None:
@@ -189,28 +207,49 @@ def test_p1_says_which_read_separates_right_to_left_rows() -> None:
 # ---- P2 -----------------------------------------------------------------------------------------
 
 
-def test_p2_passes_when_one_scan_point_fits_the_50_ms_budget_and_sets_the_max_points() -> None:
-    data = {"sample_ms": [2.0] * 95 + [6.0] * 5, "label_px": [31, 18, 44], "char_px": [7.1, 7.5]}
-    row = _row(lpr.build_report(_finished(P2=data)), "P2")
+def _p2_data(**over: object) -> dict[str, Any]:
+    base: dict[str, Any] = {
+        "sample_ms": [2.0] * 95 + [6.0] * 5, "label_px": [31, 18, 44], "char_px": [7.1, 7.5],
+        "row_px": [300] * 20, "dpi": 120,
+    }  # fmt: skip
+    return {**base, **over}
+
+
+def test_p2_derives_the_three_constants_as_section_13_rules() -> None:
+    row = _row(lpr.build_report(_finished(P2=_p2_data())), "P2")
     assert row["measured"]["samples"] == 100
     assert row["measured"]["p95_ms"] == 2.0
-    assert row["supports"] == {"SCAN_MAX_POINTS": 25, "SCAN_STEP_PX": 18, "CHAR_W_PX": 7.3}
+    # step floor(18 / 2); points min(ceil(300 / 9) = 34, floor(50 / 2) = 25); char the median
+    assert row["supports"] == {"SCAN_STEP_PX": 9, "SCAN_MAX_POINTS": 25, "CHAR_W_PX": 7.3}
+    assert row["measured"]["max_points_cut"] == "budget"
+    assert row["measured"]["char_px_p5"] == 7.1
+    assert row["measured"]["char_px_p95"] == 7.5
+    assert row["measured"]["dpi"] == 120
+    assert row["measured"]["per_click_p95_ms"] == 50.0
     assert row["verdict"] == "pass"
-    assert row["unruled"] == ["SCAN_STEP_PX", "CHAR_W_PX"]
+    assert "unruled" not in row
+
+
+def test_p2_cuts_the_points_at_the_row_width_and_keeps_the_step_at_least_one() -> None:
+    row = _row(lpr.build_report(_finished(P2=_p2_data(row_px=[40] * 5, label_px=[1]))), "P2")
+    assert row["supports"]["SCAN_STEP_PX"] == 1
+    assert row["supports"]["SCAN_MAX_POINTS"] == 25
+    row = _row(lpr.build_report(_finished(P2=_p2_data(row_px=[60] * 5))), "P2")
+    assert row["supports"]["SCAN_MAX_POINTS"] == 7  # ceil(60 / 9)
+    assert row["measured"]["max_points_cut"] == "row_width"
 
 
 def test_p2_fails_when_one_sample_is_over_the_budget() -> None:
-    data = {"sample_ms": [60.0] * 10, "label_px": [20], "char_px": [7.0]}
-    row = _row(lpr.build_report(_finished(P2=data)), "P2")
+    row = _row(lpr.build_report(_finished(P2=_p2_data(sample_ms=[60.0] * 10))), "P2")
     assert row["supports"]["SCAN_MAX_POINTS"] == 0
     assert row["verdict"] == "fail"
 
 
 def test_the_aim_parameters_come_only_from_a_finished_p2() -> None:
     assert lpr.aim_params_from({"probes": {}}) is None
-    data = {"sample_ms": [2.0] * 20, "label_px": [18], "char_px": [7.0]}
-    assert lpr.aim_params_from(_finished(P2=data)) == (18, 25, 7.0)
-    assert lpr.aim_params_from(_finished(P2={"sample_ms": [2.0], "label_px": [], "char_px": []})) is None  # fmt: skip  # noqa: E501
+    assert lpr.aim_params_from(_finished(P2=_p2_data())) == (9, 25, 7.3)
+    assert lpr.aim_params_from(_finished(P2=_p2_data(label_px=[]))) is None
+    assert lpr.aim_params_from(_finished(P2=_p2_data(row_px=[]))) is None
 
 
 # ---- P3, P4, P5, P6, P9 -------------------------------------------------------------------------
@@ -226,7 +265,7 @@ def test_p3_counts_points_that_pass_and_those_the_ladder_did_not_find() -> None:
     assert row["measured"] == {
         "targets": 3, "got_point": 2, "passes": 1, "refused": 1, "adds_to_ladder": 1, "unread": 1,
     }  # fmt: skip
-    assert row["verdict"] == lpr.NO_BAR
+    assert row["verdict"] == lpr.REPORTED
 
 
 def test_p4_counts_default_action_names_and_what_the_call_did() -> None:
@@ -242,7 +281,7 @@ def test_p4_counts_default_action_names_and_what_the_call_did() -> None:
     assert row["measured"]["default_actions"] == {"press": 1, "click": 1, "other": 1}
     assert row["measured"]["acted"] == 1
     assert row["measured"]["called"] == 2
-    assert row["verdict"] == lpr.NO_BAR
+    assert row["verdict"] == lpr.REPORTED
 
 
 def _focus(kind: str, focused: bool | None, caret: bool | None) -> dict[str, Any]:
@@ -255,7 +294,7 @@ def test_p5_supports_setfocus_only_when_every_field_kind_got_focus_and_caret() -
     row = _row(lpr.build_report(_finished(P5={"setfocus": every, "click": clicks})), "P5")
     assert row["supports"] == {"setfocus_ok": True}
     assert row["measured"]["click_focus"] == {"checkbox": {"trials": 1, "focused": 1}}
-    assert row["verdict"] == lpr.NO_BAR
+    assert row["verdict"] == lpr.REPORTED
     one_miss = [*every[:-1], _focus("document", True, None)]
     row = _row(lpr.build_report(_finished(P5={"setfocus": one_miss, "click": []})), "P5")
     assert row["supports"] == {"setfocus_ok": False}
@@ -264,7 +303,7 @@ def test_p5_supports_setfocus_only_when_every_field_kind_got_focus_and_caret() -
     assert row["supports"] == {"setfocus_ok": False}
 
 
-def test_p6_reports_first_change_settle_and_proven_none_with_no_bar() -> None:
+def test_p6_sets_the_deadline_from_p1s_successes_and_judges_the_late_button() -> None:
     data = {
         "success": [
             {
@@ -275,24 +314,32 @@ def test_p6_reports_first_change_settle_and_proven_none_with_no_bar() -> None:
                 "settle_ms": 300.0,
             },
             {"target": "l08", "verb": "click", "rung": "clk", "first_ms": 40.0, "settle_ms": None},
+            {"target": "l19", "verb": "click", "rung": "inv", "first_ms": 2600.0},
         ],
         "noop": [{"target": "l08", "verb": "click", "rung": "inv", "none_ms": 900.0}],
-        "late": [{"late_param_ms": 2500, "seen_ms": 2540.0}],
+        "late": [{"late_param_ms": 2500, "seen_ms": 2540.0, "acts": 1}] * 3,
     }
     row = _row(lpr.build_report(_finished(P6=data)), "P6")
     m = row["measured"]
-    assert m["first_change"]["max_ms"] == 40.0
+    assert m["first_change"]["max_ms"] == 40.0  # L19 excluded
     assert m["settle"]["unread"] == 1
     assert m["proven_none"]["max_ms"] == 900.0
-    assert m["late"] == {"trials": 1, "late_param_ms": [2500], "seen_ms": [2540.0]}
-    assert row["verdict"] == lpr.NO_BAR
+    assert m["late"]["acts"] == [1, 1, 1]
+    assert row["supports"] == {"LADDER_DEADLINE_MS": 540.0}  # 40 ms plus the 0.5 s quiet window
+    assert row["verdict"] == "pass"
     assert "deadline" in row["decides"]
+    twice = {**data, "late": [{"late_param_ms": 2500, "seen_ms": 2540.0, "acts": 2}] * 3}
+    assert _row(lpr.build_report(_finished(P6=twice)), "P6")["verdict"] == "fail"
+    short = {**data, "late": [{"late_param_ms": 2500, "seen_ms": 2540.0, "acts": 1}] * 2}
+    assert _row(lpr.build_report(_finished(P6=short)), "P6")["verdict"] == "fail"
 
 
 def test_p9_passes_under_20_ms_at_p95_over_1000_lookups() -> None:
     row = _row(lpr.build_report(_finished(P9={"lookup_ms": [1.0] * 1000})), "P9")
     assert row["verdict"] == "pass"
     assert row["measured"]["samples"] == 1000
+    assert row["measured"]["p50_ms"] == 1.0
+    assert row["measured"]["max_ms"] == 1.0
     row = _row(lpr.build_report(_finished(P9={"lookup_ms": [1.0] * 900 + [25.0] * 100})), "P9")
     assert row["verdict"] == "fail"
     row = _row(lpr.build_report(_finished(P9={"lookup_ms": [1.0] * 10})), "P9")
@@ -301,19 +348,19 @@ def test_p9_passes_under_20_ms_at_p95_over_1000_lookups() -> None:
 
 def test_every_probe_has_one_row_even_before_anything_ran() -> None:
     report = lpr.build_report({"probes": {}})
-    assert [r["id"] for r in report["rows"]] == [f"P{n}" for n in range(1, 10)]
+    assert [r["id"] for r in report["rows"]] == ["P1", "P2", "P3", "P4", "P5", "P6", "P8", "P9"]
     for r in report["rows"]:
         assert r["decides"], r["id"]
         assert r["verdict"] in {"not run", "stopped"}, r["id"]
-    assert {r["id"] for r in report["rows"] if r["verdict"] == "stopped"} == {"P7", "P8"}
+    assert {r["id"] for r in report["rows"] if r["verdict"] == "stopped"} == {"P8"}
 
 
-def test_the_rows_with_no_ruled_bar_are_listed() -> None:
-    p2 = {"sample_ms": [2.0], "label_px": [18], "char_px": [7.0]}
-    report = lpr.build_report(_finished(P1=_p1_data(), P2=p2, P9={"lookup_ms": [1.0] * 1000}))
-    assert report["no_bar_ruled"] == [
-        "P1", "P2.SCAN_STEP_PX", "P2.CHAR_W_PX", "P3", "P4", "P5", "P6",
-    ]  # fmt: skip
+def test_every_row_now_has_a_ruled_bar_or_is_report_only() -> None:
+    report = lpr.build_report(_finished(P1=_p1_data(), P2=_p2_data()))
+    assert report["no_bar_ruled"] == []
+    for r in report["rows"]:
+        assert r["bar"] != lpr.NO_BAR, r["id"]
+    assert {r["id"] for r in report["rows"] if r["bar"].startswith("report only")} == {"P3", "P4"}
 
 
 # ---- the resumable runner -----------------------------------------------------------------------
@@ -494,9 +541,10 @@ def test_the_dry_run_prints_the_plan_and_touches_nothing(
     folder = tmp_path / "ladder"
     assert lpr.main(["--dir", str(folder), "--plan"]) == 0
     text = capsys.readouterr().out
-    for n in range(1, 10):
-        assert f"P{n}" in text
-    assert "total: ~135 min" in text
+    for pid in ("P1", "P2", "P3", "P4", "P5", "P6", "P8", "P9"):
+        assert pid in text
+    assert "P7" not in text
+    assert "total: ~125 min" in text
     assert not folder.exists()
 
 
@@ -671,3 +719,36 @@ def test_a_default_action_is_kept_only_as_a_closed_token() -> None:
     assert lpr.default_action_token(CANARY) == "other"
     assert lpr.default_action_token("") == "none"
     assert lpr.default_action_token(None) == "none"
+
+
+# ---- the probe's own click re-checks the window and the element at send time --------------------
+
+
+class FakeWin:
+    def __init__(self, roots: list[int]) -> None:
+        self.roots = roots
+        self.clicks: list[tuple[int, int]] = []
+
+    def root_hwnd_at(self, x: int, y: int) -> int:  # noqa: ARG002 - the Protocol's shape
+        return self.roots.pop(0)
+
+    def click_at(self, x: int, y: int) -> None:
+        self.clicks.append((x, y))
+
+
+def test_the_click_is_sent_only_when_the_window_and_the_hit_are_still_the_passing_ones() -> None:
+    win = FakeWin([7])
+    got = lpr.checked_click((5, 6), hit=(1, 2), hwnd=7, win=win, hit_at=lambda _p: (1, 2))
+    assert got is None
+    assert win.clicks == [(5, 6)]
+
+
+@pytest.mark.parametrize(("root", "hit"), [(9, (1, 2)), (0, (1, 2)), (7, (3, 4)), (7, None)])
+def test_a_window_or_element_that_appeared_under_the_point_is_covered_and_nothing_sent(
+    root: int, hit: tuple[int, ...] | None
+) -> None:
+    win = FakeWin([root])
+    got = lpr.checked_click((5, 6), hit=(1, 2), hwnd=7, win=win, hit_at=lambda _p: hit)
+    assert got == "covered"
+    assert win.clicks == []
+    assert "covered" in lpr.ENDINGS

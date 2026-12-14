@@ -10,17 +10,16 @@ control acted; `act` is True only for the control's own act; `trusted` is the ev
 `isTrusted`, or null for an act a timer or an observer made (L18, L19, L22).
 
 Rows (design section 6, then the rows the principal's notes add, then one fixture for P5):
-- L01 ListItem with Invoke whose action is its one same-named link (#171). A plain list item:
-  smoke-read on Chrome, an ARIA option drops the link from the tree (children presentational),
-  and the plain item has Invoke but no SelectionItem, so no control row of design 3.2 matches
+- L01 ListItem with Invoke whose action is its one same-named link (#171): a plain list item
+  (`MEASURED["L01"]`; its control row is L2 of design section 13, a follow-up to `ladder.py`)
 - L02 wide row, narrow label, the row background acts differently
 - L03 row holding a Delete button at its centre (#84/#124)
 - L04 open tree item, no Text label, its centre on the child
 - L05 visually hidden native checkbox, styled label inside the control
 - L06 `role=switch` with a keydown-only handler
 - L07 tab whose handler is on a child span (W3-09)
-- L08 button whose handler ignores UIA Invoke (it acts on pointerdown). Smoke-read on Chrome:
-  UIA Invoke dispatches trusted pointerdown, mousedown and click, so no handler tells it apart
+- L08 button with a pointer-only handler: INV verified, CLK never sent (`MEASURED["L08"]`; a
+  page cannot ignore Invoke, [V2.223] 2)
 - L09 transparent overlay above a button (left out of the UIA tree: no role, no content)
 - L10 below-fold button; option inside a scrolled list
 - L11 mouse-only `div`, no role, no pattern
@@ -92,6 +91,18 @@ class LadderRow:
     source: Literal["section 6", "note", "P5"]
 
 
+CHROME: Final = "158.0.8127.108"
+"""The Chrome the measured facts below were read on."""
+MEASURED: Final = {
+    "L01": f"Chrome {CHROME}, n=1 each (PR 5.0 smoke reads): a plain <li> with a click handler "
+    "exposes Invoke and no SelectionItem and keeps its child Hyperlink; an ARIA option drops its "
+    "child link from the tree",
+    "L08": f"Chrome {CHROME}, n=2 (PR 5.0 smoke reads): UIA Invoke fires trusted pointerdown, "
+    "mousedown and click on a button, so a pointer-only handler acts on Invoke",
+}
+"""Platform facts the rows rest on ([V2.223] 1 and 2), with the version and the count."""
+
+
 def _t(aid: str, verbs: tuple[Verb, ...], *acts: str) -> Target:
     return Target(aid, verbs, frozenset(acts or (aid,)))
 
@@ -111,7 +122,7 @@ ROWS: Final[tuple[LadderRow, ...]] = (
               (_t("l06", ("check",)),), "section 6"),
     LadderRow("L07", "tab whose handler is on a child span (W3-09)", "SEL none, CLK",
               (_t("l07", ("select",), "l07-span"),), "section 6"),
-    LadderRow("L08", "button whose handler ignores UIA Invoke", "INV none, CLK",
+    LadderRow("L08", "button with a pointer-only handler", "INV verified, CLK never sent",
               (_t("l08", ("click",)),), "section 6"),
     LadderRow("L09", "transparent overlay above a button", "every point refused, nothing sent",
               (_t("l09", ("click",)),), "section 6"),

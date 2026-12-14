@@ -181,3 +181,12 @@ def test_the_page_imports_nothing_from_loop2() -> None:
 
     source = Path(lp.__file__).read_text("utf-8")
     assert "loop2" not in source.split('"""', 2)[2]
+
+
+def test_the_measured_facts_name_the_chrome_version_and_the_count() -> None:
+    l08 = next(row for row in lp.ROWS if row.id == "L08")
+    assert l08.checks == "INV verified, CLK never sent"
+    for row_id in ("L01", "L08"):
+        fact = lp.MEASURED[row_id]
+        assert f"Chrome {lp.CHROME}" in fact
+        assert "n=" in fact

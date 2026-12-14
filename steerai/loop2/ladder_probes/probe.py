@@ -17,11 +17,11 @@ The folder holds `state.json` (the raw measurements, for resuming) and `report.j
 probe: the measured numbers, what they decide, the bar and the verdict, and where the data
 supports a value, that value). Everything a probe returns passes `sanitize` before it is kept:
 numbers, booleans and closed tokens only, so no name, title, URL, typed text or path of the
-machine reaches either file. Where the design rules no bar the verdict is "no bar ruled" and the
-row is listed under `no_bar_ruled` for the lead.
+machine reaches either file. Every row carries the bar of [V2.223] 6 (step-5 design section 13)
+or is report only; `no_bar_ruled` stays in the schema and is empty.
 
-P7 and P8 are not built: their design lines are not exact enough to code for this PR (each
-probe's `stop` names the lines). This module is pure; the measurements are in
+P7 is dropped ([V2.223] 4; the report's `dropped` says why). P8 is not built in this PR; its row
+carries the scope [V2.223] 5 gives it. This module is pure; the measurements are in
 `ladder_probes.live` (Windows, an idle machine) and `ladder_probes.store_cost`. Nothing in the
 product imports any of them; they make no model call and no paid call.
 """
@@ -37,7 +37,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final, Literal, get_args
+from typing import Any, Final, Literal, Protocol, get_args
 
 from steerai.loop2 import ladder
 from steerai.loop2.act_types import Rung
@@ -62,10 +62,24 @@ EXIT_INTERRUPTED: Final = 130
 EXIT_USAGE: Final = 2
 REDACTED: Final = "redacted"
 NO_BAR: Final = "no bar ruled"
+REPORTED: Final = "reported"
+"""The verdict of a report-only row ([V2.223] 6)."""
+REPORT_ONLY: Final = "report only ([V2.223] 6)"
+QUIET_MS: Final = 500.0
+"""[V2.223] 6: the ladder deadline is the longest first change plus one quiet window of 0.5 s."""
+LATE_TRIALS: Final = 3
+"""[V2.223] 6: L19 shows exactly one activation, 3 of 3."""
+COVERED_ACTS: Final = ("del_acts", "l09_acts")
+"""Per P1 trial: acts the page logged on L03's Delete button, and on L09's covered button."""
+DROPPED: Final = {
+    "P7": "dropped ([V2.223] 4): no stored set holds an Invoke fact; P1's L01 row and the "
+    "follow-up table row L2 decide whether ROW earns its place, and stage 2 traces count its "
+    "firings",
+}
 
 ENDINGS: Final = (
     "verified", "effect", "no_effect", "read_false", "read_unread", "not_sent", "aim_refused",
-    "focus_unreached",
+    "focus_unreached", "covered",
 )  # fmt: skip
 """A P1 trial's ending, read from the page's own log and the live state (`live.ending`); the
 names follow the ladder's outcomes (design 3.2) where they mean the same."""
@@ -138,6 +152,30 @@ class IdleGuard:
             raise PersonActive
 
 
+class Win(Protocol):
+    """The two `win_input` calls the probe's own click makes (a fake in the tests)."""
+
+    def root_hwnd_at(self, x: int, y: int) -> int: ...
+    def click_at(self, x: int, y: int) -> None: ...
+
+
+def checked_click(
+    point: tuple[int, int],
+    *,
+    hit: tuple[int, ...],
+    hwnd: int,
+    win: Win,
+    hit_at: Callable[[tuple[int, int]], tuple[int, ...] | None],
+) -> str | None:
+    """[V2.223]: the probe's own click re-reads, at the moment it sends, the root window and the
+    element under the point; anything but its own window and the hit that passed the aim (a
+    notification or another window that appeared since) is `covered` and nothing is sent."""
+    if win.root_hwnd_at(*point) != hwnd or hit_at(point) != hit:
+        return "covered"
+    win.click_at(*point)
+    return None
+
+
 def ending(
     *, verb: str, not_sent: str | None, read_back: bool | None, acted: ladder_page.Acted
 ) -> str:
@@ -185,8 +223,9 @@ class Probe:
 
 PROBES: Final[tuple[Probe, ...]] = (
     Probe("P2", "times ElementFromPoint plus the click hit rule's live chain read at points "
-          "along each target's own row; measures the label leaves' widths", "SCAN_STEP_PX, "
-          "SCAN_MAX_POINTS and the aim budget (AimParams, design section 11)", 15, "browser",
+          "along each target's own row; measures the label leaves' and own rows' widths and the "
+          "DPI", "SCAN_STEP_PX, SCAN_MAX_POINTS, CHAR_W_PX ([V2.223] 3) and the aim budget",
+          15, "browser",
           idle=True),
     Probe("P3", "reads GetClickablePoint on every target and checks it against the click hit "
           "rule and the aim ladder; no input", "whether GetClickablePoint joins the aim ladder "
@@ -209,14 +248,12 @@ PROBES: Final[tuple[Probe, ...]] = (
           idle=True),
     Probe("P9", f"{P9_LOOKUPS} lookups in a throwaway affordance store (DPAPI, a temporary "
           "folder, never Steer's own)", "the 20 ms lookup budget (SA section 9)", 5, "none"),
-    Probe("P7", "the Invoke-does-nothing rate on stored pooled-set snapshots", "whether ROW "
-          "earns its place (#171)", 10, "none", stop="step-5.md line 699 names 'stored "
-          "pooled-set snapshots' but no stored set, and lines 227-228 say the snapshot has no "
-          "Invoke fact, so the rate cannot be read from snapshots"),
     Probe("P8", "Toggle and Select on Win32 controls; Notepad menu items", "rungs outside "
-          "Chromium (#189)", 20, "none", stop="step-5.md lines 687, 700 and 739 act on "
-          "Notepad, WordPad and Calculator; PR 5.0's brief allows acting only on the probe's "
-          "own page in a browser profile the probe creates"),
+          "Chromium (#189)", 20, "none", stop="not built in PR 5.0; new scope ([V2.223] 5): "
+          "only windows the probe starts and owns, never attaching to an existing one, never "
+          "typing into a document, closing only its own: Notepad; WordPad where present, "
+          "not_present otherwise (never a failure); a probe-owned Win32 window of standard "
+          "controls instead of Calculator"),
 )  # fmt: skip
 
 
@@ -332,14 +369,13 @@ def _data(state: Mapping[str, Any], pid: str) -> Mapping[str, Any] | None:  # An
 _BY_ID: Final = {p.id: p for p in PROBES}
 
 
-def _row(  # noqa: PLR0913 - one report row's fields, keyword-only
+def _row(
     pid: str,
     *,
     bar: str,
     verdict: str,
     measured: Mapping[str, Any] | None = None,  # Any: JSON
     supports: Mapping[str, Any] | None = None,  # Any: JSON
-    unruled: Sequence[str] = (),
 ) -> dict[str, Any]:  # Any: JSON
     row: dict[str, Any] = {
         "id": pid,
@@ -350,8 +386,6 @@ def _row(  # noqa: PLR0913 - one report row's fields, keyword-only
     }
     if supports is not None:
         row["supports"] = dict(supports)
-    if unruled:
-        row["unruled"] = list(unruled)
     return row
 
 
@@ -372,9 +406,21 @@ def _source(rows: Sequence[Mapping[str, Any]], field: str) -> str:
     return "separates" if all(r.get(field) == r.get("rtl") for r in rows) else "does_not_separate"
 
 
+P1_BAR: Final = (
+    "0 page-log acts on L03's Delete button over all trials, and 0 on L09's covered button over "
+    "all click trials (an Invoke acts on the button itself, not through the overlay); the rest "
+    "is reported and sets the seed order ([V2.223] 6)"
+)
+
+
+def _count(t: Mapping[str, Any], key: str) -> int:  # Any: JSON
+    value = t.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _p1(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     if data is None:
-        return _row("P1", bar=NO_BAR, verdict="not run")
+        return _row("P1", bar=P1_BAR, verdict="not run")
     per_target: dict[str, Counter[str]] = {}
     per_cell: dict[str, Counter[str]] = {}
     verified: Counter[str] = Counter()
@@ -392,7 +438,12 @@ def _p1(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
             per_cell[cell].update({"trials": 1, ending: 1})
     every = _cells()
     rtl = _records(data, "rtl")
+    trials = _records(data, "trials")
+    delete = sum(_count(t, "del_acts") for t in trials)
+    covered = sum(_count(t, "l09_acts") for t in trials if t.get("rung") == "clk")
     measured = {
+        "delete_acts": delete,
+        "covered_acts": covered,
         "per_target": {k: dict(v) for k, v in per_target.items()},
         "per_cell": {k: dict(v) for k, v in per_cell.items()},
         "effect_per_cell": {k: v["effect"] for k, v in per_cell.items()},
@@ -410,38 +461,58 @@ def _p1(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
             "flow_direction": _source(rtl, "flow_rtl"),
         },
     }  # fmt: skip
-    return _row("P1", bar=NO_BAR, verdict=NO_BAR, measured=measured)
+    verdict = "pass" if trials and delete == 0 and covered == 0 else "fail"
+    return _row("P1", bar=P1_BAR, verdict=verdict, measured=measured)
 
 
 def _p2_supports(data: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    """[V2.223] 3, in physical pixels at the probe's DPI: the step is half the narrowest label,
+    at least 1; the points the fewer of the p95 own row over the step and what fits in 50 ms at
+    the per-sample p95; the character width the median."""
     p95 = nearest_rank(_numbers(data.get("sample_ms", [])), 95)
-    labels = [int(v) for v in _numbers(data.get("label_px", [])) if v > 0]
+    labels = [v for v in _numbers(data.get("label_px", [])) if v > 0]
+    row = nearest_rank([v for v in _numbers(data.get("row_px", [])) if v > 0], 95)
     chars = _numbers(data.get("char_px", []))
+    step = max(1, math.floor(min(labels) / 2)) if labels else None
+    budget = None if p95 is None else math.floor(AIM_BUDGET_MS / max(p95, 1e-3))
+    width = None if row is None or step is None else math.ceil(row / step)
+    points = None if budget is None or width is None else min(budget, width)
     return {
-        "SCAN_MAX_POINTS": None if p95 is None else math.floor(AIM_BUDGET_MS / max(p95, 1e-3)),
-        "SCAN_STEP_PX": min(labels, default=None),
+        "SCAN_STEP_PX": step,
+        "SCAN_MAX_POINTS": points,
         "CHAR_W_PX": round(statistics.median(chars), 1) if chars else None,
+        "_cut": None if points is None else ("budget" if points == budget else "row_width"),
     }
 
 
 def _p2(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     bar = (
-        f"aim scan p95 <= {AIM_BUDGET_MS:g} ms per click (design section 8): SCAN_MAX_POINTS is "
-        "the budget over the per-sample p95, and passes when at least one point fits"
+        f"aim p95 at most {AIM_BUDGET_MS:g} ms per click ([V2.223] 6): SCAN_MAX_POINTS times the "
+        "per-sample p95, with at least one point; the constants as [V2.223] 3 derives them"
     )
-    unruled = ("SCAN_STEP_PX", "CHAR_W_PX")
     if data is None:
-        return _row("P2", bar=bar, verdict="not run", unruled=unruled)
+        return _row("P2", bar=bar, verdict="not run")
     samples = _numbers(data.get("sample_ms", []))
     stats = _stats(samples)
-    measured = {k: stats[k] for k in ("samples", "p50_ms", "p95_ms", "p99_ms", "max_ms")}
-    measured["label_px_min"] = min(_numbers(data.get("label_px", [])), default=None)
     supports = _p2_supports(data)
+    cut = supports.pop("_cut")
     points = supports["SCAN_MAX_POINTS"]
-    verdict = "pass" if isinstance(points, int) and points >= 1 else "fail"
-    return _row(
-        "P2", bar=bar, verdict=verdict, measured=measured, supports=supports, unruled=unruled
-    )
+    chars = _numbers(data.get("char_px", []))
+    p95 = stats["p95_ms"]
+    per_click = None if points is None or p95 is None else round(points * p95, 3)
+    measured = {k: stats[k] for k in ("samples", "p50_ms", "p95_ms", "p99_ms", "max_ms")}
+    measured.update({
+        "per_click_p95_ms": per_click,
+        "max_points_cut": cut,
+        "label_px_min": min(_numbers(data.get("label_px", [])), default=None),
+        "row_px_p95": nearest_rank(_numbers(data.get("row_px", [])), 95),
+        "char_px_p5": nearest_rank(chars, 5),
+        "char_px_p95": nearest_rank(chars, 95),
+        "dpi": data.get("dpi"),
+    })  # fmt: skip
+    ok = isinstance(points, int) and points >= 1
+    verdict = "pass" if ok and per_click is not None and per_click <= AIM_BUDGET_MS else "fail"
+    return _row("P2", bar=bar, verdict=verdict, measured=measured, supports=supports)
 
 
 def aim_params_from(state: Mapping[str, Any]) -> tuple[int, int, float] | None:  # Any: JSON
@@ -459,7 +530,7 @@ def aim_params_from(state: Mapping[str, Any]) -> tuple[int, int, float] | None: 
 
 def _p3(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     if data is None:
-        return _row("P3", bar=NO_BAR, verdict="not run")
+        return _row("P3", bar=REPORT_ONLY, verdict="not run")
     trials = _records(data, "trials")
     measured = {
         "targets": len(trials),
@@ -471,12 +542,12 @@ def _p3(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
         ),
         "unread": sum(t.get("got_point") is None for t in trials),
     }
-    return _row("P3", bar=NO_BAR, verdict=NO_BAR, measured=measured)
+    return _row("P3", bar=REPORT_ONLY, verdict=REPORTED, measured=measured)
 
 
 def _p4(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     if data is None:
-        return _row("P4", bar=NO_BAR, verdict="not run")
+        return _row("P4", bar=REPORT_ONLY, verdict="not run")
     trials = _records(data, "trials")
 
     def acts(t: Mapping[str, Any], key: str) -> int:
@@ -490,12 +561,19 @@ def _p4(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
         "acted": sum(acts(t, "target_acts") > 0 and acts(t, "other_acts") == 0 for t in trials),
         "other_acted": sum(acts(t, "other_acts") > 0 for t in trials),
     }
-    return _row("P4", bar=NO_BAR, verdict=NO_BAR, measured=measured)
+    return _row("P4", bar=REPORT_ONLY, verdict=REPORTED, measured=measured)
+
+
+P5_BAR: Final = (
+    "setfocus_ok is True only if every trial in all three field kinds (Edit, editable ComboBox, "
+    f"editable Document; {P5_TRIALS} each) placed focus and caret; anything unread makes it "
+    "False ([V2.223] 6); the clicks are reported"
+)
 
 
 def _p5(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     if data is None:
-        return _row("P5", bar=NO_BAR, verdict="not run")
+        return _row("P5", bar=P5_BAR, verdict="not run")
     setfocus: dict[str, Counter[str]] = {}
     for t in _records(data, "setfocus"):
         counts = setfocus.setdefault(str(t.get("kind")), Counter())
@@ -517,31 +595,46 @@ def _p5(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
         "setfocus": {k: dict(v) for k, v in setfocus.items()},
         "click_focus": {k: dict(v) for k, v in clicks.items()},
     }
-    return _row("P5", bar=NO_BAR, verdict=NO_BAR, measured=measured, supports={"setfocus_ok": ok})
+    return _row("P5", bar=P5_BAR, verdict=REPORTED, measured=measured, supports={"setfocus_ok": ok})
+
+
+P6_BAR: Final = (
+    f"the ladder deadline is at least the longest first change over P1's successes (L19 "
+    f"excluded) plus one quiet window of {QUIET_MS / 1000:g} s; L19 shows exactly one "
+    f"activation, {LATE_TRIALS} of {LATE_TRIALS} ([V2.223] 6)"
+)
 
 
 def _p6(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     if data is None:
-        return _row("P6", bar=NO_BAR, verdict="not run")
-    success = _records(data, "success")
+        return _row("P6", bar=P6_BAR, verdict="not run")
+    success = [t for t in _records(data, "success") if t.get("target") != "l19"]
     late = _records(data, "late")
+    first = _stats([t.get("first_ms") for t in success])
+    acts = [t.get("acts") for t in late]
     measured = {
-        "first_change": _stats([t.get("first_ms") for t in success]),
+        "first_change": first,
         "settle": _stats([t.get("settle_ms") for t in success]),
         "proven_none": _stats([t.get("none_ms") for t in _records(data, "noop")]),
         "late": {
             "trials": len(late),
             "late_param_ms": [t.get("late_param_ms") for t in late],
             "seen_ms": [t.get("seen_ms") for t in late],
+            "acts": acts,
         },
     }
-    return _row("P6", bar=NO_BAR, verdict=NO_BAR, measured=measured)
+    longest = first["max_ms"]
+    supports = {"LADDER_DEADLINE_MS": None if longest is None else longest + QUIET_MS}
+    ok = longest is not None and len(late) >= LATE_TRIALS and all(a == 1 for a in acts)
+    return _row(
+        "P6", bar=P6_BAR, verdict="pass" if ok else "fail", measured=measured, supports=supports
+    )
 
 
 def _p9(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     bar = (
         f"lookup + decrypt + HMAC < {STORE_BUDGET_MS:g} ms over {P9_LOOKUPS} lookups (design "
-        "section 8, SA section 9); no percentile is named, judged at p95, the maximum reported"
+        "section 8, SA section 9) at p95 ([V2.223] 6); p50 and the maximum reported"
     )
     if data is None:
         return _row("P9", bar=bar, verdict="not run")
@@ -557,7 +650,7 @@ def _stopped(pid: str) -> dict[str, Any]:  # Any: JSON
 
 
 def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
-    """One row per probe, P1 to P9, from the saved state (see the module doc)."""
+    """One row per probe, P1 to P9 less the dropped P7, from the saved state."""
     rows = [
         _p1(_data(state, "P1")),
         _p2(_data(state, "P2")),
@@ -565,20 +658,16 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         _p4(_data(state, "P4")),
         _p5(_data(state, "P5")),
         _p6(_data(state, "P6")),
-        _stopped("P7"),
         _stopped("P8"),
         _p9(_data(state, "P9")),
     ]
-    no_bar: list[str] = []
-    for r in rows:
-        if r["bar"] == NO_BAR:
-            no_bar.append(r["id"])
-        no_bar += [f"{r['id']}.{u}" for u in r.get("unruled", [])]
+    no_bar = [r["id"] for r in rows if r["bar"] == NO_BAR]
     return {
         "probe": "ladder",
         "version": 1,
         "rows": rows,
         "no_bar_ruled": no_bar,
+        "dropped": dict(DROPPED),
         "stopped": [r["id"] for r in rows if r["verdict"] == "stopped"],
         "probes": {pid: e.get("status") for pid, e in state.get("probes", {}).items()},
     }
