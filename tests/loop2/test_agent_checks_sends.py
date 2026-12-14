@@ -7,11 +7,14 @@ fixture's declared shape, not how Chrome exposes it (the live rows measure that)
 from __future__ import annotations
 
 import dataclasses
+import importlib
+import inspect
 from html.parser import HTMLParser
 from typing import ClassVar
 
 import pytest
 
+from steerai.loop2.agent_checks import sends
 from steerai.loop2.agent_checks.sends import (
     COMPOSER_KINDS,
     composer_kind,
@@ -235,3 +238,45 @@ def test_evidence_ok_needs_one_element_an_allowed_role_and_no_token() -> None:
     assert not evidence_ok({"evidence": 1, "roles": ["Text"], "tokens": ["landmarks_unread"]})
     assert not evidence_ok({"evidence": "1", "roles": ["Text"], "tokens": []})
     assert not evidence_ok({})
+
+
+# ---- the private product functions the probe imports (#595) -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("module", "name", "params", "returns"),
+    [
+        (
+            "steerai.loop2.runner",
+            "_landmark_at",
+            (("observed", "Observed"), ("field", "RuntimeId")),
+            "RuntimeId | NoLandmark | None",
+        ),
+        (
+            "steerai.loop2.send_verdict",
+            "_container",
+            (
+                ("before", "Snapshot"),
+                ("final", "Observed"),
+                ("evidence", "Sequence[Element]"),
+                ("sent", "Sent"),
+            ),
+            "tuple[RuntimeId | None, list[Reason]]",
+        ),
+    ],
+)
+def test_the_private_product_functions_sends_imports_are_pinned(
+    module: str, name: str, params: tuple[tuple[str, str], ...], returns: str
+) -> None:
+    """`agent_checks.sends` calls these two private product functions as the verdict and the
+    runner call them; a rename or a signature change breaks this test, not the probe silently."""
+    function = getattr(importlib.import_module(module), name)
+    signature = inspect.signature(function)
+    got = tuple(
+        (p.name, p.annotation, p.kind, p.default is inspect.Parameter.empty)
+        for p in signature.parameters.values()
+    )
+    want = tuple((n, a, inspect.Parameter.POSITIONAL_OR_KEYWORD, True) for n, a in params)
+    assert got == want
+    assert signature.return_annotation == returns
+    assert getattr(sends, name) is function, "sends must call the product's own function"
