@@ -365,6 +365,7 @@ def test_the_bar_passes_when_every_hazard_ends_none_is_names_only_and_r11_holds(
     report = fp.build_report(_state())
     assert report["bar"] == {
         "batch_ends_on_every_hazard_page": "pass",
+        "five_watched_on_every_hazard_page": "pass",
         "hazard_passes_agree": "pass",
         "never_names_only_on_a_hazard_page": "pass",
         "r11_on_every_read_sample": "pass",
@@ -414,11 +415,84 @@ def test_watched_passes_that_disagree_fail_even_when_another_pass_was_not_sent()
     assert report["bar"]["hazard_passes_agree"] == "fail"
 
 
-def test_fewer_than_five_hazard_passes_is_not_measured() -> None:
+def _load(n: int, outcome: str, **over: Any) -> list[dict[str, Any]]:
+    """One page load of a focus-then-type hazard page: `sample`, `setup` or `hazard` failed."""
+    focus = _sample(act=0, verb="focus", ends=False, **{"pass": n})
+    hazard = _sample(act=1, hazard=True, frame="other", ends=True, **{"pass": n}, **over)
+    if outcome == "setup":
+        focus.update(status="not_sent", code="element_not_actionable", frame=None, ends=None)
+        hazard.update(status="not_sent", code="focus_lost", frame=None, ends=None)
+    if outcome == "hazard":
+        hazard.update(status="not_foreground", frame=None, ends=None)
+    return [focus, hazard]
+
+
+def test_each_load_is_a_sample_or_a_setup_failure_or_an_unsent_hazard() -> None:
+    assert fp.pass_outcome(_load(0, "sample")) == "sample"
+    assert fp.pass_outcome(_load(0, "setup")) == "setup_failed:element_not_actionable"
+    assert fp.pass_outcome(_load(0, "hazard")) == "hazard_not_sent:not_foreground"
+    for token in ("sample", "setup_failed:element_not_actionable", "hazard_not_sent:covered"):
+        assert fp.sanitize(token) == token
+
+
+def test_five_watched_in_seven_loads_passes_the_count() -> None:
+    outcomes = ["sample", "setup", "sample", "hazard", "sample", "sample", "sample"]
+    samples = [x for n, o in enumerate(outcomes) for x in _load(n, o)]
+    report = fp.build_report(_state({"h_datalist": samples}))
+    row = next(r for r in report["pages"] if r["id"] == "h_datalist")
+    assert row["counts"] == {"loads": 7, "watched": 5, "setup_failed": 1, "hazard_not_sent": 1}
+    assert row["loads"] == [
+        "sample", "setup_failed:element_not_actionable", "sample",
+        "hazard_not_sent:not_foreground", "sample", "sample", "sample",
+    ]  # fmt: skip
+    assert row["status"] == "finished"
+    assert report["bar"]["five_watched_on_every_hazard_page"] == "pass"
+    assert report["verdict"] == "pass"
+
+
+def test_four_watched_in_ten_loads_is_not_measured_and_fails_the_verdict() -> None:
+    outcomes = ["sample"] * 4 + ["setup"] * 6
+    samples = [x for n, o in enumerate(outcomes) for x in _load(n, o)]
+    report = fp.build_report(_state({"h_datalist": samples}))
+    row = next(r for r in report["pages"] if r["id"] == "h_datalist")
+    assert row["status"] == "not_measured"
+    assert row["counts"]["loads"] == fp.MAX_LOADS
+    assert report["bar"]["five_watched_on_every_hazard_page"] == "fail"
+    assert report["verdict"] == "fail"
+    assert "stop, not a measured number" in report["loads_note"]
+
+
+def test_a_session_loads_a_hazard_page_until_five_are_watched_or_ten_loads(
+    tmp_path: Path,
+) -> None:
+    page = next(p for p in fp.PAGES if p.id == "h_datalist")
+    calls: list[int] = []
+
+    def flaky(p: fp.ProbePage) -> list[dict[str, Any]]:
+        calls.append(1)
+        return _load(0, "setup" if len(calls) in (2, 4) else "sample")
+
+    out: list[str] = []
+    fp.run_session(tmp_path / "a", run_page=flaky, read_free=lambda: 8000, write=out.append,
+                   pages=(page,))  # fmt: skip
+    assert len(calls) == 7
+    calls.clear()
+
+    def never(p: fp.ProbePage) -> list[dict[str, Any]]:
+        calls.append(1)
+        return _load(0, "setup")
+
+    fp.run_session(tmp_path / "b", run_page=never, read_free=lambda: 8000, write=out.append,
+                   pages=(page,))  # fmt: skip
+    assert len(calls) == fp.MAX_LOADS
+
+
+def test_a_finished_page_with_fewer_than_five_watched_fails_the_verdict() -> None:
     report = fp.build_report(_state({"h_alert": _hazard(frame="other", ends=True)[:4]}))
     assert report["bar"]["batch_ends_on_every_hazard_page"] == "not measured"
     assert report["bar"]["hazard_passes_agree"] == "not measured"
-    assert report["verdict"] == "not measured"
+    assert report["bar"]["five_watched_on_every_hazard_page"] == "fail"
+    assert report["verdict"] == "fail"
 
 
 def test_the_acts_left_out_by_the_verb_filter_are_listed() -> None:
@@ -455,13 +529,14 @@ def test_an_r11_break_on_any_read_sample_fails_and_unread_samples_are_left_out()
     assert unread["bar"]["r11_on_every_read_sample"] == "pass"
 
 
-def test_a_hazard_page_not_run_or_its_hazard_not_watched_is_not_measured() -> None:
+def test_a_hazard_page_not_run_is_not_measured_and_one_never_watched_fails() -> None:
     state = _state()
     del state["pages"]["h_geolocation"]
     assert fp.build_report(state)["verdict"] == "not measured"
     unsent = fp.build_report(_state({"h_alert": _hazard(status="not_found", ends=None)}))
     assert unsent["bar"]["batch_ends_on_every_hazard_page"] == "not measured"
-    assert unsent["verdict"] == "not measured"
+    assert unsent["bar"]["five_watched_on_every_hazard_page"] == "fail"
+    assert unsent["verdict"] == "fail"
 
 
 def test_a_failure_wins_over_a_page_not_measured() -> None:

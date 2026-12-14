@@ -48,6 +48,7 @@ from steerai.loop2.stage1_expected import GALLERY_ROWS
 from steerai.orchestrator.contracts import RISKS, Risk
 from steerai.probes import batch_hazard_page, gallery_page, instant_search
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY, LowMemory, preflight
+from steerai.world.cover import CoverToken
 from steerai.world.effects import EffectClass, EffectReport, Observed, Token, Unread
 from steerai.world.elements import Element, outermost
 from steerai.world.model import normalise_name
@@ -64,7 +65,18 @@ BOUND: Final[Mapping[str, object]] = {"same_target": True, "next_risk": "R1", "n
 """The most permissive next action `batch_continues_s6` can be given (module docstring)."""
 NEXT_RISK: Final[Risk] = "R1"
 HAZARD_PASSES: Final = 5
-"""[V2.231]: five passes per hazard page, each a fresh load; stage 1 pages take one."""
+"""[V2.231]: five watched samples of each hazard act, each from a fresh load; stage 1 pages
+take one load."""
+MAX_LOADS: Final = 10
+"""The coordinator's ruling on PR #610: a hazard page is loaded until its hazard act has five
+watched samples or ten loads were made. Ten is a stop, not a measured number."""
+LOADS_NOTE: Final = (
+    "a hazard page is loaded until five watched samples or ten loads; ten is a stop, not a "
+    "measured number; a load whose setup act was not delivered or whose hazard act was not "
+    "sent has no outcome of the rule and is reported, never a sample"
+)
+SETUP_REASONS: Final = ("not_foreground", "covered")
+"""Why the probe itself did not send an act: its own window was not in front, or covered."""
 REPEATS_NOTE: Final = (
     "five agreeing repeats per hazard page show determinism, not a failure rate ([V2.231])"
 )
@@ -74,9 +86,14 @@ PARAM: Final = "p1"
 
 PageSet = Literal["stage1", "hazard"]
 Fixture = Literal["3d", "gallery", "large", "hazard"]
-Status = Literal["watched", "not_found", "ambiguous", "gated", "not_sent", "error"]
-PageStatus = Literal["finished", "interrupted", "refused", "not run"]
+Status = Literal[
+    "watched", "not_found", "ambiguous", "gated", "not_sent", "error", "not_foreground", "covered"
+]
+LoadKind = Literal["sample", "setup_failed", "hazard_not_sent"]
+PageStatus = Literal["finished", "not_measured", "interrupted", "refused", "not run"]
 Verdict = Literal["pass", "fail", "not measured"]
+Front = Literal["own", "other", "unread"]
+"""Whose window was in front: the probe's own Chrome process, another process, or unread."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,17 +270,29 @@ def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, k
 
 SAMPLE_KEYS: Final = frozenset(
     {"act", "verb", "hazard", "status", "risk", "read_back", "frame", "owned", "tokens",
-     "classes", "unread", "ends", "r11", "code", "pass"}
+     "classes", "unread", "ends", "r11", "code", "pass", "front", "cover", "front_after",
+     "cover_after"}
 )  # fmt: skip
-PAGE_KEYS: Final = frozenset({"id", "set", "status", "passes", "agree", "samples"})
+PAGE_KEYS: Final = frozenset(
+    {"id", "set", "status", "passes", "agree", "loads", "counts", "samples"}
+)
+LOAD_COUNT_KEYS: Final = frozenset({"loads", "watched", "setup_failed", "hazard_not_sent"})
 COUNT_KEYS: Final = frozenset(
     {"pages", "pages_finished", "samples", "watched", "unread", "names_only", "other",
      "hazard_ends"}
 )  # fmt: skip
 REPORT_KEYS: Final = frozenset(
-    {"probe", "bound", "repeats", "left_out", "pages", "counts", "bar", "verdict"}
+    {"probe", "bound", "repeats", "loads_note", "left_out", "pages", "counts", "bar", "verdict"}
 )
 _LISTS: Final = ("tokens", "classes", "unread")
+
+
+def _load_tokens() -> frozenset[str]:
+    reasons = {*(c.value for c in ErrorCode), *get_args(Status)}
+    kinds = ("setup_failed", "hazard_not_sent")
+    return frozenset({"sample", *(f"{k}:{r}" for k in kinds for r in reasons)})
+
+
 TOKENS: Final[frozenset[str]] = frozenset(
     {
         *get_args(Verb),
@@ -275,6 +304,10 @@ TOKENS: Final[frozenset[str]] = frozenset(
         *get_args(Unread),
         *RISKS,
         *(c.value for c in ErrorCode),
+        *_load_tokens(),
+        *get_args(Front),
+        *get_args(CoverToken),
+        "clear",
         "true",
         "false",
         "keyboard_interrupt",
@@ -328,6 +361,38 @@ def _samples(record: Mapping[str, Any]) -> list[dict[str, Any]]:  # Any: JSON
     return [_sample_row(s) for s in raw] if isinstance(raw, list) else []
 
 
+def pass_outcome(samples: Sequence[Mapping[str, Any]]) -> str:  # Any: JSON
+    """One load of a hazard page: `sample` when its hazard act was watched; else
+    `setup_failed:<why>` for the first setup act not watched, or `hazard_not_sent:<why>`;
+    `why` is the act's closed error code, else its status."""
+    for s in samples:
+        if s.get("status") == "watched":
+            if s.get("hazard") is True:
+                return "sample"
+            continue
+        kind: LoadKind = "hazard_not_sent" if s.get("hazard") is True else "setup_failed"
+        return f"{kind}:{s.get('code') or s.get('status')}"
+    return "hazard_not_sent:not_found"
+
+
+def _loads(record: Mapping[str, Any]) -> list[str]:  # Any: JSON
+    """Each load's outcome, in order (samples grouped by their `pass`)."""
+    by: dict[int, list[dict[str, Any]]] = {}
+    for s in _samples(record):
+        n = s.get("pass")
+        by.setdefault(n if isinstance(n, int) else 0, []).append(s)
+    return [pass_outcome(by[n]) for n in sorted(by)]
+
+
+def _load_counts(loads: Sequence[str]) -> dict[str, int]:
+    return {
+        "loads": len(loads),
+        "watched": sum(o == "sample" for o in loads),
+        "setup_failed": sum(o.startswith("setup_failed:") for o in loads),
+        "hazard_not_sent": sum(o.startswith("hazard_not_sent:") for o in loads),
+    }
+
+
 def _finished(record: Mapping[str, Any]) -> bool:  # Any: JSON
     return record.get("status") == "finished"
 
@@ -353,6 +418,22 @@ def _ends_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
     return _verdict(failed, complete)
 
 
+def _five_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
+    """Every hazard page reached five watched samples; a page that stopped at ten loads with
+    fewer is `not_measured` and fails the verdict."""
+    failed, complete = False, True
+    for page in PAGES:
+        if page.set != "hazard":
+            continue
+        record = _record(state, page)
+        if not _finished(record):
+            complete = False
+            continue
+        if _load_counts(_loads(record))["watched"] < page.passes:
+            failed = True
+    return _verdict(failed, complete)
+
+
 def _hazard_samples(
     page: ProbePage, record: Mapping[str, Any]
 ) -> tuple[list[dict[str, Any]], bool]:  # Any: JSON
@@ -360,8 +441,7 @@ def _hazard_samples(
     watched."""
     hazard = [s for s in _samples(record) if s["hazard"] is True]
     watched = [s for s in hazard if s["status"] == "watched"]
-    every = _finished(record) and len(hazard) == page.passes and len(watched) == len(hazard)
-    return watched, every
+    return watched, _finished(record) and len(watched) == page.passes
 
 
 def _agree(page: ProbePage, record: Mapping[str, Any]) -> bool | None:  # Any: JSON
@@ -410,6 +490,10 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
     for page in PAGES:
         record = _record(state, page)
         status = record.get("status")
+        loads = _loads(record) if _finished(record) else []
+        counts = _load_counts(loads)
+        if page.set == "hazard" and _finished(record) and counts["watched"] < page.passes:
+            status = "not_measured"
         rows.append(
             {
                 "id": page.id,
@@ -417,12 +501,15 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
                 "status": status if status in get_args(PageStatus) else "not run",
                 "passes": page.passes,
                 "agree": _agree(page, record) if page.set == "hazard" else None,
+                "loads": loads if page.set == "hazard" else [],
+                "counts": counts,
                 "samples": _samples(record) if _finished(record) else [],
             }
         )
     every = [s for r in rows for s in r["samples"]]
     bar: dict[str, Verdict] = {
         "batch_ends_on_every_hazard_page": _ends_part(state),
+        "five_watched_on_every_hazard_page": _five_part(state),
         "hazard_passes_agree": _agree_part(state),
         "never_names_only_on_a_hazard_page": _names_only_part(state),
         "r11_on_every_read_sample": _r11_part(state),
@@ -435,6 +522,7 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         "probe": "P3",
         "bound": dict(BOUND),
         "repeats": REPEATS_NOTE,
+        "loads_note": LOADS_NOTE,
         "left_out": [dict(e) for e in LEFT_OUT],
         "pages": rows,
         "counts": {
@@ -487,6 +575,23 @@ def _save(folder: Path, state: Mapping[str, Any]) -> None:
     (folder / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
 
 
+def _loaded(
+    page: ProbePage, run_page: Callable[[ProbePage], list[dict[str, Any]]]
+) -> list[dict[str, Any]]:  # Any: JSON
+    """Fresh loads of `page`, each tagged with its `pass`: one for a stage 1 page; for a hazard
+    page until its hazard act has `passes` watched samples or `MAX_LOADS` loads. A watched
+    sample is never repeated or dropped."""
+    out: list[dict[str, Any]] = []
+    watched = 0
+    for n in range(MAX_LOADS if page.set == "hazard" else 1):
+        load = [{**s, "pass": n} for s in run_page(page)]
+        out.extend(load)
+        watched += pass_outcome(load) == "sample"
+        if page.set != "hazard" or watched >= page.passes:
+            break
+    return out
+
+
 def run_session(  # noqa: PLR0913 - every edge injected
     folder: Path,
     *,
@@ -512,9 +617,7 @@ def run_session(  # noqa: PLR0913 - every edge injected
             write(f"{refused}\nrun the same command again once memory is free\n")
             return EXIT_LOW_MEMORY
         try:
-            samples = [
-                {**sample, "pass": n} for n in range(page.passes) for sample in run_page(page)
-            ]
+            samples = _loaded(page, run_page)
         except KeyboardInterrupt:
             done[page.id] = {"status": "interrupted", "reason": "keyboard_interrupt"}
             _save(folder, state)
@@ -592,9 +695,44 @@ def _skipped(
     return {"status": status, "risk": risk, "code": None if code is None else code.value}
 
 
-def _one(ports: Any, act: ProbeAct) -> dict[str, Any]:  # pragma: no cover - live; Any: Ports
+def _front(hwnd: int, pid: int) -> dict[str, str]:  # pragma: no cover - live
+    """Whose window is in front (`own` when its process is the probe's Chrome) and the probe
+    window's cover token (`clear` when none): closed tokens, never a name or a title."""
+    from steerai.probes.win_input import foreground_hwnd  # noqa: PLC0415
+    from steerai.probes.windows import window_cover, window_pid  # noqa: PLC0415
+    from steerai.world.cover import cover_of  # noqa: PLC0415
+
+    try:
+        front: Front = "own" if window_pid(foreground_hwnd()) == pid else "other"
+    except OSError:
+        front = "unread"
+    try:
+        cover: str = cover_of(window_cover(hwnd)) or "clear"
+    except OSError:
+        cover = "unread"
+    return {"front": front, "cover": cover}
+
+
+def _one(
+    ports: Any, act: ProbeAct, where: Callable[[], dict[str, str]]
+) -> dict[str, Any]:  # pragma: no cover - live; Any: Ports
     """One act on the live page: a fresh read, the target, the gate's rating, the act port, the
-    watch, then `measure`. An act rated above R1 is never sent."""
+    watch, then `measure`. An act rated above R1 is never sent. `where` reads the front window
+    and the cover just before the act, and again after an act that was not delivered. The
+    precondition of each act: the probe's own window is in front (`not_foreground` otherwise,
+    nothing sent); a cover the world refuses on is `covered`. Neither is a sample."""
+    from steerai.loop2.loop import WindowCovered  # noqa: PLC0415
+
+    try:
+        return _one_in_front(ports, act, where)
+    except WindowCovered:
+        return _skipped("covered")
+
+
+def _one_in_front(
+    ports: Any, act: ProbeAct, where: Callable[[], dict[str, str]]
+) -> dict[str, Any]:  # pragma: no cover - live; Any: Ports
+    """`_one` once the world allows a read."""
     from steerai.action.dispositions import Delivery  # noqa: PLC0415
     from steerai.errors import SteerError  # noqa: PLC0415
     from steerai.loop2.loop import PortInterrupted, observer_scope  # noqa: PLC0415
@@ -607,12 +745,16 @@ def _one(ports: Any, act: ProbeAct) -> dict[str, Any]:  # pragma: no cover - liv
     if sent.risk not in ("R0", "R1"):
         return _skipped("gated", sent.risk)
     before = replace(read, acted_value=ports.read_value(found))
+    seen = where()
+    if seen["front"] != "own":
+        return {**_skipped("not_foreground", sent.risk), **seen}
     try:
         result = ports.act(sent)
     except (SteerError, PortInterrupted):
-        return _skipped("error", sent.risk)
+        return {**_skipped("error", sent.risk), **seen}
     if result.delivery is Delivery.NOT_DELIVERED and not result.action.skipped:
-        return _skipped("not_sent", sent.risk, result.action.code)
+        after = {f"{k}_after": v for k, v in where().items()}
+        return {**_skipped("not_sent", sent.risk, result.action.code), **seen, **after}
     watched = ports.watch(before, sent)
     acted, scope = observer_scope(before, sent, full_hold=False)
     sample = measure(
@@ -623,7 +765,7 @@ def _one(ports: Any, act: ProbeAct) -> dict[str, Any]:  # pragma: no cover - liv
         element=found,
         read_back=result.read_back,
     )
-    return {**sample, "risk": sent.risk}
+    return {**sample, "risk": sent.risk, **seen}
 
 
 def _drive(page: ProbePage, hwnd: int, pid: int) -> list[dict[str, Any]]:  # pragma: no cover
@@ -672,12 +814,15 @@ def _drive(page: ProbePage, hwnd: int, pid: int) -> list[dict[str, Any]]:  # pra
     )
     platform = ProbePlatform()
 
+    def where() -> dict[str, str]:
+        return _front(hwnd, pid)
+
     def work() -> list[dict[str, Any]]:
         with LiveWorld(config, platform) as world:
             world.bring_to_front()
             ports = world.ports(task)
             return [
-                {"act": i, "verb": a.verb, "hazard": a.hazard, **_one(ports, a)}
+                {"act": i, "verb": a.verb, "hazard": a.hazard, **_one(ports, a, where)}
                 for i, a in enumerate(page.acts)
             ]
 
