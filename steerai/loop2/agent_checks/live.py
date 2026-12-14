@@ -6,8 +6,12 @@ What each check measures is the product's own code at the edge: UI Automation th
 `HelperProcess`, the ledger `wal.start` with DPAPI, the gate pass `consent.gate_pass`, the full
 hold `world.watch.watch`, v1's `PhysicalExecutor`. Everything it acts on it made itself: its own
 Chrome (own profile, own debugging port) on its own loopback pages, its own windows and child
-processes, temporary ledger roots. Every injected event carries this run's tag. Only counts,
-times and closed tokens leave a check; page and fixture texts stay in memory.
+processes, temporary ledger roots. Every injected event carries this run's tag, and a key or a
+click is sent only while the probe's own window is in front (checked before each send; the
+click's own hit test requires the probe's window under the point). The one input that can land
+elsewhere is the product's own raise rung, a tagged zero-distance pointer move, which activates
+nothing ([V2.154] (2), [V2.194]). Only counts, times and closed tokens leave a check; page and
+fixture texts stay in memory.
 """
 
 from __future__ import annotations

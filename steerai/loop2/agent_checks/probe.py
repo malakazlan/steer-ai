@@ -294,7 +294,8 @@ class Check:
     does: str
     """What the probe does, one line."""
     minutes: float
-    """Expected minutes: an estimate, unmeasured."""
+    """Expected minutes: from the agent's single-check smoke runs where one ran (2026-12-14),
+    else an estimate; the owner's session measures them."""
     memory_mb: int
     """The memory this check itself takes (a Chrome window, child processes): an estimate."""
     owner: str = HANDS_OFF
@@ -315,7 +316,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "P4",
         "opens its own Chrome page with key listeners and sends 40 tagged 0x0E "
         "key-ups and 10 tagged control key-ups into it",
-        1.5,
+        0.5,
         700,
     ),
     Check(
@@ -323,14 +324,14 @@ CHECKS: Final[tuple[Check, ...]] = (
         "P2",
         "starts the hook helper and stamps 100 tagged probe key-ups into its own "
         "Chrome page against the ports' clock",
-        1.5,
+        0.5,
         800,
     ),
     Check(
         "p3h",
         "P3h",
         "times the low-level hook lag of 200 tagged key-ups into its own Chrome page",
-        1.0,
+        0.5,
         700,
     ),
     Check(
@@ -338,7 +339,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "P10",
         "runs 30 scripted gate passes (no model) on its own page with a "
         "temporary DPAPI ledger and times both gaps",
-        3.0,
+        0.5,
         800,
     ),
     Check(
@@ -346,7 +347,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "P17",
         "reads patterns, raw values and their costs on its own pages, with "
         "elements removed or renamed before the read",
-        2.5,
+        0.5,
         800,
     ),
     Check(
@@ -361,14 +362,14 @@ CHECKS: Final[tuple[Check, ...]] = (
         "P9",
         "clicks a target on its own page that moved, was covered or was replaced "
         "after the snapshot",
-        2.0,
+        0.5,
         800,
     ),
     Check(
         "p13",
         "P13",
         "times page settle on every local send and content fixture, 3 runs each",
-        4.0,
+        1.5,
         800,
     ),
     Check(
@@ -376,7 +377,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "H1",
         "sends on the live send pages (honest, toast flash, popup) and "
         "records every read of the full hold",
-        5.0,
+        1.5,
         900,
     ),
     Check(
@@ -384,7 +385,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "P12",
         "times 250 write-aheads plus acting marks with DPAPI and the start scan "
         "over up to 1000 ledgers, in a temporary root",
-        6.0,
+        2.5,
         300,
     ),
     Check(
@@ -400,7 +401,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "P15",
         "starts a child under a pseudo-console, reads its console test and types "
         "into it with the hooks on",
-        1.0,
+        0.5,
         150,
     ),
     Check(
@@ -408,7 +409,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "P14",
         "opens its own console window and window, and raises its window "
         "100 times from that console",
-        2.0,
+        1.0,
         150,
         owner=HANDS_OFF + " (windows will flash)",
         ask=True,
@@ -417,7 +418,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "p14_windows_terminal",
         "P14",
         "the same from a new Windows Terminal window",
-        2.0,
+        1.0,
         300,
         owner=HANDS_OFF + " (windows will flash)",
         ask=True,
