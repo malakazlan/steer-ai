@@ -406,7 +406,7 @@ CHECKS: Final[tuple[Check, ...]] = (
         "H1",
         "on the honest send pages, after each full hold, reads the composer's raw value as the "
         "verdict does and the page's own value, both emptied by a send and holding text",
-        6.0,
+        5.0,
         900,
     ),
     Check(
