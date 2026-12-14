@@ -3,6 +3,8 @@ effect stayed on the acted element and the next target re-resolved the same. Red
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from steerai.loop2.batch import batch_continues
@@ -108,3 +110,48 @@ def test_nothing_reads_primary(classes: tuple[EffectClass, ...]) -> None:
             )
             sent.append(strikes.may_send(key, present=present))
         assert sent[0] == sent[1]
+
+
+_STEP5_CLASSES: tuple[frozenset[EffectClass], ...] = (
+    frozenset(),
+    frozenset({"none"}),
+    frozenset({"own_state"}),
+    frozenset({"own_value", "focus"}),
+    frozenset({"own_value", "content_changed"}),
+    frozenset({"revealed"}),
+    frozenset({"unknown"}),
+)
+_STEP5_TOKENS: tuple[frozenset[Token], ...] = (
+    frozenset(),
+    frozenset({"moved"}),
+    frozenset({"moved", "scrolled"}),
+    frozenset({"frame_changed"}),
+    frozenset({"title_only"}),
+    frozenset({"dismissed"}),
+    frozenset({"frame_changed", "moved"}),
+)
+_STEP5_UNREAD: tuple[frozenset[Unread], ...] = (frozenset(), frozenset({"caps"}))
+
+
+def test_steps_3_to_5_batch_rule_is_unchanged() -> None:
+    """R10 (step 6 §4): `batch_continues`, which the runner calls at steps 3, 4 and 5, keeps the
+    step 3 truth table on every combination, and no product module calls the step 6 rule."""
+    own = frozenset({"own_state", "own_value", "focus"})
+    for classes in _STEP5_CLASSES:
+        for tokens in _STEP5_TOKENS:
+            for unread in _STEP5_UNREAD:
+                for verified in (True, False):
+                    for same in (True, False):
+                        effect = report(*classes, tokens=list(tokens), unread=list(unread))
+                        quiet = same and not unread and tokens <= {"moved", "scrolled"}
+                        expected = quiet and (
+                            verified if classes == frozenset({"none"}) else classes <= own
+                        )
+                        got = batch_continues(effect, verified_type=verified, same_target=same)
+                        assert got is expected, (classes, tokens, unread, verified, same)
+    package = Path(__file__).resolve().parents[2] / "steerai"
+    callers = sorted(
+        p.name for p in package.rglob("*.py") if "batch_continues_s6" in p.read_text("utf-8")
+    )
+    assert callers == ["batch.py"]
+    assert "batch_continues(report" in (package / "loop2" / "runner.py").read_text("utf-8")
