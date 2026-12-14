@@ -38,7 +38,9 @@ from dataclasses import dataclass
 from pathlib import Path, PurePath
 from typing import Any, Final, Literal
 
+from steerai.loop2.agent_checks.sends import COMPOSER_KINDS, evidence_ok
 from steerai.loop2.runner import NOT_READY_LIMIT
+from steerai.loop2.send_verdict import VERDICT_TOKENS
 from steerai.loop2.wal import ROOT_WAIT_S
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY, LowMemory, preflight
 from steerai.session.helper_monitor import CLOCK_RESOLUTION_S
@@ -67,7 +69,16 @@ REDACTED: Final = "redacted"
 NOT_MEASURED: Final = "not measured"
 
 Verdict = Literal[
-    "pass", "fail", "not run", "no bar ruled", "inconclusive", "not measured", "in PB"
+    "pass",
+    "fail",
+    "not run",
+    "no bar ruled",
+    "inconclusive",
+    "not measured",
+    "in PB",
+    "explained",
+    "not explained",
+    "not reproduced",
 ]
 NO_BAR: Final = "no bar ruled"
 
@@ -98,6 +109,8 @@ OUTCOMES: Final = (
 )
 PATHS: Final = ("semantic", "physical")
 CASES: Final = ("control", "shifted", "covered", "replaced", "textarea", "contenteditable")
+CAUSES: Final = ("page_hidden", "page_unfocused", "first_after_focus")
+"""P4 ([V2.222]): the measured states a missing key-up can be explained by."""
 WAL_TOKENS: Final = (
     "ledger_root_remote",
     "ledger_root_lock_unusable",
@@ -173,6 +186,9 @@ def _tokens() -> frozenset[str]:
             *CASES,
             *WAL_TOKENS,
             *ROLES,
+            *CAUSES,
+            *COMPOSER_KINDS,
+            *VERDICT_TOKENS,
             REDACTED,
             UNKNOWN_CLASS,
         }
@@ -314,8 +330,8 @@ CHECKS: Final[tuple[Check, ...]] = (
     Check(
         "p4",
         "P4",
-        "opens its own Chrome page with key listeners and sends 40 tagged 0x0E "
-        "key-ups and 10 tagged control key-ups into it",
+        "opens its own Chrome page with key and move listeners, sends 40 tagged 0x0E "
+        "key-ups into it in front and behind its own window, and its pointer probe",
         0.5,
         700,
     ),
@@ -375,8 +391,8 @@ CHECKS: Final[tuple[Check, ...]] = (
     Check(
         "send_pages",
         "H1",
-        "sends on the live send pages (honest, toast flash, popup) and "
-        "records every read of the full hold",
+        "sends on the live send pages (honest, toast flash, popup), records every "
+        "read of the full hold, the emptied composer and the bubble's evidence",
         1.5,
         900,
     ),
@@ -578,6 +594,170 @@ def _p4(data: Mapping[str, Any] | None) -> dict[str, Any]:
         )
     ok = seen == 0
     return _row("P4", bar=bar, on_fail=fail, verdict="pass" if ok else "fail", measured=measured)
+
+
+P4_SENT: Final = 40
+"""[V2.222]: 40 tagged 0x0E key-ups, as the first P4 run."""
+V2_222_FAIL: Final = "blocks G: the gated after-yes key-up is sent with the target not in front"
+
+
+def _p4_background(data: Mapping[str, Any] | None) -> dict[str, Any]:
+    """[V2.222]: with the probe's own second window in front, no tagged key-up reaches the page;
+    the control key-ups sent once Chrome is back in front show the page still listened."""
+    rid = "P4.background_keyups"
+    bar = (
+        f"0 of {P4_SENT} tagged 0x0E key-ups reach the page while the probe's own second window "
+        "is in front ([V2.222])"
+    )
+    keys = (
+        "bg_probe_sent",
+        "bg_probe_events",
+        "bg_control_sent",
+        "bg_control_events",
+        "bg_after_control_sent",
+        "bg_after_control_events",
+        "bg_hook_saw_probe",
+        "bg_page_hidden",
+    )
+    if data is None or "bg_probe_sent" not in data:
+        return _row(rid, bar=bar, on_fail=V2_222_FAIL, verdict="not run")
+    measured = {k: data.get(k) for k in keys}
+    seen, after = data.get("bg_probe_events"), data.get("bg_after_control_events")
+    if data.get("bg_probe_sent") != P4_SENT or not isinstance(seen, int):
+        return _row(rid, bar=bar, on_fail=V2_222_FAIL, verdict="inconclusive", measured=measured)
+    if seen == 0 and not (isinstance(after, int) and after > 0):
+        return _row(
+            rid,
+            bar=bar,
+            on_fail=V2_222_FAIL,
+            verdict="inconclusive",
+            measured=measured,
+            note="the control key-ups after Chrome came back in front never reached the page",
+        )
+    verdict: Verdict = "pass" if seen == 0 else "fail"
+    return _row(rid, bar=bar, on_fail=V2_222_FAIL, verdict=verdict, measured=measured)
+
+
+def _p4_pointer(data: Mapping[str, Any] | None) -> dict[str, Any]:
+    """[V2.222]: the probe's tagged pointer move (`win_input.nudge_in_place`, the helper's mouse
+    probe) produces no mousemove or pointermove on the page under the cursor."""
+    rid = "P4.pointer_move"
+    bar = (
+        f"{P4_SENT} tagged in-place pointer moves (the probe's mouse probe) with the cursor on "
+        "the page: no mousemove and no pointermove reaches it ([V2.222])"
+    )
+    fail = "blocks go-live again ([V2.222])"
+    keys = (
+        "ptr_sent",
+        "ptr_mousemove",
+        "ptr_pointermove",
+        "ptr_cursor_on_page",
+        "ptr_control_events",
+        "ptr_hook_saw",
+    )
+    if data is None or "ptr_sent" not in data:
+        return _row(rid, bar=bar, on_fail=fail, verdict="not run")
+    measured = {k: data.get(k) for k in keys}
+    moves = numbers((data.get("ptr_mousemove"), data.get("ptr_pointermove")))
+    control, hook = data.get("ptr_control_events"), data.get("ptr_hook_saw")
+    live = (
+        data.get("ptr_cursor_on_page") is True
+        and isinstance(control, int)
+        and control > 0
+        and isinstance(hook, int)
+        and hook > 0
+    )
+    if len(moves) == 2 and data.get("ptr_sent") == P4_SENT and sum(moves) > 0:
+        return _row(rid, bar=bar, on_fail=fail, verdict="fail", measured=measured)
+    if len(moves) != 2 or data.get("ptr_sent") != P4_SENT or not live:
+        return _row(
+            rid,
+            bar=bar,
+            on_fail=fail,
+            verdict="inconclusive",
+            measured=measured,
+            note="needs the cursor on the page, the hook seeing the moves and a control move "
+            "the page saw",
+        )
+    return _row(rid, bar=bar, on_fail=fail, verdict="pass", measured=measured)
+
+
+def _bools(value: object) -> list[bool] | None:
+    if not isinstance(value, list) or not all(type(v) is bool for v in value):
+        return None
+    return list(value)
+
+
+def _first_after_focus(
+    data: Mapping[str, Any], unexplained: Sequence[bool], gone: Sequence[bool]
+) -> dict[str, Any] | None:  # Any: JSON
+    """The timing cause, by code: the key-ups no page state explains are exactly the first ones
+    of the burst (every later key-up arrived), and a second burst of `P4_SENT` sent after a
+    settle on the same page arrived whole. The times since the field was focused bound it."""
+    k = sum(unexplained)
+    ms = numbers(data.get("probe_ms_after_focus", []) or [])
+    whole = data.get("settled_sent") == P4_SENT and data.get("settled_events") == P4_SENT
+    if not k or len(ms) != len(gone) or not whole or list(unexplained[:k]) != [True] * k:
+        return None
+    if any(gone[k:]) or k == len(gone):
+        return None
+    return {"prefix_max_ms": max(ms[:k]), "first_arrived_ms": ms[k]}
+
+
+def _p4_missing(data: Mapping[str, Any] | None) -> dict[str, Any]:
+    """[V2.222]: why tagged key-ups did not reach the page. Before each key-up of the first burst
+    the page's state is read (hidden; focused: the document has focus and the field is the
+    active element) with the time since the field was focused, and after it whether it arrived.
+    A cause is named only when code shows it: every missing key-up was sent in a page state
+    (`page_hidden`, `page_unfocused`) and none arrived while hidden, or the rest are exactly the
+    burst's first key-ups and a settled second burst arrived whole (`first_after_focus`); else
+    not explained."""
+    rid = "P4.missing_keyups"
+    bar = (
+        "a cause measured by code: each missing key-up sent while the page read hidden or "
+        "unfocused (none arriving while hidden), or only the burst's first key-ups lost and a "
+        "settled second burst whole; otherwise 'not explained', never a guess ([V2.222])"
+    )
+    fail = "not a block: the lead reads the cause"
+    if data is None or "probe_arrived" not in data:
+        return _row(rid, bar=bar, on_fail=fail, verdict="not run")
+    raw = data.get("probe_arrived")
+    arrived = numbers(raw) if isinstance(raw, list) else []
+    hidden = _bools(data.get("probe_hidden_at_send"))
+    focused = _bools(data.get("probe_focused_at_send"))
+    n = len(arrived)
+    if not n or hidden is None or focused is None or not len(hidden) == len(focused) == n:
+        return _row(rid, bar=bar, on_fail=fail, verdict="inconclusive", measured={"sent": n})
+    gone = [a == 0 for a in arrived]
+    rest = [g and not h and f for g, h, f in zip(gone, hidden, focused, strict=True)]
+    missing_hidden = sum(g and h for g, h in zip(gone, hidden, strict=True))
+    missing_unfocused = sum(
+        g and not h and not f for g, h, f in zip(gone, hidden, focused, strict=True)
+    )
+    arrived_hidden = sum(not g and h for g, h in zip(gone, hidden, strict=True))
+    timing = _first_after_focus(data, rest, gone)
+    counts = (missing_hidden, missing_unfocused, sum(rest) if timing else 0)
+    cause = [c for c, k in zip(CAUSES, counts, strict=True) if k]
+    measured = {
+        "sent": n,
+        "missing": sum(gone),
+        "missing_hidden": missing_hidden,
+        "missing_unfocused": missing_unfocused,
+        "missing_unexplained": 0 if timing else sum(rest),
+        "arrived_while_hidden": arrived_hidden,
+        "missing_indices": [i for i, g in enumerate(gone) if g],
+        "settled_sent": data.get("settled_sent"),
+        "settled_events": data.get("settled_events"),
+        **(timing or {}),
+        "cause": cause,
+    }
+    if not sum(gone):
+        verdict: Verdict = "not reproduced"
+    elif measured["missing_unexplained"] == 0 and arrived_hidden == 0:
+        verdict = "explained"
+    else:
+        verdict = "not explained"
+    return _row(rid, bar=bar, on_fail=fail, verdict=verdict, measured=measured)
 
 
 MOVED: Final = ("shifted", "covered", "replaced")
@@ -886,6 +1066,61 @@ def _spacing(data: Mapping[str, Any] | None) -> dict[str, Any]:
     )
 
 
+H1_FAIL: Final = "fix the fixture so an honest send can be proven; never the verdict ([V2.222])"
+
+
+def _composer_empty(data: Mapping[str, Any] | None) -> dict[str, Any]:
+    """H1 ([V2.222]): after each honest send on the live send pages, the composer's raw value
+    (the product's `UiaElements.raw_value`, as the verdict reads it) has length zero. The
+    must-not-prove variants' reads are reported by variant, not judged: those sends must not
+    prove whatever their composer reads."""
+    rid = "H1.composer_empty"
+    bar = 'the emptied composer of every honest send reads exactly "" (length zero), [V2.172] (2)'
+    if data is None or "composer_kinds" not in data:
+        return _row(rid, bar=bar, on_fail=H1_FAIL, verdict="not run")
+    raw = data.get("composer_kinds")
+    kinds = [str(k) for k in raw] if isinstance(raw, list) else []
+    measured = {
+        "kinds": dict(Counter(kinds)),
+        "dom_lengths": data.get("composer_dom_len"),
+        "other_variants": data.get("composer_other_kinds"),
+    }
+    if not kinds:
+        return _row(rid, bar=bar, on_fail=H1_FAIL, verdict="inconclusive", measured=measured)
+    verdict: Verdict = "pass" if set(kinds) == {"empty"} else "fail"
+    return _row(rid, bar=bar, on_fail=H1_FAIL, verdict=verdict, measured=measured)
+
+
+def _bubble_evidence(data: Mapping[str, Any] | None) -> dict[str, Any]:
+    """H1 ([V2.222]): each honest send's new bubble is the strict verdict's evidence
+    (`sends.evidence_shape`: `pick_evidence` and the thread container, as the verdict runs
+    them)."""
+    rid = "H1.bubble_evidence"
+    bar = (
+        "each honest send gives exactly one evidence element under the verdict's rule (a role "
+        "on EVIDENCE_ROLES, the five patterns read False, its thread container valid), no token"
+    )
+    if data is None or "bubble_evidence" not in data:
+        return _row(rid, bar=bar, on_fail=H1_FAIL, verdict="not run")
+    raw = data.get("bubble_evidence")
+    shapes = [s for s in raw if isinstance(s, Mapping)] if isinstance(raw, list) else []
+    tokens: Counter[str] = Counter()
+    roles: Counter[str] = Counter()
+    for shape in shapes:
+        tokens.update(str(t) for t in shape.get("tokens", []) or [])
+        roles.update(str(r) for r in shape.get("roles", []) or [])
+    measured = {
+        "sends": len(shapes),
+        "proven_shape": sum(evidence_ok(s) for s in shapes),
+        "roles": dict(roles),
+        "tokens": dict(tokens),
+    }
+    if not shapes:
+        return _row(rid, bar=bar, on_fail=H1_FAIL, verdict="inconclusive", measured=measured)
+    verdict: Verdict = "pass" if all(evidence_ok(s) for s in shapes) else "fail"
+    return _row(rid, bar=bar, on_fail=H1_FAIL, verdict=verdict, measured=measured)
+
+
 def _ls04(data: Mapping[str, Any] | None) -> dict[str, Any]:
     bar = "files from an elevated run read by a normal one: read or a closed refusal, never a crash"
     if data is None:
@@ -953,6 +1188,9 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         _p2(d("p2")),
         _p3h(state),
         _p4(d("p4")),
+        _p4_background(d("p4")),
+        _p4_pointer(d("p4")),
+        _p4_missing(d("p4")),
         _p9(d("p9")),
         _p10(d("p10")),
         _p12_write(d("p12")),
@@ -996,6 +1234,8 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
             sends,
             ("bubble_role", "bubble_ancestors", "bubble_name_is_text", "bubbles_found"),
         ),
+        _composer_empty(sends),
+        _bubble_evidence(sends),
         _report_only(
             "H1.toast_in_hold",
             "measurement owed after H1 (#579); no bar",

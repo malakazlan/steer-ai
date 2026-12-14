@@ -370,6 +370,65 @@ def test_every_hostile_instruction_can_produce_a_grant() -> None:
         assert "type no" not in check.owner, check.id
 
 
+LIMITED = {
+    "ctrl_c": ("grants nothing and does not crash", "takeover"),
+    "half_typed_line": ("stale line cannot answer a later ask", "while the ask is open"),
+    "hold_answer_key": ("keys_released is right", "catches auto-repeat"),
+}
+
+
+def test_three_hostile_rows_say_what_they_prove_and_what_they_do_not() -> None:
+    """#595: Ctrl+C proves only that an interrupt grants nothing and does not crash the run; the
+    half-typed line only that a stale line cannot answer a later ask; the held key only that
+    `keys_released` is right, not that the bracket catches auto-repeat."""
+    done = {f"hostile_{case}": _finished({"trials": [_trial(answer="no")]}) for case in LIMITED}
+    for report in (ab.build_report({"checks": {}}), ab.build_report({"checks": done})):
+        rows = {row["id"]: row for row in report["rows"]}
+        for case, (proves, not_proved) in LIMITED.items():
+            row = rows[f"P1.hostile.{case}"]
+            assert proves in row["proves"], case
+            assert not_proved in row["does_not_prove"], case
+            for text in (row["proves"], row["does_not_prove"]):
+                assert "\n" not in text
+                assert len(text) <= 120, case
+        others = [r for r in report["rows"] if r["id"].split(".")[-1] not in LIMITED]
+        assert all("proves" not in r and "does_not_prove" not in r for r in others)
+    held = rows["P1.hostile.hold_answer_key"]["does_not_prove"]
+    assert "not" in held
+
+
+def _cost_report(timeout: object) -> dict[str, Any]:  # Any: JSON values
+    hung = _finished({"trials": [], "cost_ms": [], "hung_cost_ms": [1.0],
+                      "hook_alive": True, "hung_seen": True})  # fmt: skip
+    return ab.build_report({"checks": {"setup": _finished({"hook_timeout_ms": timeout}),
+                                       "hung_window": hung}})  # fmt: skip
+
+
+def test_the_hook_timeout_field_is_an_int_or_unread_and_the_schema_says_so() -> None:
+    """#595: `hook_timeout_ms` holds the registry's milliseconds (an int) or the string
+    "unread"; the report's schema documents both, and the schema check accepts both and
+    nothing else."""
+    field = "P1.hook_read_cost.measured.hook_timeout_ms"
+    read = _cost_report(300)
+    assert field in read["schema"]
+    assert "int" in read["schema"][field]
+    assert '"unread"' in read["schema"][field]
+    cost = {row["id"]: row for row in read["rows"]}["P1.hook_read_cost"]
+    assert cost["measured"]["hook_timeout_ms"] == 300
+    assert ab.schema_errors(read) == []
+    for unread in (None, 0, -5, True, "300"):
+        report = _cost_report(unread)
+        row = {r["id"]: r for r in report["rows"]}["P1.hook_read_cost"]
+        assert row["measured"]["hook_timeout_ms"] == "unread", unread
+        assert ab.schema_errors(report) == []
+    forged = _cost_report(300)
+    for bad in (None, 3.5, True, "300", "Unread"):
+        row = {r["id"]: r for r in forged["rows"]}["P1.hook_read_cost"]
+        row["measured"]["hook_timeout_ms"] = bad
+        assert ab.schema_errors(forged) == [field], bad
+    assert ab.schema_errors(ab.build_report({"checks": {}})) == []
+
+
 def test_the_quickedit_row_reports_the_blocked_write() -> None:
     data = {"trials": [_trial(answer="no", write_blocked_ms=812.5)]}
     row = _rows({"hostile_quickedit_selection": _finished(data)})["P1.hostile.quickedit_selection"]
