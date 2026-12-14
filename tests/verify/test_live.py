@@ -26,7 +26,7 @@ from steerai.verify.strength import Params, strength, template_for
 from steerai.verify.t1 import label_of_record, verify
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot, WorldModel
-from tests._window_state import note_failed_look
+from tests._window_state import front_state, note_failed_look
 
 pytestmark = pytest.mark.windows
 PAGE = Path(__file__).resolve().parents[2] / "steerai" / "probes" / "pages" / "inbox.html"
@@ -47,7 +47,9 @@ def _observe_until_exposed(model: WorldModel, hwnd: int, *, max_s: float = 25.0)
         if any(e.role == "Edit" and e.name == "Message" for e in snapshot.elements):
             return snapshot
         if time.monotonic() >= deadline:
-            raise AssertionError(f"composer never exposed; {snapshot.node_count} nodes")
+            raise AssertionError(
+                f"composer never exposed; {snapshot.node_count} nodes; {front_state(hwnd)}"
+            )
         time.sleep(0.5)
 
 

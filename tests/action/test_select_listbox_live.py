@@ -34,6 +34,7 @@ from steerai.probes.uia_snapshot import UiaClient
 from steerai.probes.win_input import acquire_foreground
 from steerai.probes.windows import wait_window_for_pid
 from steerai.world.model import Snapshot, WorldModel
+from tests._window_state import front_state
 
 pytestmark = pytest.mark.windows
 CITIES = (
@@ -110,7 +111,8 @@ def _ready(model: WorldModel, hwnd: int, max_s: float = 25.0) -> Snapshot:
                 f"{role} {name!r}" for role, name in shown if role in ("List", "ListItem")
             )
             raise AssertionError(
-                f"lists and options never exposed; {snapshot.node_count} nodes, {seen}"
+                f"lists and options never exposed; {snapshot.node_count} nodes, {seen}; "
+                f"{front_state(hwnd)}"
             )
         time.sleep(0.5)
 

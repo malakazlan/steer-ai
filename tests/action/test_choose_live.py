@@ -32,6 +32,7 @@ from steerai.probes.win_input import acquire_foreground, foreground_hwnd
 from steerai.probes.windows import get_window_rect, wait_window_for_pid
 from steerai.verify.predicates import TitleMatches
 from steerai.world.model import Snapshot, WorldModel
+from tests._window_state import front_state
 
 pytestmark = pytest.mark.windows
 PAGE = """<!doctype html><title>Choose page</title>
@@ -75,7 +76,9 @@ def _ready(model: WorldModel, hwnd: int, max_s: float = 25.0) -> Snapshot:
         if {(e.role, e.name) for e in snapshot.elements} >= WIDGETS:
             return snapshot
         if time.monotonic() >= deadline:
-            raise AssertionError(f"the choosers were never exposed; {snapshot.node_count} nodes")
+            raise AssertionError(
+                f"the choosers were never exposed; {snapshot.node_count} nodes; {front_state(hwnd)}"
+            )
         time.sleep(0.5)
 
 

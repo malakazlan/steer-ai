@@ -26,7 +26,7 @@ from steerai.probes.win_input import acquire_foreground
 from steerai.probes.windows import wait_window_for_pid
 from steerai.verify.predicates import Appeared, Within
 from steerai.world.model import Snapshot, WorldModel
-from tests._window_state import note_failed_look
+from tests._window_state import front_state, note_failed_look
 
 pytestmark = pytest.mark.windows
 PAGE = Path(__file__).resolve().parents[2] / "steerai" / "probes" / "pages" / "inbox.html"
@@ -57,7 +57,7 @@ def _observe_until_exposed(model: WorldModel, hwnd: int, *, max_s: float = 25.0)
             roles = sorted({e.role for e in snapshot.elements})
             raise AssertionError(
                 f"composer never exposed; {snapshot.node_count} nodes, title {snapshot.title!r}, "
-                f"stable {snapshot.stable}, roles {roles}"
+                f"stable {snapshot.stable}, roles {roles}; {front_state(hwnd)}"
             )
         time.sleep(0.5)
 
