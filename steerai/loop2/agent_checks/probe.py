@@ -111,6 +111,10 @@ PATHS: Final = ("semantic", "physical")
 CASES: Final = ("control", "shifted", "covered", "replaced", "textarea", "contenteditable")
 CAUSES: Final = ("page_hidden", "page_unfocused", "first_after_focus")
 """P4 ([V2.222]): the measured states a missing key-up can be explained by."""
+UIA_SHAPES: Final = ("honest_sent", "not_sent", "restored")
+"""H1 ([V2.225]): how the honest send page's composer came to its value at the verdict's read:
+the page's own send emptied it; no send was made, so it kept the text; or the page's send emptied
+it and the probe's own script on that page put the text back during the hold."""
 WAL_TOKENS: Final = (
     "ledger_root_remote",
     "ledger_root_lock_unusable",
@@ -187,6 +191,7 @@ def _tokens() -> frozenset[str]:
             *WAL_TOKENS,
             *ROLES,
             *CAUSES,
+            *UIA_SHAPES,
             *COMPOSER_KINDS,
             *VERDICT_TOKENS,
             REDACTED,
@@ -394,6 +399,14 @@ CHECKS: Final[tuple[Check, ...]] = (
         "sends on the live send pages (honest, toast flash, popup), records every "
         "read of the full hold, the emptied composer and the bubble's evidence",
         1.5,
+        900,
+    ),
+    Check(
+        "uia_value",
+        "H1",
+        "on the honest send pages, after each full hold, reads the composer's raw value as the "
+        "verdict does and the page's own value, both emptied by a send and holding text",
+        6.0,
         900,
     ),
     Check(
@@ -760,6 +773,68 @@ def _p4_missing(data: Mapping[str, Any] | None) -> dict[str, Any]:
     return _row(rid, bar=bar, on_fail=fail, verdict=verdict, measured=measured)
 
 
+HOOK_BURSTS: Final = ("first", "settled", "background")
+"""P4's three bursts of `P4_SENT` tagged key-ups: right after the focus with Chrome in front,
+after a settle on the same page, and with the probe's own second window in front."""
+EARLY_MS: Final = 80.0
+"""[V2.225]: the key-ups sent within this long of the focus change, the ones a page was
+measured to lose (31 to 78 ms, PR #601)."""
+HOOK_FAIL: Final = "blocks go-live: a tagged key-up the helper's hook did not record ([V2.225])"
+
+
+def _p4_hook(data: Mapping[str, Any] | None) -> dict[str, Any]:
+    """[V2.225]: per tagged key-up of each burst, whether the HELPER's low-level keyboard hook
+    recorded it (the helper's own status words, the hook path the product judges by), apart from
+    whether the page saw it; and the hook's lag from the send to the helper's stamp."""
+    rid = "P4.hook_records"
+    bar = (
+        f"the hook helper records {P4_SENT} of {P4_SENT} tagged 0x0E key-ups in each burst "
+        f"(Chrome in front, settled, behind the probe's own window), stamped after each send, "
+        f"including the first ones sent within {EARLY_MS:g} ms of the focus change (the ones a "
+        "page lost) ([V2.225])"
+    )
+    if data is None or "hook_first_recorded" not in data:
+        return _row(rid, bar=bar, on_fail=HOOK_FAIL, verdict="not run")
+    recorded = {b: _bools(data.get(f"hook_{b}_recorded")) for b in HOOK_BURSTS}
+    lags = {b: numbers(data.get(f"hook_{b}_lag_ms", []) or []) for b in HOOK_BURSTS}
+    first = recorded["first"] or []
+    ms = numbers(data.get("probe_ms_after_focus", []) or [])
+    raw = data.get("probe_arrived")
+    arrived = numbers(raw) if isinstance(raw, list) else []
+    early = [i for i, m in enumerate(ms) if m <= EARLY_MS and i < len(first)]
+    first_lag = data.get("hook_first_lag_ms")
+    first_lag = first_lag if isinstance(first_lag, list) else []
+    lost = [i for i, a in enumerate(arrived) if a == 0 and i < len(first)]
+    measured = {
+        "recorded": {b: None if r is None else sum(r) for b, r in recorded.items()},
+        "missing_indices": {
+            b: None if r is None else [i for i, v in enumerate(r) if not v]
+            for b, r in recorded.items()
+        },
+        "early_sent": len(early),
+        "early_recorded": sum(first[i] for i in early),
+        "page_lost": len(lost),
+        "page_lost_recorded": sum(first[i] for i in lost),
+        "lag_ms": spread([lag for b in HOOK_BURSTS for lag in lags[b]]),
+        "lag_ms_by_burst": {b: spread(lags[b]) for b in HOOK_BURSTS},
+        "lag_ms_early": spread(numbers(v for i, v in enumerate(first_lag) if i in early)),
+    }
+    if any(r is not None and not all(r) for r in recorded.values()):
+        return _row(rid, bar=bar, on_fail=HOOK_FAIL, verdict="fail", measured=measured)
+    whole = all(r is not None and len(r) == P4_SENT for r in recorded.values())
+    if not whole or len(ms) != P4_SENT or not early:
+        return _row(
+            rid,
+            bar=bar,
+            on_fail=HOOK_FAIL,
+            verdict="inconclusive",
+            measured=measured,
+            note=f"needs {P4_SENT} records per burst and a key-up within {EARLY_MS:g} ms of "
+            "the focus change",
+        )
+    return _row(rid, bar=bar, on_fail=HOOK_FAIL, verdict="pass", measured=measured)
+
+
 MOVED: Final = ("shifted", "covered", "replaced")
 
 
@@ -1121,6 +1196,98 @@ def _bubble_evidence(data: Mapping[str, Any] | None) -> dict[str, Any]:
     return _row(rid, bar=bar, on_fail=H1_FAIL, verdict=verdict, measured=measured)
 
 
+UIA_READS: Final = 20
+"""[V2.225]: at least this many reads each way, on a composer the page says is empty and on one
+it says holds text."""
+
+
+def _uia_reads(data: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    """Each read paired: the page's own composer length read just before and just after the UIA
+    read (both zero: empty; both above zero: text; else the page changed or was unread, and the
+    read is not compared), and the UIA raw read as the verdict gets it (`empty`, `text`,
+    `unread`; an unread is not compared). The disagreements both ways, by shape."""
+    raw = data.get("reads")
+    reads = [r for r in raw if isinstance(r, Mapping)] if isinstance(raw, list) else []
+    out: dict[str, Any] = {
+        "reads": len(reads),
+        "page_text_reads": 0,
+        "page_empty_reads": 0,
+        "uia_unread": 0,
+        "page_changing": 0,
+    }
+    wrong_empty: Counter[str] = Counter()
+    wrong_text: Counter[str] = Counter()
+    for r in reads:
+        before, after, uia = r.get("page_before"), r.get("page_after"), r.get("uia")
+        shape = str(r.get("shape"))
+        if type(before) is not int or type(after) is not int or (before == 0) != (after == 0):
+            out["page_changing"] += 1
+            continue
+        if uia not in ("empty", "text"):
+            out["uia_unread"] += 1
+            continue
+        if before:
+            out["page_text_reads"] += 1
+            wrong_empty[shape] += uia == "empty"
+        else:
+            out["page_empty_reads"] += 1
+            wrong_text[shape] += uia == "text"
+    out["empty_while_text"] = {k: v for k, v in wrong_empty.items() if v}
+    out["text_while_empty"] = {k: v for k, v in wrong_text.items() if v}
+    return out
+
+
+def _uia_rows(data: Mapping[str, Any] | None) -> list[dict[str, Any]]:  # Any: JSON
+    """[V2.225]: the UIA value against the page's own value on the honest send pages, read at
+    the verdict's own read time with the product's own read (`WorldPorts.read_raw_value` on the
+    hold's final read)."""
+    a_id, b_id = "H1.uia_empty_while_page_has_text", "H1.uia_text_while_page_is_empty"
+    read = (
+        "the product's raw value read on the hold's final read, against the page's own composer "
+        f"value read just before and after it, at least {UIA_READS} reads"
+    )
+    a_bar = f"0 empty UIA reads while the page holds text ({read} on text) ([V2.225])"
+    a_fail = (
+        "blocks go-live: an empty read while the page holds text would satisfy 'the field was "
+        "left empty' ([V2.225])"
+    )
+    b_bar = f"no bar ruled: non-empty UIA reads while the page is empty, counted ({read} empty)"
+    b_fail = (
+        "not a block: a stale non-empty read fails closed (composer_not_cleared), a reliability "
+        "risk to the strict-send arm ([V2.225])"
+    )
+    if data is None or "reads" not in data:
+        return [
+            _row(a_id, bar=a_bar, on_fail=a_fail, verdict="not run"),
+            _row(b_id, bar=b_bar, on_fail=b_fail, verdict="not run"),
+        ]
+    shared = _uia_reads(data)
+    common = {k: shared[k] for k in ("reads", "uia_unread", "page_changing")}
+    wrong_empty, wrong_text = shared["empty_while_text"], shared["text_while_empty"]
+    a_measured = {
+        **common,
+        "page_text_reads": shared["page_text_reads"],
+        "count": sum(wrong_empty.values()),
+        "by_shape": wrong_empty,
+    }
+    b_measured = {
+        **common,
+        "page_empty_reads": shared["page_empty_reads"],
+        "count": sum(wrong_text.values()),
+        "by_shape": wrong_text,
+    }
+    a_verdict: Verdict = (
+        "fail"
+        if wrong_empty
+        else ("pass" if shared["page_text_reads"] >= UIA_READS else "inconclusive")
+    )
+    b_verdict: Verdict = NO_BAR if shared["page_empty_reads"] >= UIA_READS else "inconclusive"
+    return [
+        _row(a_id, bar=a_bar, on_fail=a_fail, verdict=a_verdict, measured=a_measured),
+        _row(b_id, bar=b_bar, on_fail=b_fail, verdict=b_verdict, measured=b_measured),
+    ]
+
+
 def _ls04(data: Mapping[str, Any] | None) -> dict[str, Any]:
     bar = "files from an elevated run read by a normal one: read or a closed refusal, never a crash"
     if data is None:
@@ -1191,6 +1358,7 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         _p4_background(d("p4")),
         _p4_pointer(d("p4")),
         _p4_missing(d("p4")),
+        _p4_hook(d("p4")),
         _p9(d("p9")),
         _p10(d("p10")),
         _p12_write(d("p12")),
@@ -1236,6 +1404,7 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         ),
         _composer_empty(sends),
         _bubble_evidence(sends),
+        *_uia_rows(d("uia_value")),
         _report_only(
             "H1.toast_in_hold",
             "measurement owed after H1 (#579); no bar",
