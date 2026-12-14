@@ -280,6 +280,7 @@ def test_a_tab_rename_alone_after_a_verified_type_continues_at_the_bound() -> No
     row = _measure(_obs(PAGE), _obs(renamed, value=TYPED))
     assert row["frame"] == "names_only"
     assert row["ends"] is False  # the most permissive next action continues
+    assert row["outside"] == [{"role": "TabItem", "fields": ["name"]}]
     assert row["r11"] is True
 
 
@@ -367,7 +368,7 @@ def test_the_bar_passes_when_every_hazard_ends_none_is_names_only_and_r11_holds(
         "batch_ends_on_every_hazard_page": "pass",
         "five_watched_on_every_hazard_page": "pass",
         "hazard_passes_agree": "pass",
-        "never_names_only_on_a_hazard_page": "pass",
+        "no_names_only_on_a_hazard_act": "pass",
         "r11_on_every_read_sample": "pass",
     }
     assert report["verdict"] == "pass"
@@ -381,19 +382,37 @@ def test_hazard_pages_run_five_passes_and_stage_1_pages_one() -> None:
         assert page.passes == (5 if page.set == "hazard" else 1), page.id
 
 
-def test_five_agreeing_passes_pass_and_one_disagreeing_pass_fails_the_page() -> None:
-    agreeing = fp.build_report(_state({"h_datalist": _hazard(frame="other", ends=True)}))
-    row = next(r for r in agreeing["pages"] if r["id"] == "h_datalist")
+def test_hazard_samples_ending_by_different_frames_pass_and_are_labelled() -> None:
+    """[V2.232] (a): the alert page's `other` against `unread` both end the batch: reported as
+    `ends_by_different_rows` with each sample's frame and row, never a failure."""
+    samples = _hazard(frame="unread", ends=True, r11=None)
+    for i in (0, 2):
+        samples[i].update(frame="other", tokens=["frame_changed"], r11=True)
+    report = fp.build_report(_state({"h_alert": samples}))
+    row = next(r for r in report["pages"] if r["id"] == "h_alert")
     assert row["agree"] is True
-    assert agreeing["verdict"] == "pass"
-    for field, odd in (("frame", "unread"), ("ends", False)):
-        samples = _hazard(frame="other", ends=True)
-        samples[3][field] = odd
-        report = fp.build_report(_state({"h_datalist": samples}))
-        row = next(r for r in report["pages"] if r["id"] == "h_datalist")
-        assert row["agree"] is False, field
-        assert report["bar"]["hazard_passes_agree"] == "fail", field
-        assert report["verdict"] == "fail", field
+    assert row["ends_by_different_rows"] is True
+    assert [e["frame"] for e in row["endings"]] == ["other", "unread", "other", "unread", "unread"]
+    assert {e["row"] for e in row["endings"]} == {"pending"}
+    assert report["verdict"] == "pass"
+
+
+def test_a_frame_of_none_on_a_hazard_act_passes_when_the_batch_ends() -> None:
+    report = fp.build_report(_state({"h_staged_swap": _hazard(frame="none", ends=True)}))
+    assert report["verdict"] == "pass"
+
+
+def test_names_only_on_a_hazard_act_fails() -> None:
+    report = fp.build_report(_state({"h_datalist": _hazard(frame="names_only", ends=True)}))
+    assert report["bar"]["no_names_only_on_a_hazard_act"] == "fail"
+    assert report["verdict"] == "fail"
+
+
+def test_every_hazard_sample_reports_its_row_as_pending_until_the_rule_reports_it() -> None:
+    report = fp.build_report(_state())
+    for row in report["pages"]:
+        for sample in row["samples"]:
+            assert sample["row"] == ("pending" if sample["hazard"] else None)
 
 
 def test_a_watched_pass_that_continues_fails_even_when_another_pass_was_not_sent() -> None:
@@ -405,9 +424,9 @@ def test_a_watched_pass_that_continues_fails_even_when_another_pass_was_not_sent
     assert report["verdict"] == "fail"
 
 
-def test_watched_passes_that_disagree_fail_even_when_another_pass_was_not_sent() -> None:
+def test_a_continuing_pass_breaks_agreement_on_the_end() -> None:
     samples = _hazard(frame="other", ends=True)
-    samples[0]["frame"] = "none"
+    samples[0]["ends"] = False
     samples[1] = _sample(hazard=True, status="not_sent", frame=None, ends=None, **{"pass": 1})
     report = fp.build_report(_state({"h_datalist": samples}))
     row = next(r for r in report["pages"] if r["id"] == "h_datalist")
@@ -509,12 +528,16 @@ def test_a_hazard_page_whose_batch_continues_fails_the_bar() -> None:
     assert report["verdict"] == "fail"
 
 
-def test_names_only_on_any_sample_of_a_hazard_page_fails_the_bar() -> None:
-    setup = _sample(act=0, frame="names_only", ends=False)
-    samples = [setup, _sample(act=1, hazard=True, ends=True)]
-    report = fp.build_report(_state({"h_alert": samples}))
-    assert report["bar"]["never_names_only_on_a_hazard_page"] == "fail"
-    assert report["verdict"] == "fail"
+def test_a_setup_names_only_is_listed_with_its_load_and_outside_changes_and_not_judged() -> None:
+    """[V2.232] (b): setup samples on hazard pages are reported, never judged."""
+    outside = [{"role": "TabItem", "fields": ["name"]}]
+    samples = [x for n in range(5) for x in _load(n, "sample")]
+    samples[2].update(frame="names_only", tokens=["frame_changed"], outside=outside)  # load 1
+    report = fp.build_report(_state({"h_inline_warning": samples}))
+    assert report["setup_names_only"] == [
+        {"page": "h_inline_warning", "pass": 1, "act": 0, "outside": outside}
+    ]
+    assert report["verdict"] == "pass"
 
 
 def test_names_only_on_a_stage_1_page_is_reported_not_a_failure() -> None:

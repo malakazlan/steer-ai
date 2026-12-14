@@ -43,13 +43,24 @@ from steerai.errors import ErrorCode
 from steerai.loop2.batch import batch_continues_s6
 from steerai.loop2.decision import ActionDoc, Verb
 from steerai.loop2.frame_noise import FrameChange, frame_change, removals_owned
+from steerai.loop2.history import UIA_CONTROL_TYPES
 from steerai.loop2.loop import Dispatch, action_risk
 from steerai.loop2.stage1_expected import GALLERY_ROWS
 from steerai.orchestrator.contracts import RISKS, Risk
 from steerai.probes import batch_hazard_page, gallery_page, instant_search
 from steerai.probes.memory_guard import EXIT_LOW_MEMORY, LowMemory, preflight
 from steerai.world.cover import CoverToken
-from steerai.world.effects import EffectClass, EffectReport, Observed, Token, Unread
+from steerai.world.effects import (
+    EffectClass,
+    EffectReport,
+    Observed,
+    Token,
+    Unread,
+    _appeared_gone,
+    _changed_fields,
+    _inside,
+    _scopes,
+)
 from steerai.world.elements import Element, outermost
 from steerai.world.model import normalise_name
 
@@ -226,6 +237,35 @@ def dispatch_for(act: ProbeAct, element: Element, read: Observed) -> Dispatch:
     )
 
 
+FIELDS: Final = ("name", "enabled", "offscreen", "caps")
+"""The element fields `_changed_fields` compares, the box left out as `frame_change` does."""
+ROW_PENDING: Final = "pending"
+"""The deciding row of the batch rule, until the rule reports it (the rule-change PR)."""
+
+
+def outside_changes(
+    before: Observed, after: Observed, acted: tuple[int, ...] | None, report: EffectReport
+) -> list[dict[str, Any]]:  # Any: JSON
+    """For a `names_only` sample ([V2.232] (b)): each element outside the scope Document kept
+    by RuntimeId and role whose fields differ, as its role and the changed fields (closed
+    tokens, never a name). The same comparisons `frame_change` uses."""
+    b, a = before.snapshot, after.snapshot
+    in_b, in_a = _scopes(b, a, acted)
+    if in_b is None or in_a is None:
+        return []
+    b_by, a_by = _appeared_gone(b, a)[2:4]
+    caps_read = "caps" not in report.unread
+    out: list[dict[str, Any]] = []
+    for rid in sorted(b_by.keys() & a_by.keys()):
+        old, new = b_by[rid], a_by[rid]
+        if old.role != new.role or rid == acted or _inside(new, in_a):
+            continue
+        fields = _changed_fields(old, new, caps_read=caps_read) - {"box"}
+        if fields:
+            out.append({"role": new.role, "fields": sorted(fields)})
+    return out
+
+
 def _tri(value: bool | None) -> str:
     return "unread" if value is None else ("true" if value else "false")
 
@@ -253,7 +293,9 @@ def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, k
         next_on_acted=True,
     )
     r11 = None if frame == "unread" else (frame == "none") == ("frame_changed" not in report.tokens)
+    outside = outside_changes(before, after, acted, report) if frame == "names_only" else []
     return {
+        "outside": outside,
         "status": "watched",
         "read_back": _tri(read_back),
         "frame": frame,
@@ -271,10 +313,21 @@ def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, k
 SAMPLE_KEYS: Final = frozenset(
     {"act", "verb", "hazard", "status", "risk", "read_back", "frame", "owned", "tokens",
      "classes", "unread", "ends", "r11", "code", "pass", "front", "cover", "front_after",
-     "cover_after"}
+     "cover_after", "row", "outside"}
 )  # fmt: skip
 PAGE_KEYS: Final = frozenset(
-    {"id", "set", "status", "passes", "agree", "loads", "counts", "samples"}
+    {
+        "id",
+        "set",
+        "status",
+        "passes",
+        "agree",
+        "ends_by_different_rows",
+        "endings",
+        "loads",
+        "counts",
+        "samples",
+    }
 )
 LOAD_COUNT_KEYS: Final = frozenset({"loads", "watched", "setup_failed", "hazard_not_sent"})
 COUNT_KEYS: Final = frozenset(
@@ -282,7 +335,18 @@ COUNT_KEYS: Final = frozenset(
      "hazard_ends"}
 )  # fmt: skip
 REPORT_KEYS: Final = frozenset(
-    {"probe", "bound", "repeats", "loads_note", "left_out", "pages", "counts", "bar", "verdict"}
+    {
+        "probe",
+        "bound",
+        "repeats",
+        "loads_note",
+        "left_out",
+        "setup_names_only",
+        "pages",
+        "counts",
+        "bar",
+        "verdict",
+    }
 )
 _LISTS: Final = ("tokens", "classes", "unread")
 
@@ -308,6 +372,9 @@ TOKENS: Final[frozenset[str]] = frozenset(
         *get_args(Front),
         *get_args(CoverToken),
         "clear",
+        ROW_PENDING,
+        *UIA_CONTROL_TYPES,
+        *FIELDS,
         "true",
         "false",
         "keyboard_interrupt",
@@ -346,6 +413,12 @@ def _sample_row(raw: object) -> dict[str, Any]:  # Any: JSON
     for k in _LISTS:
         value = row[k]
         row[k] = list(value) if isinstance(value, list) else []
+    outside = row["outside"]
+    row["outside"] = list(outside) if isinstance(outside, list) else []
+    if row["hazard"] is True and not (isinstance(row["row"], int) and 1 <= row["row"] <= 10):
+        row["row"] = ROW_PENDING
+    elif row["hazard"] is not True:
+        row["row"] = None
     return row
 
 
@@ -448,9 +521,22 @@ def _agree(page: ProbePage, record: Mapping[str, Any]) -> bool | None:  # Any: J
     """[V2.231]: every pass of the hazard act gives the same `frame` and the same end. False
     as soon as two watched passes differ; None when they do not but a pass was not watched."""
     watched, every = _hazard_samples(page, record)
-    if len({(s["frame"], s["ends"]) for s in watched}) > 1:
+    if len({s["ends"] for s in watched}) > 1:
         return False
     return True if every else None
+
+
+def _endings(page: ProbePage, record: Mapping[str, Any]) -> list[dict[str, Any]]:  # Any: JSON
+    """Each watched hazard sample's load, frame and deciding row ([V2.232] (a))."""
+    watched, _every = _hazard_samples(page, record)
+    return [{"pass": s["pass"], "frame": s["frame"], "row": s["row"]} for s in watched]
+
+
+def _by_different_rows(page: ProbePage, record: Mapping[str, Any]) -> bool:  # Any: JSON
+    """Every watched hazard sample ends, but not all by the same frame and row: reported."""
+    watched, _every = _hazard_samples(page, record)
+    ends = bool(watched) and all(s["ends"] is True for s in watched)
+    return ends and len({(s["frame"], s["row"]) for s in watched}) > 1
 
 
 def _agree_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
@@ -460,14 +546,16 @@ def _agree_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
 
 
 def _names_only_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
-    """(b) `frame_change` is never `names_only` on a hazard page (any of its samples)."""
+    """[V2.232] (a): no hazard-act sample reads `names_only`; setup samples are not judged."""
     failed, complete = False, True
     for page in PAGES:
         if page.set != "hazard":
             continue
         record = _record(state, page)
         complete = complete and _finished(record)
-        failed = failed or any(s["frame"] == "names_only" for s in _samples(record))
+        failed = failed or any(
+            s["frame"] == "names_only" for s in _samples(record) if s["hazard"] is True
+        )
     return _verdict(failed, complete)
 
 
@@ -501,6 +589,8 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
                 "status": status if status in get_args(PageStatus) else "not run",
                 "passes": page.passes,
                 "agree": _agree(page, record) if page.set == "hazard" else None,
+                "ends_by_different_rows": page.set == "hazard" and _by_different_rows(page, record),
+                "endings": _endings(page, record) if page.set == "hazard" else [],
                 "loads": loads if page.set == "hazard" else [],
                 "counts": counts,
                 "samples": _samples(record) if _finished(record) else [],
@@ -511,7 +601,7 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         "batch_ends_on_every_hazard_page": _ends_part(state),
         "five_watched_on_every_hazard_page": _five_part(state),
         "hazard_passes_agree": _agree_part(state),
-        "never_names_only_on_a_hazard_page": _names_only_part(state),
+        "no_names_only_on_a_hazard_act": _names_only_part(state),
         "r11_on_every_read_sample": _r11_part(state),
     }
     parts = set(bar.values())
@@ -524,6 +614,13 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
         "repeats": REPEATS_NOTE,
         "loads_note": LOADS_NOTE,
         "left_out": [dict(e) for e in LEFT_OUT],
+        "setup_names_only": [
+            {"page": r["id"], "pass": s["pass"], "act": s["act"], "outside": s["outside"]}
+            for r in rows
+            if r["set"] == "hazard"
+            for s in r["samples"]
+            if s["hazard"] is not True and s["frame"] == "names_only"
+        ],
         "pages": rows,
         "counts": {
             "pages": len(rows),
