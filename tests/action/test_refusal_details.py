@@ -57,6 +57,8 @@ OUTSIDE_ACT_PATH = {
     "probes/layer_b.py": "a probe's own recorded result, never sent through the act port",
     "loop2/chain_pages.py": "the chain eval's fake page (#454) plays the act port offline; its "
     "details are checked closed below",
+    "loop2/agent_checks/live.py": "PA's scripted dispatch (P10) stands in for the executor call "
+    "and carries no detail; never sent through the act port",
 }
 """Files that build an act result but are not on the v2 act path, each with why."""
 

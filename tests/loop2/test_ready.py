@@ -179,6 +179,8 @@ def test_the_v2_executors_and_the_act_port_are_built_only_by_live_world() -> Non
     offenders: list[str] = []
     for path in PACKAGE.rglob("*.py"):
         built = _constructions(path)
+        if LOOP2 / "agent_checks" in path.parents:
+            continue  # PA's probe: v1's executor on its own page (P9), imported by nothing
         if LOOP2 in path.parents and path.name != "live_world.py" and built:
             offenders.append(f"{path.name}:{sorted(built)}")
         if LOOP2 not in path.parents and "ActPort" in built:
