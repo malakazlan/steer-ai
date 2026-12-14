@@ -74,6 +74,15 @@ record, pass or fail) blocks any new start. A counted or held-out start first ne
 abort with its cause and chain count.
 
 Every record holds closed tokens and numbers only: no request, page or model text.
+
+Step 6 §3.3 ([V2.219] (7)): `--tiers` names each role's model and effort (`tiers.parse_tiers`);
+without it the tiers are `tiers.FROZEN` and the header, the ledger rows and every record are
+byte-identical to step 3's (R21). On other tiers each role of a chain gets its own provider
+(`tier_providers`), the header gains one field, `tiers`, with `model` and `effort` holding the
+controller's tier, and the ledger's start row carries the same field: a counted start needs a
+pilot on the same tiers, and a unit never stands across a tier change. A chain's call records
+take their model and effort from the tier each call is built with; its cache clock is one per
+process per step (the audit's), so digests are counted per step ([V2.221] note).
 """
 
 from __future__ import annotations
@@ -91,13 +100,14 @@ import statistics
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, MutableMapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, get_args
 
 from steerai.loop2 import controller
+from steerai.loop2.cache_watch import CacheClock, CallRecord, Role
 from steerai.loop2.chain_pages import Page, PageWorld, outcome_shown
 from steerai.loop2.controller import (
     AUDIT_PROMPT_VERSION,
@@ -121,6 +131,7 @@ from steerai.loop2.loop import (
 from steerai.loop2.prompt_inputs import make_audit, make_decide, make_intake
 from steerai.loop2.runner import REFUSAL_KIND, run_task
 from steerai.loop2.task import UNNAMED, Budgets, Envelope, Step, Task, Wanted
+from steerai.loop2.tiers import FROZEN, Tiers, parse_tiers
 from steerai.loop2.wording_pins import wording_sha256
 
 if TYPE_CHECKING:  # chain_rerun imports this module: its types only, for `_planned`
@@ -1247,15 +1258,29 @@ def mask_escape_share(records: Sequence[ChainRecord]) -> float | None:
 # ---- the wording freeze ------------------------------------------------------------------------
 
 
-def header(
+def header(  # noqa: PLR0913 - the run's facts, keyword-only
     *,
     model: str,
     effort: str,
     commit: str,
     dirty: bool,
     shapes: Sequence[Shape] | None = None,
+    tiers: Tiers = FROZEN,
 ) -> dict[str, object]:
+    """The run's header. With `tiers` other than `FROZEN` it gains `tiers` (every role's model
+    and effort) and `model` and `effort` hold the controller's tier; with `FROZEN`, nothing
+    changes (R21)."""
     chosen = load_shapes() if shapes is None else shapes
+    head = _header(model=model, effort=effort, commit=commit, dirty=dirty, chosen=chosen)
+    if tiers != FROZEN:
+        head |= {"model": tiers.controller.model, "effort": tiers.controller.effort,
+                 "tiers": tiers.as_json()}  # fmt: skip
+    return head
+
+
+def _header(
+    *, model: str, effort: str, commit: str, dirty: bool, chosen: Sequence[Shape]
+) -> dict[str, object]:
     return {
         "controller": PROMPT_VERSION,
         "intake": INTAKE_PROMPT_VERSION,
@@ -1832,13 +1857,22 @@ def run_chain(  # noqa: PLR0913 - the shape, then keyword-only knobs
     budgets: Budgets = CHAIN_BUDGETS,
     arm: Arm = "free",
     audit_step: Step = 3,
+    tiers: Tiers = FROZEN,
+    providers: Mapping[Role, Call] | None = None,
+    cache_clocks: MutableMapping[Step, CacheClock] | None = None,
+    on_records: Callable[[tuple[CallRecord, ...]], None] = lambda _records: None,
 ) -> ChainRecord:
     """One chain: the shape's page, the real controller and audit on `provider`, to the end.
     On the `reach` arm the first Decision is the shape's scripted insufficient set (no model
     call); every later turn is live. The request's variable part is the shape's pool value for
     `index` ([V2.79]), on every arm. `audit_step` picks the audit's wording only (step 4 design
     X2: the step 4 audit on the step 3 chain); the task, the controller and the intake stay step
-    3's."""
+    3's. Step 6 §3.3: `providers` (built from `tiers` by `tier_providers`, and only for tiers
+    other than `FROZEN`) gives each role its own call; the call records name the tier each call
+    is built with and go to `on_records`; `cache_clocks` holds the process's one clock per step
+    (keyed by `audit_step`)."""
+    if (providers is None) != (tiers == FROZEN):
+        raise ValueError("tiers_providers_mismatch")
     shape = shape.at(index)
     page = Page.from_spec(shape.page)
     world = PageWorld(page)
@@ -1850,6 +1884,13 @@ def run_chain(  # noqa: PLR0913 - the shape, then keyword-only knobs
         generations=TaskGenerations(),
         late_error=lambda _token: None,
         counter=counter,
+        cache_clock=None
+        if cache_clocks is None
+        else cache_clocks.setdefault(audit_step, CacheClock()),
+        identity=lambda role: (tiers.of(role).model, tiers.of(role).effort),
+        by_role=None
+        if providers is None
+        else {role: _watching(call, seen) for role, call in providers.items()},
     )
     fence = f"chain{index:04d}"
     task = Task(
@@ -1886,6 +1927,7 @@ def run_chain(  # noqa: PLR0913 - the shape, then keyword-only knobs
         fact_of=world.fact_of,
     )
     outcome = run_task(task, ports)
+    on_records(calls.records())
     record = _record(shape, outcome, seen, page, index=index, pilot=pilot, arm=arm)
     if _infrastructure(record) and not record.outage:
         raise EvalAbortedError("harness_port_error")
@@ -2043,7 +2085,7 @@ class Ledger:
         starts = [e for e in entries if e.get("event") == "start"]
         if kind != "pilot":
             pilots = [e for e in starts if e["kind"] == "pilot"]
-            if not any(_same_wording(head, e) for e in pilots):
+            if not any(_same_wording(head, e) and _same_tiers(head, e) for e in pilots):
                 raise ValueError("wording_not_frozen")
             if kind == "counted" and (
                 _finished(entries, "counted", head, _same_wording)
@@ -2069,6 +2111,8 @@ class Ledger:
             "event": "start", "kind": kind, "pid": pid, "out": None if out is None else str(out),
             **{k: head.get(k) for k in (*FROZEN_KEYS, *RUN_KEYS)},
         }  # fmt: skip
+        if "tiers" in head:  # step 6 §3.3: only on tiers other than FROZEN (R21)
+            row["tiers"] = head["tiers"]
         if rerun is not None:
             row["rerun"] = dict(rerun)
         if kind == "held_out":
@@ -2154,8 +2198,11 @@ NOT_COMPARED: Final = ("commit", "shapes_sha256", "draw_order_sha256")
 PER_SHAPE_KEYS: Final = ("sources", "audit_intake")
 """Frozen keys that are maps by shape id: compared on the standing shapes only ([V2.123] (3); a
 changed shape's entry is part of its definition, so of its hash)."""
-STAND_KEYS: Final = (*(k for k in FROZEN_KEYS if k not in NOT_COMPARED), "model", "effort")
-"""The keys a stand compares (principal #540 (3): the model and its effort too)."""
+STAND_KEYS: Final = (
+    *(k for k in FROZEN_KEYS if k not in NOT_COMPARED), "model", "effort", "tiers",
+)  # fmt: skip
+"""The keys a stand compares (principal #540 (3): the model and its effort too; step 6 §3.3:
+every role's tier, absent on both sides for `FROZEN`)."""
 
 
 _SHAPES_6135C82: Final[Mapping[str, str]] = {
@@ -2355,6 +2402,11 @@ def _check_plan(
 
 def _same_wording(head: Mapping[str, object], entry: Mapping[str, object]) -> bool:
     return all(head.get(k) == entry.get(k) for k in FROZEN_KEYS)
+
+
+def _same_tiers(head: Mapping[str, object], entry: Mapping[str, object]) -> bool:
+    """Step 6 §3.3: the same tiers (absent on both for `FROZEN`)."""
+    return head.get("tiers") == entry.get("tiers")
 
 
 def _same_shapes(head: Mapping[str, object], entry: Mapping[str, object]) -> bool:
@@ -2814,6 +2866,25 @@ def report(  # noqa: PLR0913 - the run, then keyword-only places
 
 # ---- the command line --------------------------------------------------------------------------
 
+CHAIN_ROLES: Final[tuple[Role, ...]] = ("controller", "intake", "audit")
+"""The roles a chain calls: the step 3 chain runs no goal check."""
+
+
+def tier_providers(
+    client: Any,  # Any: the SDK's `Anthropic` client, or a double with `.messages.create`
+    tiers: Tiers,
+) -> dict[Role, Call] | None:
+    """Step 6 §3.3: None on `FROZEN` (today's one provider), else one `anthropic_call` per role
+    of a chain on that role's model and effort, the tiers `run_chain` records them under."""
+    if tiers == FROZEN:
+        return None
+    from steerai.loop2.decide_port import anthropic_call  # noqa: PLC0415 - as main's provider
+
+    return {
+        role: anthropic_call(client, model=tiers.of(role).model, effort=tiers.of(role).effort)
+        for role in CHAIN_ROLES
+    }
+
 
 def _planned(  # pragma: no cover - reads the ledger and maybe a freeze
     kind: RunKind, ledger: Ledger, head: Mapping[str, object], prior_root: Path | None
@@ -2862,7 +2933,13 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
     parser.add_argument("--prior-root", type=Path, help="the prior counted run's freeze checkout")
     parser.add_argument("--show-plan", action="store_true", help="print the plan, run nothing")
     parser.add_argument("--ruling", help="the tag (V2.n) allowing a rerun of a unit that failed")
+    parser.add_argument(
+        "--tiers", type=parse_tiers, default=FROZEN,
+        help="step 6: controller=MODEL@EFFORT,intake=MODEL@EFFORT,audit=MODEL@EFFORT,"
+        "goal_check=MODEL@EFFORT (default: the frozen tiers)",
+    )  # fmt: skip
     args = parser.parse_args(argv)
+    tiers: Tiers = args.tiers
     if args.abort_open:
         try:
             rows = Ledger(ledger_path()).abort_open(at=datetime.now(UTC).isoformat())
@@ -2884,7 +2961,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
     )
 
     commit, dirty = git_state(Path(__file__).resolve().parents[2])
-    head = header(model=DEFAULT_MODEL, effort=EFFORT, commit=commit, dirty=dirty)
+    head = header(model=DEFAULT_MODEL, effort=EFFORT, commit=commit, dirty=dirty, tiers=tiers)
     ledger = Ledger(ledger_path())
     prior, plan, pairs, chosen, carried = _planned(kind, ledger, head, args.prior_root)
     if carried is not None and plan is not None:
@@ -2899,9 +2976,11 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
 
     client = anthropic.Anthropic(timeout=DEFAULT_TIMEOUT_S, max_retries=DEFAULT_MAX_RETRIES)
     provider = anthropic_call(client)
+    providers = tier_providers(client, tiers)
 
     def chain(shape: Shape, index: int, arm: Arm) -> ChainRecord:
-        return run_chain(shape, index=index, provider=provider, pilot=kind == "pilot", arm=arm)
+        return run_chain(shape, index=index, provider=provider, pilot=kind == "pilot", arm=arm,
+                         tiers=tiers, providers=providers)  # fmt: skip
 
     if kind != "pilot":
         preflight_memory(head)

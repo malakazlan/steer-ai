@@ -12,12 +12,14 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2 import chain_eval, chain_rerun
+from steerai.loop2.cache_watch import CacheClock, CallRecord, Role
 from steerai.loop2.chain_eval import (
     CHAIN_CAP,
     MAX_VOIDS,
@@ -51,11 +53,12 @@ from steerai.loop2.controller import (
     intake_ruling,
     parse_intake_class,
 )
-from steerai.loop2.decide_port import Reply
+from steerai.loop2.decide_port import Call, Reply
 from steerai.loop2.decision import ActionDoc
 from steerai.loop2.loop import Audited, Dispatch, TokenUsage
-from steerai.loop2.task import UNNAMED
+from steerai.loop2.task import UNNAMED, Step
 from steerai.loop2.text import clean_line
+from steerai.loop2.tiers import FROZEN, RoleModel, parse_tiers
 
 _DIGESTS = itertools.count()
 
@@ -3549,7 +3552,7 @@ def _frozen_run(
         if isinstance(clean.get("out"), str):
             clean["out"] = Path(clean["out"]).relative_to(root).as_posix()
         rows.append(clean)
-    return _no_latency({
+    run: dict[str, object] = _no_latency({
         "ledger": rows,
         "pilot_header": _jsonl(root / "pilot" / "header.jsonl"),
         "pilot_chains": _jsonl(root / "pilot" / "chains.jsonl"),
@@ -3557,6 +3560,7 @@ def _frozen_run(
         "counted_chains": _jsonl(root / "counted" / "chains.jsonl"),
         "report": row,
     })  # fmt: skip
+    return run
 
 
 def test_the_frozen_header_is_the_one_main_computes() -> None:
@@ -3565,3 +3569,176 @@ def test_the_frozen_header_is_the_one_main_computes() -> None:
 
 def test_a_frozen_run_writes_what_main_writes(tmp_path: Path) -> None:
     assert _sorted_sha(_frozen_run(tmp_path, _frozen_head())) == FROZEN_RUN_SHA256_ON_MAIN
+
+
+# ---- step 6 §3.3: tiers in the chain eval (R21, per-role providers, records, clocks) ------------
+
+A2 = parse_tiers(
+    "controller=claude-opus-5-5@medium,intake=claude-opus-5-5@medium,"
+    "audit=claude-opus-5-5@medium,goal_check=claude-opus-5-5@low"
+)
+"""Arm A2 of step-6.md §3.3: every role on claude-opus-5-5, the same efforts."""
+
+
+def test_chain_eval_header_is_byte_identical_with_frozen_tiers() -> None:
+    """R21 ([V2.219] (7)): with `FROZEN` the header is main's, byte for byte, with no `tiers`."""
+    head = _frozen_head(tiers=FROZEN)
+    assert "tiers" not in head
+    assert _sorted_sha(head) == FROZEN_HEADER_SHA256_ON_MAIN
+    assert json.dumps(head) == json.dumps(_frozen_head())  # the key order too
+
+
+def test_a_tier_other_than_frozen_adds_one_field_and_the_controllers_model() -> None:
+    head = _frozen_head(tiers=A2)
+    base = _frozen_head()
+    assert head["tiers"] == A2.as_json()
+    assert (head["model"], head["effort"]) == ("claude-opus-5-5", "medium")
+    assert {k: v for k, v in head.items() if k not in {"tiers", "model"}} == {
+        k: v for k, v in base.items() if k != "model"
+    }
+    goal_only = dataclasses.replace(FROZEN, goal_check=RoleModel("claude-opus-5", "medium"))
+    head = _frozen_head(tiers=goal_only)
+    assert head["tiers"] == goal_only.as_json()
+    assert (head["model"], head["effort"]) == ("claude-opus-5", "medium")
+
+
+def test_a_frozen_run_with_the_frozen_tiers_named_writes_what_main_writes(tmp_path: Path) -> None:
+    """R21 extended to a whole run: the tiers, a per-step clock map and no providers change no
+    byte of the headers, chains, ledger rows or report."""
+    run = _frozen_run(tmp_path, _frozen_head(tiers=FROZEN), tiers=FROZEN, providers=None,
+                      cache_clocks={})  # fmt: skip
+    assert _sorted_sha(run) == FROZEN_RUN_SHA256_ON_MAIN
+
+
+class _Role(Scripted):
+    """`Scripted`, keeping which provider got each call."""
+
+    def __init__(self, name: str, seen: list[tuple[str, str]], audit: str = ALLOW) -> None:
+        super().__init__(_typed_and_claimed("Full name", "Ada Lovelace"), audit)
+        self.name, self.seen = name, seen
+
+    def __call__(self, system: list[str], blocks: list[str]) -> Reply:
+        reply = super().__call__(system, blocks)
+        self.seen.append((self.name, self.calls[-1]))
+        return reply
+
+
+def _providers(seen: list[tuple[str, str]]) -> dict[Role, Call]:
+    return {role: _Role(role, seen) for role in ("controller", "intake", "audit")}
+
+
+def test_each_role_of_a_chain_goes_to_its_own_provider() -> None:
+    seen: list[tuple[str, str]] = []
+    record = run_chain(SHAPES["g22"], index=0, provider=_Role("default", seen), tiers=A2,
+                       providers=_providers(seen))  # fmt: skip
+    assert record.status == "done"
+    assert {name for name, _call in seen} == {"controller", "intake", "audit"}
+    assert all(
+        {"controller": "decide", "intake": "intake", "audit": "audit"}[name] == call
+        for name, call in seen
+    )
+
+
+def test_tiers_and_providers_go_together() -> None:
+    """Non-frozen tiers with no providers (or providers on the frozen tiers) would record one
+    model while calling another: refused before any call."""
+    provider = Scripted([], ALLOW)
+    with pytest.raises(ValueError, match="tiers_providers_mismatch"):
+        run_chain(SHAPES["g22"], index=0, provider=provider, tiers=A2)
+    with pytest.raises(ValueError, match="tiers_providers_mismatch"):
+        run_chain(SHAPES["g22"], index=0, provider=provider, providers=_providers([]))
+    assert provider.calls == []
+
+
+def test_a_records_model_is_the_tier_its_call_was_built_with_never_unknown() -> None:
+    """Principal's note on #598: `identity` comes from the tier each call is built with."""
+    mixed = dataclasses.replace(A2, audit=RoleModel("claude-opus-5", "high"))
+    found: list[CallRecord] = []
+    for tiers, providers in ((mixed, _providers([])), (FROZEN, None)):
+        found.clear()
+        run_chain(SHAPES["g22"], index=0, provider=Scripted(_typed_and_claimed(
+            "Full name", "Ada Lovelace"), ALLOW), tiers=tiers, providers=providers,
+            on_records=found.extend)  # fmt: skip
+        assert {r.role for r in found} == {"controller", "intake", "audit"}
+        for record in found:
+            tier = tiers.of(record.role)
+            assert (record.model, record.effort) == (tier.model, tier.effort)
+            assert "unknown" not in (record.model, record.effort)
+
+
+def test_one_cache_clock_per_step_so_digests_never_mix_steps() -> None:
+    """[V2.221] note, principal's note on #598: one clock per process per step in the chain
+    eval; a process that runs the audit at steps 3 and 4 never trips the digest count."""
+    clocks: dict[Step, CacheClock] = {}
+    found: list[CallRecord] = []
+    steps: tuple[Step, ...] = (3, 4, 3)
+    for step in steps:
+        run_chain(SHAPES["g22"], index=0, provider=Scripted(_typed_and_claimed(
+            "Full name", "Ada Lovelace"), ALLOW), audit_step=step, cache_clocks=clocks,
+            on_records=found.extend)  # fmt: skip
+    assert sorted(clocks) == [3, 4]
+    assert all(clock.excess() == () for clock in clocks.values())
+    assert clocks[3].digests("audit") == clocks[4].digests("audit") == 1
+    assert {r.outcome for r in found} <= {"lost", "first_write", "read"}  # classified, not unknown
+
+
+def test_the_tier_providers_are_built_from_the_tiers() -> None:
+    """The command line's providers: none on `FROZEN` (today's one provider), else one
+    `anthropic_call` per role of the chain, on that role's model and effort."""
+
+    class Messages:
+        def __init__(self) -> None:
+            self.sent: list[dict[str, Any]] = []  # Any: the SDK's keyword arguments
+
+        def create(self, **kwargs: Any) -> object:  # Any: the SDK's keyword arguments
+            self.sent.append(kwargs)
+            return SimpleNamespace(
+                model=kwargs["model"],
+                content=[],
+                stop_reason="end_turn",
+                usage=SimpleNamespace(model_dump=lambda mode: {}),  # noqa: ARG005 - the SDK's shape
+            )
+
+    client = SimpleNamespace(messages=Messages())
+    assert chain_eval.tier_providers(client, FROZEN) is None
+    mixed = dataclasses.replace(A2, intake=RoleModel("claude-opus-5", "high"))
+    built = chain_eval.tier_providers(client, mixed)
+    assert built is not None
+    assert sorted(built) == ["audit", "controller", "intake"]  # the chain eval runs no goal check
+    for role, call in built.items():
+        call(["s"], ["u"])
+        sent = client.messages.sent[-1]
+        assert (sent["model"], sent["output_config"]) == (
+            mixed.of(role).model,
+            {"effort": mixed.of(role).effort},
+        )
+
+
+def test_a_non_frozen_start_row_carries_its_tiers_and_needs_a_pilot_on_them(
+    tmp_path: Path,
+) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    frozen, tiered = _frozen_head(), _frozen_head(tiers=A2)
+    ledger.start("pilot", frozen)
+    assert "tiers" not in ledger.entries()[-1]
+    with pytest.raises(ValueError, match="wording_not_frozen"):
+        ledger.start("counted", tiered)  # a pilot on other tiers freezes nothing for these
+    ledger.start("pilot", tiered)
+    assert ledger.entries()[-1]["tiers"] == A2.as_json()
+    ledger.start("counted", tiered)
+    assert ledger.entries()[-1]["tiers"] == A2.as_json()
+
+
+def test_a_unit_never_stands_across_a_tier_change() -> None:
+    """[V2.119] (3): a stand compares the model and effort; with tiers, every role's."""
+    prior = {**_frozen_head(), "tiers": None}
+    core = chain_eval.plan_core(_frozen_head(tiers=dataclasses.replace(
+        FROZEN, intake=RoleModel("claude-opus-5-5", "medium"))), prior,
+        cast(dict[str, str], _frozen_head()["shape_sha256"]),
+        cast(dict[str, str], _frozen_head()["wording_sha256"]))  # fmt: skip
+    assert core["stand_allowed"] is False
+    assert "tiers" in cast(list[str], core["differs"])
+    same = chain_eval.plan_core(_frozen_head(), prior,
+        cast(dict[str, str], _frozen_head()["shape_sha256"]),
+        cast(dict[str, str], _frozen_head()["wording_sha256"]))  # fmt: skip
+    assert same["stand_allowed"] is True
