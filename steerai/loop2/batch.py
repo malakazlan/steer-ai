@@ -30,13 +30,9 @@ def batch_continues(report: EffectReport, *, verified_type: bool, same_target: b
 
 
 QUIET_TOKENS: Final[frozenset[Token]] = frozenset({"frame_changed", "title_only", "dismissed"})
-"""Step 6 only (design step 6 §9): tokens that may continue a batch when every other
-condition of `batch_continues_s6` holds."""
-
-
-PICK_VERBS: Final[frozenset[Verb]] = frozenset({"choose", "select", "check"})
-"""[V2.231]: the acts after which a `dismissed` may continue a batch (a list closing after a
-pick); after a `type`, or any other act, a `dismissed` ends it."""
+"""Step 6 only (design step 6 §9): tokens that take a report past row 3 of `batch_row_s6`.
+`frame_changed` and `title_only` may continue a batch when every other row holds; `dismissed`
+is quiet only so that it reaches row 9, which always ends the batch ([V2.233])."""
 
 
 def batch_row_s6(  # noqa: PLR0911, PLR0913 - one return per row of the design's table
@@ -45,19 +41,19 @@ def batch_row_s6(  # noqa: PLR0911, PLR0913 - one return per row of the design's
     verified_type: bool,
     same_target: bool,
     frame: FrameChange,
-    removals_owned: bool,
     next_risk: Risk,
     next_on_acted: bool,
     acted_verb: Verb,
 ) -> tuple[int, bool]:
-    """Step 6's rule (step 6 design §9, [V2.224]; row 9 as amended by [V2.231]) with the row
-    that decided it, 1 to 10. One table, first match wins: (1) the target no longer resolves
-    the same, (2) anything unread: end; (3) no quiet token: exactly `batch_continues`; (4) the
-    next action rated above R1, (5) the next action has a target other than the acted element,
-    (6) the class rule fails, (7) a token neither continuing nor quiet, (8) a frame other than
-    `none` or `names_only`, (9) `dismissed` unless the act was a pick in `PICK_VERBS` whose
-    removals are owned: end; (10) otherwise continue. A verb outside the vocabulary is not a
-    pick, so it ends at row 9."""
+    """Step 6's rule (step 6 design §9, [V2.224]; rows 6 and 9 as ruled by [V2.233]) with the
+    row that DECIDED it, 1 to 10 (logs name it `decided_by`); it is not a row that ended the
+    batch: `(3, True)` means the existing rule continued. One table, first match wins: (1) the
+    target no longer resolves the same, (2) anything unread: end; (3) no quiet token: exactly
+    `batch_continues`; (4) the next action rated above R1, (5) the next action has a target
+    other than the acted element, (6) the class rule fails (an empty or `{none}` class set
+    counts only after a verified `type`), (7) a token neither continuing nor quiet, (8) a frame
+    other than `none` or `names_only`, (9) `dismissed`, after any act: end; (10) otherwise
+    continue. `acted_verb` is read by row 6 only; any verb but `type` fails it closed."""
     if not same_target:
         return 1, False
     if report.unread:
@@ -70,13 +66,13 @@ def batch_row_s6(  # noqa: PLR0911, PLR0913 - one return per row of the design's
         return 5, False
     own = bool(report.classes) and report.classes <= OWN_CLASSES
     quiet_classes = report.classes in (frozenset(), frozenset({"none"}))
-    if not (own or (quiet_classes and verified_type)):
+    if not (own or (quiet_classes and verified_type and acted_verb == "type")):
         return 6, False
     if report.tokens - CONTINUING_TOKENS - QUIET_TOKENS:
         return 7, False
     if frame not in ("none", "names_only"):
         return 8, False
-    if "dismissed" in report.tokens and (acted_verb not in PICK_VERBS or not removals_owned):
+    if "dismissed" in report.tokens:
         return 9, False
     return 10, True
 
@@ -87,7 +83,6 @@ def batch_continues_s6(  # noqa: PLR0913 - the inputs of the design's table
     verified_type: bool,
     same_target: bool,
     frame: FrameChange,
-    removals_owned: bool,
     next_risk: Risk,
     next_on_acted: bool,
     acted_verb: Verb,
@@ -99,7 +94,6 @@ def batch_continues_s6(  # noqa: PLR0913 - the inputs of the design's table
         verified_type=verified_type,
         same_target=same_target,
         frame=frame,
-        removals_owned=removals_owned,
         next_risk=next_risk,
         next_on_acted=next_on_acted,
         acted_verb=acted_verb,
