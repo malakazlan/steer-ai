@@ -871,7 +871,8 @@ class TaskOutcome:
     by the decide port's slice (#326), not here."""
     usage: TokenUsage = TokenUsage(input_tokens=0, output_tokens=0)
     """[V2.45]: the reported usage summed by category (a lower bound when `usage_incomplete`).
-    Stage 1 runs with caching off and asserts every cache counter here is zero."""
+    The system prefix is cached (#485, [V2.218] (1)): stage 1 asserts every cache counter here
+    is a count of zero or more."""
     exact_counts: int = 0
     """[V2.61]: turns on which the prompt guard spent an exact count (near the ceiling)."""
     audit: tuple[str, SufficiencyReason | RunnerAuditReason] | None = None
