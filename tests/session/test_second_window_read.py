@@ -3,8 +3,8 @@ bracket a click is a takeover when EITHER read names the target process: `Window
 first top-level window at the point with disabled windows included (`ChildWindowFromPointEx` over
 the desktop window, `CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT`), each normalised to its root owner
 and then its process; a failed or unread read of either is a takeover; the strictest class stays.
-Outside a bracket the second read is never made. A wheel keeps its two reads (the foreground and
-the window under the pointer) until the gap on wheels is ruled."""
+Outside a bracket the second read is never made. [V2.240] (4): for a wheel as for a click, the
+window under the pointer means either of the two reads (and a wheel also reads the foreground)."""
 
 from __future__ import annotations
 
@@ -119,10 +119,19 @@ def test_every_button_message_is_a_click_and_takes_the_second_read(message: int)
     assert seen.top == CONSOLE
 
 
-def test_a_key_a_wheel_and_a_bare_move_never_take_the_second_read() -> None:
-    """A key reads the foreground only; a wheel keeps [V2.193]'s two reads (gap G-4); a bare move
-    reads nothing."""
-    for message in (None, WM_MOUSEWHEEL, WM_MOUSEHWHEEL, WM_MOUSEMOVE):
+@pytest.mark.parametrize("message", [WM_MOUSEWHEEL, WM_MOUSEHWHEEL])
+def test_a_wheel_takes_the_second_read_and_the_foreground(message: int) -> None:
+    """[V2.240] (4): a wheel reads both under-pointer reads, exactly as a click, and the
+    foreground as before ([V2.193])."""
+    reads = Reads(front=CONSOLE_WIN, under=CONSOLE_WIN, top=TARGET_WIN)
+    seen = read_seen(reads, message=message, pt=(4, 5), lag_ms=0)
+    assert seen == Seen(foreground=CONSOLE, under=CONSOLE, lag_ms=0, top=TARGET)
+    assert "top_window_at:4,5" in reads.calls
+
+
+def test_a_key_and_a_bare_move_never_take_the_second_read() -> None:
+    """A key reads the foreground only; a bare move reads nothing."""
+    for message in (None, WM_MOUSEMOVE):
         reads = Reads()
         seen = read_seen(reads, message=message, pt=(1, 2), lag_ms=0)
         assert seen is not None
@@ -180,12 +189,29 @@ def test_a_seen_made_without_the_second_read_is_a_takeover_for_a_click() -> None
     assert c.input_since_open() == TAKEOVER
 
 
-def test_the_second_read_does_not_judge_a_wheel() -> None:
-    """A wheel is judged by the foreground and the window under the pointer only (gap G-4)."""
+@pytest.mark.parametrize(
+    ("front", "under", "top", "takeover"),
+    [
+        (CONSOLE, CONSOLE, CONSOLE, False),
+        (CONSOLE, CONSOLE, TARGET, True),
+        (CONSOLE, TARGET, CONSOLE, True),
+        (TARGET, CONSOLE, CONSOLE, True),
+        (CONSOLE, CONSOLE, None, True),
+        (CONSOLE, None, CONSOLE, True),
+        (COVER, COVER, COVER, False),
+    ],
+    ids=["elsewhere", "second_read", "window_from_point", "foreground", "second_unread",
+         "first_unread", "reverse_shape"],
+)  # fmt: skip
+@pytest.mark.parametrize("message", [WM_MOUSEWHEEL, WM_MOUSEHWHEEL])
+def test_a_wheel_is_judged_by_either_under_pointer_read_or_the_foreground(
+    message: int, front: int, under: int | None, top: int | None, takeover: bool
+) -> None:
+    """[V2.240] (4), with [V2.193]'s foreground read kept."""
     c = _v2()
-    seen = Seen(foreground=CONSOLE, under=CONSOLE, lag_ms=0, top=None)
-    c.on_mouse(message=WM_MOUSEWHEEL, flags=0, extra=0, pt=(1, 1), now=20.0, seen=seen)
-    assert c.input_since_open() is None
+    seen = Seen(foreground=front, under=under, lag_ms=0, top=top)
+    c.on_mouse(message=message, flags=0, extra=0, pt=(1, 1), now=20.0, seen=seen)
+    assert (c.input_since_open() == TAKEOVER) is takeover
 
 
 def test_the_reverse_shape_is_not_a_takeover() -> None:

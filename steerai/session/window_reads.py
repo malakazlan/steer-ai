@@ -10,7 +10,8 @@ Microsoft Learn (read 2026-12-14; quotes in the D1 evidence file):
   disabled top-level window (the disabled target owner 3 of 3, a disabled cover 3 of 3; [V2.230],
   PR #608). The owner session repeats that with the real mouse; until then the product relies on
   the documented behaviour through the second read below, and on neither behaviour alone.
-- `ChildWindowFromPointEx` (read 2026-12-14), the second read of a click ([V2.227], [V2.230]): the
+- `ChildWindowFromPointEx` (read 2026-12-14), the second read of a click or a wheel ([V2.227],
+  [V2.230], [V2.240] (4)): the
   point is in CLIENT coordinates of the parent (`hwndParent`), so the hook's screen point is first
   converted to the desktop window's client coordinates (`ScreenToClient`: nonzero on success, zero
   on failure; "All coordinates are in device units"); only immediate children are searched (over

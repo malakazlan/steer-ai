@@ -25,4 +25,5 @@ class SessionValue:
 
 SESSION_SET: Final[tuple[SessionValue, ...]] = (
     SessionValue("steerai.session.helper_monitor.HOOK_ALIVE_DEADLINE_S", "P3h", None),
+    SessionValue("steerai.loop2.consent.HOOK_PROOF_MAX_AGE_S", "P10", None),
 )

@@ -1890,6 +1890,20 @@ def test_the_desk_proves_both_hooks_with_a_fresh_probe() -> None:
     world.desk.prove_hooks()
     assert platform.monitor.probes == at_start + 1
     assert world.interrupted() is None
+    assert platform.monitor.pointer_only == 0, "both halves: step 3 unchanged"
+
+
+def test_the_desks_gated_proof_is_the_pointer_probe_alone() -> None:
+    """[V2.240] (6): one sender and one reader moved together: the gated act port's proof goes
+    through the same wait and loss rules with the pointer half alone."""
+    world, platform = _world()
+    at_start = platform.monitor.probes
+    world.desk.prove_pointer()
+    assert (platform.monitor.probes, platform.monitor.pointer_only) == (at_start + 1, 1)
+    assert world.interrupted() is None
+    platform.monitor.seen = False
+    with pytest.raises(PortInterrupted, match="monitor_lost"):
+        world.desk.prove_pointer()
 
 
 def test_a_probe_not_seen_by_both_hooks_in_time_is_a_lost_monitor() -> None:

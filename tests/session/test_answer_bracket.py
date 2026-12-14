@@ -571,7 +571,9 @@ def test_a_key_reads_the_foregrounds_process_a_click_the_pointers_a_wheel_both()
     assert read_seen(reads, message=None, pt=(0, 0), lag_ms=3) == Seen(TARGET, None, 3)
     click = read_seen(reads, message=WM_LBUTTONDOWN, pt=(7, 9), lag_ms=0)
     assert click == Seen(None, CONSOLE, 0, CONSOLE)
-    assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(1, 2), lag_ms=0) == Seen(TARGET, CONSOLE, 0)
+    assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(1, 2), lag_ms=0) == Seen(
+        TARGET, CONSOLE, 0, CONSOLE
+    )
     assert "window_at:7,9" in reads.calls
 
 
@@ -670,7 +672,9 @@ def test_a_window_another_process_created_reads_as_its_root_owners_process(windo
     assert read_seen(reads, message=None, pt=(0, 0), lag_ms=0) == Seen(TARGET, None, 0)
     click = read_seen(reads, message=WM_LBUTTONDOWN, pt=(3, 3), lag_ms=0)
     assert click == Seen(None, TARGET, 0, TARGET)
-    assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(3, 3), lag_ms=0) == Seen(TARGET, TARGET, 0)
+    assert read_seen(reads, message=WM_MOUSEWHEEL, pt=(3, 3), lag_ms=0) == Seen(
+        TARGET, TARGET, 0, TARGET
+    )
     assert f"process_of:{window:#x}" not in reads.calls, "the process of the root owner only"
     c = _v2()
     c.open_bracket(TARGET)

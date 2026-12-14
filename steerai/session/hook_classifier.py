@@ -25,7 +25,7 @@ the foreground window and the window under the pointer; a failed ancestor read i
 is open these are a takeover: a key while the foreground window's process is the target's; a click
 whose window under the pointer, or the first top-level window at the point with disabled windows
 included ([V2.227], [V2.230]: the second read), is the target's process's; a wheel when the
-foreground or the window under the pointer is; any injected event
+foreground or either of those two under-pointer reads is ([V2.240] (4)); any injected event
 that is not the outstanding probe (a key, click or wheel); an event carrying this run's own tag that
 is not the probe (Steer sends nothing else while an ask is open); and any event whose reads are
 unread (missing, zero or negative, a read that raised, a failed ancestor read, or a callback later
@@ -186,8 +186,8 @@ def read_seen(
     None) the process of the foreground's root owner; for a click that of the root owner of the
     window under `pt` and, the second read ([V2.227], [V2.230]), that of the root owner of the
     first top-level window at `pt` with disabled windows included; for a wheel the foreground and
-    the window under `pt` (whether a wheel takes the second read is not ruled); a bare move reads
-    nothing. No reader: None (every key, click and wheel is then unread). Called only while a
+    both under-pointer reads ([V2.240] (4)); a bare move reads nothing. No reader: None (every
+    key, click and wheel is then unread). Called only while a
     bracket is open, so outside one the second read is never made (v1 never opens one)."""
     if reads is None:
         return None
@@ -195,12 +195,11 @@ def read_seen(
         return Seen(lag_ms=lag_ms)
     front = message is None or message in WHEEL_MESSAGES
     under = message is not None
-    click = under and not front
     return Seen(
         foreground=_process(reads, reads.foreground) if front else None,
         under=_process(reads, lambda: reads.window_at(*pt)) if under else None,
         lag_ms=lag_ms,
-        top=_process(reads, lambda: reads.top_window_at(*pt)) if click else None,
+        top=_process(reads, lambda: reads.top_window_at(*pt)) if under else None,
     )
 
 
@@ -570,9 +569,9 @@ class Classifier:
         seen: Seen | None,
     ) -> None:
         """A mouse event inside an open bracket: a bare move is never a takeover; a click whose
-        either read (the window under the pointer, the first top-level window at the point) is
-        the target's application, or a wheel when the pointer's or the foreground's application
-        is the target's, is a takeover; so is a foreign click or wheel."""
+        either under-pointer read (the window under the pointer, the first top-level window at
+        the point) is the target's application, or a wheel when either of those or the
+        foreground is ([V2.240] (4)), is a takeover; so is a foreign click or wheel."""
         if message == WM_MOUSEMOVE:
             # a bare move is never a takeover, injected or tagged or not: it activates nothing
             # (#566 ruling under [V2.193]); the probe's own move still proves the hook
@@ -585,8 +584,7 @@ class Classifier:
         injected = bool(flags & LLMHF_INJECTED)
         if self._bracket_foreign(now, extra=extra, proof=proof, injected=injected, hook="mouse"):
             return
-        wheel = message in WHEEL_MESSAGES
-        if self._aimed(target, seen, front=wheel, under=True, top=not wheel):
+        if self._aimed(target, seen, front=message in WHEEL_MESSAGES, under=True, top=True):
             self._takeover(now, injected=False)
             return
         self._count("answer")

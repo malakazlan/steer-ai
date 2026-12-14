@@ -12,7 +12,7 @@ import pytest
 from steerai.loop2 import session_set
 from steerai.loop2.session_set import SESSION_SET
 
-PROBES = frozenset({"P1", "P3h", "P12", "P13", "P14"})
+PROBES = frozenset({"P1", "P3h", "P10", "P12", "P13", "P14"})
 
 
 def _value(path: str) -> object:
