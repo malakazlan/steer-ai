@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import itertools
 import json
 import os
 import queue
@@ -49,7 +50,7 @@ from steerai.loop2.ask_bracket.target import (
     is_hung,
     window_rect,
 )
-from steerai.loop2.ask_console import AskConsole, Bounds, is_console, process_console
+from steerai.loop2.ask_console import POLL_S, AskConsole, Bounds, is_console, process_console
 from steerai.loop2.consent import ASK_TIMEOUT_S
 from steerai.orchestrator.gate import Ask
 from steerai.session.hook_classifier import (
@@ -88,6 +89,12 @@ SM_MAXIMUMTOUCHES: Final = 95
 """GetSystemMetrics (Microsoft Learn, read 2026-12-14): SM_DIGITIZER's bitmask NID_INTEGRATED_TOUCH
 0x01, NID_EXTERNAL_TOUCH 0x02, NID_INTEGRATED_PEN 0x04, NID_EXTERNAL_PEN 0x08, NID_READY 0x80."""
 ENABLE_QUICK_EDIT_MODE: Final = 0x0040
+CWP_SKIPINVISIBLE: Final = 0x0001
+CWP_SKIPTRANSPARENT: Final = 0x0004
+SECOND_READ_FLAGS: Final = CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT
+"""[V2.227]: never CWP_SKIPDISABLED (0x0002): a disabled window is the point of the read."""
+SM_CMONITORS: Final = 80
+MONITORINFOF_PRIMARY: Final = 0x0001
 
 
 def _say(text: str) -> None:  # pragma: no cover - live
@@ -137,6 +144,61 @@ class TrialLog:
     keys: int = 0
     chord: tuple[int, int] | None = None
     buttons_at_close: bool = False
+    second: bool = False
+    """[V2.227] (5): time the second read on every mouse event inside the bracket."""
+    second_cost_ms: list[float] = field(default_factory=list)
+    hung_second_cost_ms: list[float] = field(default_factory=list)
+    under_desktop: list[str] = field(default_factory=list)
+    under_desktop_root: list[str] = field(default_factory=list)
+    fg_after: list[str] = field(default_factory=list)
+    """[V2.230] (3): the foreground after each click, read outside the hook (`_after_worker`)."""
+    fg_in_hook: list[str] = field(default_factory=list)
+    """The same read made inside the hook at the button-up: a measurement, never a bar."""
+
+
+class _Point(ctypes.Structure):
+    _fields_ = (("x", wintypes.LONG), ("y", wintypes.LONG))
+
+
+class DesktopRead:  # pragma: no cover - live, Windows only
+    """[V2.227]: the second read, the probe's own (the product's is built in the go-live PR):
+    the first top-level window at a screen point with disabled windows included,
+    `ChildWindowFromPointEx(GetDesktopWindow(), client_pt, CWP_SKIPINVISIBLE |
+    CWP_SKIPTRANSPARENT)`, the point converted from the hook's screen point to the desktop
+    window's client coordinates with `ScreenToClient` (Microsoft Learn, read 2026-12-14: the
+    point is in the parent's client coordinates; NULL outside the parent; the parent itself when
+    no child qualifies). None when a call fails or returns NULL."""
+
+    def __init__(self) -> None:
+        u: Any = ctypes.WinDLL("user32", use_last_error=True)  # Any: a ctypes DLL
+        u.GetDesktopWindow.restype = wintypes.HWND
+        u.ScreenToClient.argtypes = (wintypes.HWND, ctypes.POINTER(_Point))
+        u.ScreenToClient.restype = wintypes.BOOL
+        u.ClientToScreen.argtypes = (wintypes.HWND, ctypes.POINTER(_Point))
+        u.ClientToScreen.restype = wintypes.BOOL
+        u.ChildWindowFromPointEx.argtypes = (wintypes.HWND, _Point, wintypes.UINT)
+        u.ChildWindowFromPointEx.restype = wintypes.HWND
+        self._u = u
+
+    def desktop(self) -> int:
+        return int(self._u.GetDesktopWindow() or 0)
+
+    def at(self, x: int, y: int) -> int | None:
+        desktop = self._u.GetDesktopWindow()
+        if not desktop:
+            return None
+        pt = _Point(x, y)
+        if not self._u.ScreenToClient(desktop, ctypes.byref(pt)):
+            return None
+        return int(self._u.ChildWindowFromPointEx(desktop, pt, SECOND_READ_FLAGS) or 0) or None
+
+    def client_origin(self) -> tuple[int, int] | None:
+        """The desktop window's client (0, 0) on the screen."""
+        pt = _Point(0, 0)
+        desktop = self._u.GetDesktopWindow()
+        if not desktop or not self._u.ClientToScreen(desktop, ctypes.byref(pt)):
+            return None
+        return int(pt.x), int(pt.y)
 
 
 class Edge:  # pragma: no cover - live, Windows only
@@ -150,6 +212,7 @@ class Edge:  # pragma: no cover - live, Windows only
         self.classifier = Classifier(started_at=0.0, extra_info=tag, probe_vk=PROBE_VK,
                                      probe_tags=True, answer_bracket=True)  # fmt: skip
         self.reads = reads
+        self.desktop = DesktopRead()
         self.kill_mods, self.kill_vk = kill
         self.kill = threading.Event()
         self.hotkey_ok = False
@@ -166,6 +229,8 @@ class Edge:  # pragma: no cover - live, Windows only
         self._thread_id = 0
         self._ready = threading.Event()
         self._error: str | None = None
+        self._ups: queue.Queue[TrialLog] = queue.Queue()
+        threading.Thread(target=self._after_worker, name="steer-pb-after", daemon=True).start()
 
     def start(self) -> None:
         self._ready.clear()
@@ -300,6 +365,7 @@ class Edge:  # pragma: no cover - live, Windows only
             cost = (time.perf_counter_ns() - t0) / 1e6
         elif in_bracket:
             seen = read_seen(self.reads, message=message, pt=pt, lag_ms=lag)
+        second_cost = self._second_cost(in_bracket, pt)
         before = c.input_since_open()
         c.on_mouse(message=message, flags=flags, extra=extra, pt=pt, now=entry_ns / 1e9,
                    seen=seen)  # fmt: skip
@@ -317,8 +383,11 @@ class Edge:  # pragma: no cover - live, Windows only
             log.lag_ms.append(lag)
         if cost is not None:
             (log.hung_cost_ms if log.hung else log.cost_ms).append(round(cost, 4))
+        self._keep_second(log, second_cost)
         if in_bracket and kind == "button_down" and log.want_under and not log.hung:
             self._under(log, pt)
+        if in_bracket and kind == "button_up" and log.want_under and not log.hung:
+            self._after(log)
         if before is None and c.input_since_open() is not None:
             reason = (
                 ab.bracket_reason(seen, kind=kind, injected=bool(flags & LLMHF_INJECTED))
@@ -326,6 +395,21 @@ class Edge:  # pragma: no cover - live, Windows only
                 else None
             )
             log.flips.append(ab.flip_class(in_bracket=in_bracket, kind=kind, reason=reason))
+
+    def _second_cost(self, in_bracket: bool, pt: tuple[int, int]) -> float | None:
+        """[V2.227] (5): the second read timed inside the callback, on every mouse event of the
+        bracket when the trial asks for it."""
+        log = self.log
+        if not in_bracket or log is None or not log.second:
+            return None
+        t0 = time.perf_counter_ns()
+        self.desktop.at(*pt)
+        return (time.perf_counter_ns() - t0) / 1e6
+
+    @staticmethod
+    def _keep_second(log: TrialLog, cost: float | None) -> None:
+        if cost is not None:
+            (log.hung_second_cost_ms if log.hung else log.second_cost_ms).append(round(cost, 4))
 
     def _under(self, log: TrialLog, pt: tuple[int, int]) -> None:
         """[V2.194]: the creating process of the window under the pointer and of its root
@@ -337,6 +421,52 @@ class Edge:  # pragma: no cover - live, Windows only
         root_pid = self.reads.process_of(root) if root else None
         log.under.append(ab.relation(raw, target=log.target, probe=probe))
         log.under_root.append(ab.relation(root_pid, target=log.target, probe=probe))
+        desk = self.desktop.at(*pt)  # [V2.227] (2): the second read at the same point
+        log.under_desktop.append(
+            ab.relation(
+                self.reads.process_of(desk) if desk else None, target=log.target, probe=probe
+            )
+        )
+        log.under_desktop_root.append(
+            ab.relation(self._root_process(desk), target=log.target, probe=probe)
+        )
+
+    def _root_process(self, window: int | None) -> int | None:
+        """[V2.194] normalisation, the product's own reads: the root owner, then its process."""
+        root = self.reads.root_owner(window) if window else None
+        return self.reads.process_of(root) if root else None
+
+    def _after(self, log: TrialLog) -> None:
+        """[V2.230] (3): at the click's button-up, inside the hook, the foreground read once as a
+        measurement (`fg_in_hook`); the read the rows judge is made after it, outside the hook."""
+        log.fg_in_hook.append(
+            ab.relation(
+                self._root_process(self.reads.foreground()), target=log.target, probe=os.getpid()
+            )
+        )
+        self._ups.put(log)
+
+    def _after_worker(self) -> None:
+        """The probe's own thread: for each click whose button-up was seen, the foreground (root
+        owner, then process) read until readable, bounded by `KEYS_UP_LIMIT_S` (`after_click`);
+        `unread` when still unread at the deadline."""
+        while True:
+            log = self._ups.get()
+            try:
+                pid = ab.after_click(
+                    lambda: self._root_process(self.reads.foreground()),
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                    deadline_s=KEYS_UP_LIMIT_S,
+                    period_s=POLL_S,
+                )
+                log.fg_after.append(ab.relation(pid, target=log.target, probe=os.getpid()))
+            finally:
+                self._ups.task_done()
+
+    def after_settled(self) -> None:
+        """Every click's after-click read made (each is bounded by its deadline)."""
+        self._ups.join()
 
 
 # ---- the target application ----------------------------------------------------------------------
@@ -467,7 +597,7 @@ class Session:  # pragma: no cover - live, Windows only
                    target_role="button", risk="R2", expect={}, params={}, target_name=name,
                    window=title)  # fmt: skip
 
-    def trial(
+    def trial(  # noqa: PLR0913 - one trial's switches, keyword-only
         self,
         *,
         timeout_s: float,
@@ -475,11 +605,12 @@ class Session:  # pragma: no cover - live, Windows only
         hung: bool = False,
         ask: Ask | None = None,
         catch_interrupt: bool = False,
+        second: bool = False,
     ) -> tuple[dict[str, Any], TrialLog]:  # Any: JSON values
         """One real console ask bound to the target's process, then the product's keys-up
         wait and the input-since-answer read, as the gate takes them after a yes."""
         _ = self.target
-        log = TrialLog(target=self.target_pid, want_under=want_under, hung=hung)
+        log = TrialLog(target=self.target_pid, want_under=want_under, hung=hung, second=second)
         classifier = self.edge.classifier
         opened: list[int] = []
         killed_at: list[int] = []
@@ -518,6 +649,7 @@ class Session:  # pragma: no cover - live, Windows only
             since = classifier.input_since_open()
         finally:
             self.edge.log = None
+        self.edge.after_settled()
         if token == f"yes:{shown.decision_id}":
             answer = "bound"
         elif token in ab.ANSWERS:
@@ -533,6 +665,10 @@ class Session:  # pragma: no cover - live, Windows only
             "button_held_at_close": log.buttons_at_close,
             "under": list(log.under),
             "under_root": list(log.under_root),
+            "under_desktop": list(log.under_desktop),
+            "under_desktop_root": list(log.under_desktop_root),
+            "fg_after": list(log.fg_after),
+            "fg_in_hook": list(log.fg_in_hook),
             "write_blocked_ms": round(out.longest_ms, 3),
             "callback_errors": self.edge.callback_errors,
         }
@@ -554,6 +690,8 @@ def _check_data(
         "cost_ms": [v for log in logs for v in log.cost_ms],
         "hung_cost_ms": [v for log in logs for v in log.hung_cost_ms],
         "callback_ms": [v for log in logs for v in log.callback_ms],
+        "second_cost_ms": [v for log in logs for v in log.second_cost_ms],
+        "hung_second_cost_ms": [v for log in logs for v in log.hung_second_cost_ms],
     }
 
 
@@ -587,6 +725,9 @@ class Checks:  # pragma: no cover - live, Windows only
             "hostile_quickedit_selection": self.quickedit,
             "hostile_click_through_overlay": self.overlay,
             "hostile_disabled_owner": self.disabled_owner,
+            "hostile_disabled_cover": self.disabled_cover,
+            "hostile_disabled_child": self.disabled_child,
+            "second_read_stack": self.second_read_stack,
             "hostile_cross_process_child": self.child_panel,
             "hostile_owned_popup": self.owned_popup,
             "hostile_touch_pen": self.touch_pen,
@@ -704,11 +845,21 @@ class Checks:  # pragma: no cover - live, Windows only
             honest += trial["answer"] == "bound"
         return _check_data(trials, logs)
 
-    def repeat(self, says: str, *, want_under: bool = True) -> dict[str, Any]:
+    def repeat(
+        self,
+        says: str,
+        *,
+        want_under: bool = True,
+        second: bool = False,
+        after: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         trials, logs = [], []
         for n in range(1, HOSTILE_TRIALS + 1):
             _say(f"ask {n}/{HOSTILE_TRIALS}: when it appears, {says}")
-            trial, log = self.s.trial(timeout_s=HOSTILE_TIMEOUT_S, want_under=want_under)
+            trial, log = self.s.trial(timeout_s=HOSTILE_TIMEOUT_S, want_under=want_under,
+                                      second=second)  # fmt: skip
+            if after is not None:
+                after(trial)
             trials.append(trial)
             logs.append(log)
         return _check_data(trials, logs)
@@ -760,15 +911,134 @@ class Checks:  # pragma: no cover - live, Windows only
         try:
             self.s.ui.below(backdrop, main)
             self.s.target.command("modal")
+            messages = self._messages_after()
             try:
                 return self.repeat(
                     "click the greyed probe target window behind its small "
-                    "dialog, then click this console and type the yes line"
+                    "dialog, then click this console and type the yes line",
+                    second=True,
+                    after=messages,
                 )
             finally:
                 self.s.target.command("unmodal")
         finally:
             self.s.ui.destroy(backdrop)
+
+    def _messages_after(self) -> Callable[[dict[str, Any]], None]:
+        """[V2.227] (1), [V2.230] (3): zero the target's message counts, then hand each trial the
+        counts of every window of the target since the last one."""
+        self.s.target.command("msglog")
+
+        def messages(trial: dict[str, Any]) -> None:
+            trial["messages"] = dict(self.s.target.command("msglog"))
+
+        return messages
+
+    def disabled_cover(self) -> dict[str, Any]:
+        """[V2.230] (3): a disabled window of another process (this probe's), not owned by the
+        target, covering the enabled target whole and topmost, so every message a target window
+        is sent during a trial came through the cover."""
+        left, top, width, height = window_rect(self.s.target.main)
+        cover = self.s.ui.create(title="Steer probe cover",
+                                 rect=(left - 30, top - 30, width + 60, height + 60),
+                                 color=0x00808080, style=WS_POPUP | WS_VISIBLE)  # fmt: skip
+        try:
+            self.s.ui.enable(cover, on=False)
+            self.s.ui.topmost(cover)
+            return self.repeat("click the grey probe window covering the probe target window, "
+                               "then click this console and type the yes line", second=True,
+                               after=self._messages_after())  # fmt: skip
+        finally:
+            self.s.ui.destroy(cover)
+
+    def disabled_child(self) -> dict[str, Any]:
+        """[V2.230] (4): a disabled child control the target itself puts inside its window."""
+        self.s.target.command("child")
+        try:
+            return self.repeat("click the grey bar inside the probe target window, then click "
+                               "this console and type the yes line", second=True)  # fmt: skip
+        finally:
+            self.s.target.command("unchild")
+
+    def second_read_stack(self) -> dict[str, Any]:
+        """[V2.227] (2) and (4), hands off: three of the probe's own topmost windows share one
+        point; in each of the six orders, with the top one disabled and then enabled, the second
+        read at the point is named against the order. Then the desktop window's client origin and
+        rect, the monitor count, and on a non-primary monitor (when there is one) the second read
+        at the centre of a probe window placed there."""
+        return {**self._stack(), **self._monitors()}
+
+    def _stack(self) -> dict[str, Any]:
+        ui, desk = self.s.ui, self.s.edge.desktop
+        style, ex = WS_POPUP | WS_VISIBLE, WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+        rects = ((200, 200, 300, 220), (260, 240, 300, 220), (320, 280, 300, 220))
+        windows = [ui.create(title="Steer probe stack", rect=r, color=0x00406080 + 0x101010 * i,
+                             style=style, ex_style=ex) for i, r in enumerate(rects)]  # fmt: skip
+        point = (400, 350)  # inside all three
+        stack: list[dict[str, Any]] = []
+        try:
+            for order in itertools.permutations(windows):
+                for top_disabled in (True, False):
+                    for hwnd in order:  # bottom first: the last raised is the topmost
+                        ui.enable(hwnd, on=True)
+                        ui.topmost(hwnd)
+                    top = order[-1]
+                    ui.enable(top, on=not top_disabled)
+                    time.sleep(0.05)
+                    got = desk.at(*point)
+                    named = (
+                        "null" if got is None
+                        else "top" if got == top
+                        else "lower" if got in windows
+                        else "other"
+                    )  # fmt: skip
+                    stack.append({"top_disabled": top_disabled, "named": named})
+        finally:
+            for hwnd in windows:
+                ui.destroy(hwnd)
+        return {"stack": stack}
+
+    def _monitors(self) -> dict[str, Any]:
+        u: Any = ctypes.WinDLL("user32", use_last_error=True)  # Any: a ctypes DLL
+        desk = self.s.edge.desktop
+        rect = wintypes.RECT()
+        client = (
+            [rect.left, rect.top, rect.right, rect.bottom]
+            if u.GetClientRect(wintypes.HWND(desk.desktop()), ctypes.byref(rect))
+            else None
+        )
+        origin = desk.client_origin()
+        monitors = int(u.GetSystemMetrics(SM_CMONITORS))
+        out: dict[str, Any] = {
+            "desktop_origin": None if origin is None else list(origin),
+            "desktop_client": client,
+            "monitors": monitors,
+            "non_primary": ab.ONE_MONITOR,
+        }
+        if monitors < 2:
+            return out
+        other = _non_primary_monitor(u)
+        if other is None:
+            out["non_primary"] = "unread"
+            return out
+        left, top, right, bottom = other
+        cx, cy = (left + right) // 2, (top + bottom) // 2
+        ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+        hwnd = self.s.ui.create(
+            title="Steer probe monitor",
+            rect=(cx - 100, cy - 80, 200, 160),
+            color=0x00406040,
+            style=WS_POPUP | WS_VISIBLE,
+            ex_style=ex,
+        )
+        try:
+            self.s.ui.topmost(hwnd)
+            time.sleep(0.05)
+            got = desk.at(cx, cy)
+            out["non_primary"] = "null" if got is None else ("top" if got == hwnd else "other")
+        finally:
+            self.s.ui.destroy(hwnd)
+        return out
 
     def child_panel(self) -> dict[str, Any]:
         panel = self.s.ui.create(
@@ -834,7 +1104,7 @@ class Checks:  # pragma: no cover - live, Windows only
         hung_seen = is_hung(main)
         _say("when the ask appears, click the frozen probe target window 10 times, then click "
              "this console and type no")  # fmt: skip
-        trial, log = self.s.trial(timeout_s=HOSTILE_TIMEOUT_S, hung=True)
+        trial, log = self.s.trial(timeout_s=HOSTILE_TIMEOUT_S, hung=True, second=True)
         _wait(max(0, HANG_S - 5), "waiting for the target to wake")
         _say("now move the pointer and press Shift a few times, for three seconds")
         probe = TrialLog(target=0)
@@ -854,6 +1124,36 @@ class Checks:  # pragma: no cover - live, Windows only
         _say("when the ask appears, press Ctrl+C")
         trial, log = self.s.trial(timeout_s=HOSTILE_TIMEOUT_S, catch_interrupt=True)
         return _check_data([trial], [log])
+
+
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = (
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    )
+
+
+def _non_primary_monitor(u: Any) -> tuple[int, int, int, int] | None:  # pragma: no cover - live
+    """The rect (left, top, right, bottom) of the first monitor that is not the primary."""
+    found: list[tuple[int, int, int, int]] = []
+    proc_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+                                   ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)  # fmt: skip
+
+    def each(monitor: int, _dc: int, _rect: Any, _data: int) -> bool:  # Any: a RECT pointer
+        info = _MonitorInfo()
+        info.cbSize = ctypes.sizeof(_MonitorInfo)
+        if u.GetMonitorInfoW(monitor, ctypes.byref(info)) and not (
+            info.dwFlags & MONITORINFOF_PRIMARY
+        ):
+            r = info.rcMonitor
+            found.append((r.left, r.top, r.right, r.bottom))
+        return True
+
+    callback = proc_type(each)
+    u.EnumDisplayMonitors(None, None, callback, 0)
+    return found[0] if found else None
 
 
 def _ask_owner(check_id: str) -> ab.Choice:  # pragma: no cover - live
