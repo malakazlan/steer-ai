@@ -563,7 +563,7 @@ def test_a_final_without_cache_counters_fails_the_cache_gate() -> None:
     )
 
 
-def test_stage1_accepts_recorded_and_priced_cache_counters() -> None:
+def test_stage1_accepts_whole_cache_counters() -> None:
     """Step 6 R8 ([V2.219] (2), lead clarification for 6.1): caching is on (#485), so cache
     counters of zero or more pass; a read on every run is what main sends. The "priced" half is
     checked from the call records in 6.2: the final line has no per-category cost to check."""
