@@ -16,7 +16,7 @@ from steerai.action.execution import UiaBindings
 from steerai.action.executor import Action, Executor
 from steerai.action.live_reads import UiaLiveReads
 from steerai.action.physical import PhysicalAction, PhysicalExecutor
-from steerai.errors import ErrorCode
+from steerai.errors import ErrorCode, SteerError
 from steerai.probes.chrome_a11y import CHROME_DEFAULT, launch_chrome, stop_chrome
 from steerai.probes.uia_snapshot import UiaClient
 from steerai.probes.win_input import acquire_foreground
@@ -26,6 +26,7 @@ from steerai.verify.strength import Params, strength, template_for
 from steerai.verify.t1 import label_of_record, verify
 from steerai.world.elements import Element
 from steerai.world.model import Snapshot, WorldModel
+from tests._window_state import front_state, note_failed_look
 
 pytestmark = pytest.mark.windows
 PAGE = Path(__file__).resolve().parents[2] / "steerai" / "probes" / "pages" / "inbox.html"
@@ -37,11 +38,18 @@ def _observe_until_exposed(model: WorldModel, hwnd: int, *, max_s: float = 25.0)
     10-25 s); observe until the composer is exposed or `max_s` elapse."""
     deadline = time.monotonic() + max_s
     while True:
-        snapshot = model.observe(hwnd, cap_s=5.0)
+        started = time.monotonic()
+        try:
+            snapshot = model.observe(hwnd, cap_s=5.0)
+        except SteerError as exc:
+            note_failed_look(exc, hwnd, started)
+            raise
         if any(e.role == "Edit" and e.name == "Message" for e in snapshot.elements):
             return snapshot
         if time.monotonic() >= deadline:
-            raise AssertionError(f"composer never exposed; {snapshot.node_count} nodes")
+            raise AssertionError(
+                f"composer never exposed; {snapshot.node_count} nodes; {front_state(hwnd)}"
+            )
         time.sleep(0.5)
 
 
