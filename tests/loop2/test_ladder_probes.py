@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import json
+import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -85,7 +86,7 @@ def test_the_order_puts_every_probe_after_what_it_needs() -> None:
 def test_p7_and_p8_are_stopped_with_the_design_lines() -> None:
     stopped = {p.id: p for p in lpr.PROBES if not p.built}
     assert set(stopped) == {"P7", "P8"}
-    assert all("step-5.md" in p.stop for p in stopped.values())
+    assert all("step-5.md" in (p.stop or "") for p in stopped.values())
 
 
 def test_the_plan_prints_what_each_probe_does_its_minutes_and_its_memory() -> None:
@@ -266,7 +267,13 @@ def test_p5_supports_setfocus_only_when_every_field_kind_got_focus_and_caret() -
 def test_p6_reports_first_change_settle_and_proven_none_with_no_bar() -> None:
     data = {
         "success": [
-            {"target": "l12", "verb": "expand", "rung": "exp", "first_ms": 20.0, "settle_ms": 300.0},
+            {
+                "target": "l12",
+                "verb": "expand",
+                "rung": "exp",
+                "first_ms": 20.0,
+                "settle_ms": 300.0,
+            },
             {"target": "l08", "verb": "click", "rung": "clk", "first_ms": 40.0, "settle_ms": None},
         ],
         "noop": [{"target": "l08", "verb": "click", "rung": "inv", "none_ms": 900.0}],
@@ -566,7 +573,7 @@ def _acted(mine: int = 0, other: int = 0) -> Any:
         ("focus", None, False, 0, 0, "read_false"),
     ],
 )
-def test_a_trial_ending_follows_the_ladder_outcome_rules_on_the_page_log(  # noqa: PLR0913
+def test_a_trial_ending_follows_the_ladder_outcome_rules_on_the_page_log(  # noqa: PLR0917
     verb: str, not_sent: str | None, read_back: bool | None, mine: int, other: int, want: str
 ) -> None:
     got = lpr.ending(verb=verb, not_sent=not_sent, read_back=read_back, acted=_acted(mine, other))
@@ -591,3 +598,76 @@ def test_the_idle_guard_refuses_to_start_on_a_machine_in_use() -> None:
     guard = lpr.IdleGuard(idle=lambda: 1.0, clock=lambda: 0.0)
     with pytest.raises(lpr.PersonActive):
         guard.start()
+
+
+# ---- P9's measurement over a throwaway store ----------------------------------------------------
+
+
+def test_the_store_cost_times_every_lookup_of_a_store_it_filled(tmp_path: Path) -> None:
+    from steerai.loop2.ladder_probes import store_cost  # noqa: PLC0415 - one probe's module
+
+    def same(data: bytes, **_kw: object) -> bytes:
+        return data
+
+    data = store_cost.measure(tmp_path / "store", protect=same, unprotect=same, lookups=40)
+    assert len(data["lookup_ms"]) == 40
+    assert data["hits"] == 40
+    assert data["entries"] == store_cost.ENTRIES
+    assert all(isinstance(v, float) and v >= 0 for v in data["lookup_ms"])
+    assert lpr.sanitize(data) == data
+
+
+def test_the_store_cost_store_is_a_temporary_folder_it_removes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from steerai.loop2.ladder_probes import store_cost  # noqa: PLC0415 - one probe's module
+
+    made = tmp_path / "made"
+    seen: list[Path] = []
+
+    def mkdtemp(prefix: str) -> str:
+        made.mkdir()
+        return str(made)
+
+    def measure(root: Path, **_kw: object) -> dict[str, object]:
+        seen.append(root)
+        root.mkdir(parents=True)
+        (root / "x").write_text("x", encoding="utf-8")
+        return {"lookup_ms": [], "hits": 0, "entries": 0}
+
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    monkeypatch.setattr(store_cost, "measure", measure)
+    store_cost.p9({"probes": {}})
+    assert seen == [made / "store"]
+    assert not made.exists()
+
+
+# ---- P6's watch and P4's default action tokens ---------------------------------------------------
+
+
+def test_a_watch_reads_the_first_change_and_the_settle() -> None:
+    a, b, c = ("a",), ("b",), ("c",)
+    seen = [(10.0, a), (20.0, b), (30.0, c), (40.0, c), (50.0, c), (60.0, c)]
+    got = lpr.summarise(seen, a)
+    assert (got.first_ms, got.settle_ms, got.none_ms) == (20.0, 50.0, None)
+    assert got.fetch_ms == 10.0
+
+
+def test_a_change_that_never_settles_has_no_settle() -> None:
+    seen = [(10.0, ("b",)), (20.0, ("c",)), (30.0, ("d",))]
+    assert lpr.summarise(seen, ("a",)).settle_ms is None
+
+
+def test_a_watch_with_no_change_reads_the_time_to_a_proven_none() -> None:
+    seen = [(10.0, ("a",)), (20.0, ("a",)), (30.0, ("a",)), (40.0, ("a",))]
+    got = lpr.summarise(seen, ("a",))
+    assert (got.first_ms, got.settle_ms, got.none_ms) == (None, None, 30.0)
+    assert lpr.summarise([(10.0, ("a",))], ("a",)).none_ms is None
+
+
+def test_a_default_action_is_kept_only_as_a_closed_token() -> None:
+    assert lpr.default_action_token(" Press ") == "press"
+    assert lpr.default_action_token("jump") == "jump"
+    assert lpr.default_action_token(CANARY) == "other"
+    assert lpr.default_action_token("") == "none"
+    assert lpr.default_action_token(None) == "none"

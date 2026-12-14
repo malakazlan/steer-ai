@@ -276,6 +276,48 @@ def _stats(values: Sequence[object]) -> dict[str, Any]:  # Any: JSON
     }
 
 
+# ---- pure helpers of the live probes -------------------------------------------------------------
+
+STABLE_FETCHES: Final = 3
+"""Fetches with no change that make a settle (`world.model.STABLE_WINDOW`'s rule)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Watch:
+    first_ms: float | None
+    """The first poll whose tree differs from the one before the send."""
+    settle_ms: float | None
+    """After the first change, the poll that ends `STABLE_FETCHES` unchanged fetches."""
+    none_ms: float | None
+    """When no poll up to the limit differs from the tree before the send: the poll that ends the
+    first `STABLE_FETCHES` equal fetches (the earliest a proven none can be read)."""
+    fetch_ms: float | None
+
+
+def summarise(
+    seen: Sequence[tuple[float, tuple[object, ...]]], before: tuple[object, ...]
+) -> Watch:
+    first = next((i for i, (_t, f) in enumerate(seen) if f != before), None)
+    fetch = (seen[-1][0] - seen[0][0]) / (len(seen) - 1) if len(seen) > 1 else None
+    if first is None:
+        index = STABLE_FETCHES - 1
+        return Watch(None, None, seen[index][0] if len(seen) > index else None, fetch)
+    settle = None
+    for i in range(first, len(seen) - STABLE_FETCHES + 1):
+        if all(seen[j][1] == seen[i][1] for j in range(i, i + STABLE_FETCHES)):
+            settle = seen[i + STABLE_FETCHES - 1][0]
+            break
+    return Watch(seen[first][0], settle, None, fetch)
+
+
+def default_action_token(raw: object) -> str:
+    """The LegacyIAccessible DefaultAction as a closed token; never the raw string."""
+    if not isinstance(raw, str) or not raw.strip():
+        return "none"
+    word = raw.strip().casefold()
+    return word if word in DEFAULT_ACTIONS else "other"
+
+
 # ---- the report ----------------------------------------------------------------------------------
 
 
@@ -359,7 +401,9 @@ def _p1(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
         "cells_unreached": sorted(every - per_cell.keys()),
         "dead_rungs": sorted(k for k, n in verified.items() if n == 0),
         "no_ladder": sorted(
-            f"{p.get('target')}.{p.get('verb')}" for p in _records(data, "plans") if not p.get("order")
+            f"{p.get('target')}.{p.get('verb')}"
+            for p in _records(data, "plans")
+            if not p.get("order")
         ),
         "rtl_source": {
             "culture": _source(rtl, "culture_rtl"),
@@ -473,9 +517,7 @@ def _p5(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
         "setfocus": {k: dict(v) for k, v in setfocus.items()},
         "click_focus": {k: dict(v) for k, v in clicks.items()},
     }
-    return _row(
-        "P5", bar=NO_BAR, verdict=NO_BAR, measured=measured, supports={"setfocus_ok": ok}
-    )
+    return _row("P5", bar=NO_BAR, verdict=NO_BAR, measured=measured, supports={"setfocus_ok": ok})
 
 
 def _p6(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
