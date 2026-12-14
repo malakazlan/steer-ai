@@ -1,24 +1,29 @@
-"""The step 6 batch rule as ruled after PR #599's review (design step 6 §9, [V2.224]): one table,
-first match wins. Without a quiet token it is exactly the existing rule; with one
-(`frame_changed`, `title_only`, `dismissed`) the batch continues only onto the acted element,
-before an R0 or R1 action, on the class rule, with a quiet frame and owned removals. Steps 3 to
-5 keep `batch_continues` (R10, `test_invariants_batch.py`)."""
+"""The step 6 batch rule as ruled after PR #599's review (design step 6 §9, [V2.224]; row 9 as
+amended by [V2.231]): one table, first match wins. Without a quiet token it is exactly the
+existing rule; with one (`frame_changed`, `title_only`, `dismissed`) the batch continues only
+onto the acted element, before an R0 or R1 action, on the class rule, with a quiet frame, and a
+`dismissed` only after a pick whose removals are owned. Steps 3 to 5 keep `batch_continues`
+(R10, `test_invariants_batch.py`)."""
 
 from __future__ import annotations
 
 import itertools
 import random
 from collections.abc import Sequence
+from typing import get_args
 
 import pytest
 
 from steerai.loop2.batch import (
     CONTINUING_TOKENS,
     OWN_CLASSES,
+    PICK_VERBS,
     QUIET_TOKENS,
     batch_continues,
     batch_continues_s6,
+    batch_row_s6,
 )
+from steerai.loop2.decision import Verb
 from steerai.loop2.frame_noise import FrameChange, frame_change, removals_owned
 from steerai.orchestrator.contracts import Risk
 from steerai.world.effects import EffectClass, EffectReport, Observed, Token, Unread, observe
@@ -46,6 +51,8 @@ from tests.loop2.world_fakes import report
 
 FRAMES: tuple[FrameChange, ...] = ("none", "names_only", "other", "unread")
 RISKS: tuple[Risk, ...] = ("R0", "R1", "R2", "R3")
+VERBS: tuple[Verb, ...] = get_args(Verb)
+NON_PICK_VERBS: tuple[Verb, ...] = tuple(v for v in VERBS if v not in PICK_VERBS)
 
 
 def _go(
@@ -57,6 +64,7 @@ def _go(
     owned: bool = True,
     next_risk: Risk = "R1",
     next_on_acted: bool = True,
+    acted_verb: Verb = "type",
 ) -> bool:
     return batch_continues_s6(
         effect,
@@ -66,6 +74,30 @@ def _go(
         removals_owned=owned,
         next_risk=next_risk,
         next_on_acted=next_on_acted,
+        acted_verb=acted_verb,
+    )
+
+
+def _row(
+    effect: EffectReport,
+    *,
+    verified_type: bool = True,
+    same_target: bool = True,
+    frame: FrameChange = "none",
+    owned: bool = True,
+    next_risk: Risk = "R1",
+    next_on_acted: bool = True,
+    acted_verb: Verb = "type",
+) -> tuple[int, bool]:
+    return batch_row_s6(
+        effect,
+        verified_type=verified_type,
+        same_target=same_target,
+        frame=frame,
+        removals_owned=owned,
+        next_risk=next_risk,
+        next_on_acted=next_on_acted,
+        acted_verb=acted_verb,
     )
 
 
@@ -74,11 +106,18 @@ TYPED_ONE = report("own_value", tokens=["frame_changed", "moved"])
 
 
 def test_the_worked_example_continues() -> None:
-    assert _go(TYPED_ONE, frame="names_only", next_risk="R1") is True
+    assert _go(TYPED_ONE, frame="names_only", next_risk="R1", acted_verb="type") is True
+    assert _row(TYPED_ONE, frame="names_only", next_risk="R1", acted_verb="type") == (10, True)
 
 
 def test_the_quiet_tokens_are_the_three_the_design_names() -> None:
     assert frozenset({"frame_changed", "title_only", "dismissed"}) == QUIET_TOKENS
+
+
+def test_the_pick_verbs_are_the_three_the_ruling_names() -> None:
+    """[V2.231]: choose, select and check, all inside the closed verb vocabulary."""
+    assert frozenset({"choose", "select", "check"}) == PICK_VERBS
+    assert set(VERBS) >= PICK_VERBS
 
 
 # ---- rows 1 and 2 ------------------------------------------------------------------------------
@@ -115,6 +154,7 @@ _GRID_TOKENS: tuple[frozenset[Token], ...] = (
     frozenset({"unknown:unstable"}),
 )
 _GRID_UNREAD: tuple[frozenset[Unread], ...] = (frozenset(), frozenset({"url"}))
+_GRID_VERBS: tuple[Verb, ...] = ("type", "choose", "click")
 
 
 def test_no_quiet_token_equals_the_existing_rule() -> None:
@@ -125,8 +165,8 @@ def test_no_quiet_token_equals_the_existing_rule() -> None:
         effect = report(*classes, tokens=list(tokens), unread=list(unread))
         for verified, same in itertools.product((True, False), repeat=2):
             existing = batch_continues(effect, verified_type=verified, same_target=same)
-            for frame, owned, risk, on_acted in itertools.product(
-                FRAMES, (True, False), RISKS, (True, False)
+            for frame, owned, risk, on_acted, verb in itertools.product(
+                FRAMES, (True, False), RISKS, (True, False), _GRID_VERBS
             ):
                 got = _go(
                     effect,
@@ -136,8 +176,9 @@ def test_no_quiet_token_equals_the_existing_rule() -> None:
                     owned=owned,
                     next_risk=risk,
                     next_on_acted=on_acted,
+                    acted_verb=verb,
                 )
-                assert got is existing, (classes, tokens, unread, verified, same, frame, risk)
+                assert got is existing, (classes, tokens, unread, verified, same, frame, verb)
 
 
 def test_moved_alone_ignores_the_frame_as_step_5_does() -> None:
@@ -172,8 +213,8 @@ def test_no_quiet_continuation_before_r2_or_r3(
 def test_a_quiet_token_continues_only_onto_the_acted_element(token: Token) -> None:
     """[V2.224] (5): a quiet change elsewhere may have recycled another target's row."""
     effect = report("own_value", tokens=[token])
-    assert _go(effect, next_on_acted=True) is True
-    assert _go(effect, next_on_acted=False) is False
+    assert _go(effect, verified_type=False, acted_verb="choose", next_on_acted=True) is True
+    assert _go(effect, verified_type=False, acted_verb="choose", next_on_acted=False) is False
 
 
 LIST_OUT = _el(60, "List", "Pinned", 2)
@@ -204,7 +245,7 @@ def test_a_recycled_row_outside_ends_the_batch_onto_its_checkbox() -> None:
 # ---- row 6: the class rule (R15b) --------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tokens", [["title_only"], ["frame_changed"], ["dismissed"]])
+@pytest.mark.parametrize("tokens", [["title_only"], ["frame_changed"]])
 def test_empty_classes_continue_only_after_a_verified_type(tokens: Sequence[Token]) -> None:
     """[V2.221]: a report whose only effects are quiet tokens has an EMPTY class set; it
     continues only after a verified type, never after a plain click."""
@@ -212,6 +253,14 @@ def test_empty_classes_continue_only_after_a_verified_type(tokens: Sequence[Toke
     assert effect.classes == frozenset()
     assert _go(effect, verified_type=True) is True
     assert _go(effect, verified_type=False) is False
+
+
+def test_empty_classes_with_dismissed_never_continue() -> None:
+    """After a verified type row 9 ends it ([V2.231]); after a pick, which has no read-back,
+    row 6 does."""
+    effect = report(tokens=["dismissed"])
+    assert _row(effect, verified_type=True, acted_verb="type") == (9, False)
+    assert _row(effect, verified_type=False, acted_verb="choose") == (6, False)
 
 
 def test_none_with_a_quiet_token_continues_only_after_a_verified_type() -> None:
@@ -285,14 +334,45 @@ def test_tokens_continue_only_with_frame_none_or_names_only(
     assert _go(TYPED_ONE, frame=frame) is expected
 
 
-# ---- row 9 (R15) -------------------------------------------------------------------------------
+# ---- row 9 (R15, amended by [V2.231]) ---------------------------------------------------------
 
 
-def test_dismissed_continues_only_with_owned_removals_pure() -> None:
+@pytest.mark.parametrize("verb", sorted(PICK_VERBS))
+def test_dismissed_continues_after_a_pick_only_with_owned_removals(verb: Verb) -> None:
     effect = report("own_state", tokens=["dismissed"])
-    assert _go(effect, owned=True) is True
-    assert _go(effect, owned=False) is False
-    assert _go(report("own_state", tokens=["frame_changed"]), owned=False, frame="names_only")
+    assert _go(effect, verified_type=False, acted_verb=verb, owned=True) is True
+    assert _go(effect, verified_type=False, acted_verb=verb, owned=False) is False
+    pure = report("own_state", tokens=["frame_changed"])
+    assert _go(pure, verified_type=False, acted_verb=verb, owned=False, frame="names_only")
+
+
+def test_choose_on_a_combobox_with_owned_dismissed_continues() -> None:
+    """The list closing after a pick: every other row passes, so row 10 decides."""
+    effect = report("own_value", tokens=["dismissed"])
+    assert _row(effect, verified_type=False, acted_verb="choose", owned=True) == (10, True)
+
+
+def test_autocomplete_after_a_verified_type_with_owned_dismissed_ends() -> None:
+    """[V2.231]'s hole: typing removes the field's own suggestion list (owned, frame none, the
+    class is the field's own value, the type verified) while a different list arrives later."""
+    effect = report("own_value", tokens=["dismissed"])
+    assert _go(effect, verified_type=True, acted_verb="type", owned=True) is False
+    assert _row(effect, verified_type=True, acted_verb="type", owned=True) == (9, False)
+
+
+@pytest.mark.parametrize("verb", NON_PICK_VERBS)
+@pytest.mark.parametrize("owned", [True, False])
+def test_every_non_pick_verb_ends_on_dismissed(verb: Verb, owned: bool) -> None:
+    effect = report("own_value", tokens=["dismissed"])
+    assert _row(effect, acted_verb=verb, owned=owned) == (9, False)
+
+
+def test_a_verb_outside_the_vocabulary_ends_on_dismissed() -> None:
+    """Fails closed as an unknown `frame` or `next_risk` does: not a pick, so row 9 ends it."""
+    effect = report("own_value", tokens=["dismissed"])
+    unknown = "drag"
+    got = _row(effect, verified_type=False, acted_verb=unknown)  # type: ignore[arg-type]  # a value outside the Literal on purpose
+    assert got == (9, False)
 
 
 POPUP = _el(20, "List", "Folders", 10)
@@ -300,8 +380,12 @@ ENTRY = _el(21, "ListItem", "Archive", 20)
 COLLAPSED = _set(PAGE, COMBO, caps=("collapsed",))
 LATER = _el(22, "Group", "Results", 10)
 LATER_HIT = _el(23, "ListItem", "Second result", 22)
+BOX = _el(24, "ComboBox", "Search", 10)
+BOX_EDIT = _el(25, "Edit", "Search", 24)
+BOX_LIST = _el(26, "List", "Suggestions", 24)
+BOX_ITEM = _el(27, "ListItem", "First suggestion", 26)
 
-PageCase = tuple[str, Observed, Observed, Element, bool, bool]
+PageCase = tuple[str, Observed, Observed, Element, bool, Verb, bool]
 
 PAGE_CASES: list[PageCase] = [
     (
@@ -310,6 +394,7 @@ PAGE_CASES: list[PageCase] = [
         _obs(_drop(COLLAPSED, OPTIONS, OPTION)),
         COMBO,
         False,
+        "choose",
         True,
     ),
     (
@@ -318,6 +403,7 @@ PAGE_CASES: list[PageCase] = [
         _obs(COLLAPSED),
         COMBO,
         False,
+        "choose",
         False,
     ),
     (
@@ -326,6 +412,7 @@ PAGE_CASES: list[PageCase] = [
         _obs(_drop(PAGE, WARN), value=TYPED),
         FIELD,
         True,
+        "type",
         False,
     ),
     (
@@ -334,6 +421,7 @@ PAGE_CASES: list[PageCase] = [
         _obs(_drop(PAGE, PANEL, HIT), value=TYPED),
         FIELD,
         True,
+        "type",
         False,
     ),
     (
@@ -342,6 +430,16 @@ PAGE_CASES: list[PageCase] = [
         _obs([*_drop(PAGE, PANEL, HIT), LATER, LATER_HIT], value=TYPED),
         FIELD,
         True,
+        "type",
+        False,
+    ),
+    (
+        "an owned staged swap under a combo box: typing removes its options",
+        _obs([*PAGE, BOX, BOX_EDIT, BOX_LIST, BOX_ITEM], value=EMPTY),
+        _obs([*PAGE, BOX, BOX_EDIT], value=TYPED),
+        BOX_EDIT,
+        True,
+        "type",
         False,
     ),
 ]
@@ -351,14 +449,89 @@ PAGE_CASES: list[PageCase] = [
 def test_dismissed_continues_only_for_owned_removals(case: PageCase) -> None:
     """R15 on page-shaped snapshots, through the real observer: the frame, the ownership and
     the rule are each computed, never given."""
-    _name, before, after, acted, verified, expected = case
+    _name, before, after, acted, verified, verb, expected = case
     rid = acted.runtime_id
     effect = observe(before, after, acted=rid)
     frame = frame_change(before, after, rid, effect)
     owned = removals_owned(before.snapshot, after.snapshot, acted)
     assert frame == "none", "every change here is inside the Document"
-    decided = _go(effect, verified_type=verified, frame=frame, owned=owned, next_risk="R1")
+    decided = _go(
+        effect,
+        verified_type=verified,
+        frame=frame,
+        owned=owned,
+        next_risk="R1",
+        acted_verb=verb,
+    )
     assert decided is expected
+
+
+def test_the_owned_staged_swap_is_owned_and_ended_by_row_9() -> None:
+    """[V2.231]'s seventh page through the real observer: the removal IS owned (the Edit's
+    ComboBox subtree) and the frame is none, so only the verb condition ends the batch."""
+    before = _obs([*PAGE, BOX, BOX_EDIT, BOX_LIST, BOX_ITEM], value=EMPTY)
+    after = _obs([*PAGE, BOX, BOX_EDIT], value=TYPED)
+    rid = BOX_EDIT.runtime_id
+    effect = observe(before, after, acted=rid)
+    assert "dismissed" in effect.tokens
+    frame = frame_change(before, after, rid, effect)
+    owned = removals_owned(before.snapshot, after.snapshot, BOX_EDIT)
+    assert (frame, owned) == ("none", True)
+    got = _row(effect, verified_type=True, frame=frame, owned=owned, acted_verb="type")
+    assert got == (9, False)
+
+
+# ---- the deciding row ([V2.231]) ----------------------------------------------------------------
+
+PICKED = report("own_value", tokens=["dismissed"])
+"""A pick whose list closed: every row passes under `_PASS`, so each test below breaks one."""
+_PASS: dict[str, object] = {"verified_type": False, "acted_verb": "choose"}
+
+
+def _pick_row(effect: EffectReport = PICKED, **changes: object) -> tuple[int, bool]:
+    return _row(effect, **{**_PASS, **changes})  # type: ignore[arg-type]  # test kwargs are _row's own
+
+
+def test_row_1_names_a_target_that_no_longer_resolves() -> None:
+    assert _pick_row(same_target=False) == (1, False)
+
+
+def test_row_2_names_an_unread_fact() -> None:
+    assert _pick_row(report("own_value", tokens=["dismissed"], unread=["url"])) == (2, False)
+
+
+def test_row_3_names_a_report_without_a_quiet_token() -> None:
+    assert _pick_row(report("own_value", tokens=["moved"])) == (3, True)
+    assert _pick_row(report("content_changed")) == (3, False)
+
+
+def test_row_4_names_a_next_action_above_r1() -> None:
+    assert _pick_row(next_risk="R2") == (4, False)
+
+
+def test_row_5_names_a_next_target_other_than_the_acted_element() -> None:
+    assert _pick_row(next_on_acted=False) == (5, False)
+
+
+def test_row_6_names_a_failed_class_rule() -> None:
+    assert _pick_row(report("content_changed", tokens=["dismissed"])) == (6, False)
+
+
+def test_row_7_names_a_token_neither_continuing_nor_quiet() -> None:
+    assert _pick_row(report("own_value", tokens=["dismissed", "rerendered"])) == (7, False)
+
+
+def test_row_8_names_a_frame_beyond_names() -> None:
+    assert _pick_row(frame="other") == (8, False)
+
+
+def test_row_9_names_a_dismissed_without_an_owned_pick() -> None:
+    assert _pick_row(owned=False) == (9, False)
+    assert _pick_row(acted_verb="type") == (9, False)
+
+
+def test_row_10_names_a_continuation() -> None:
+    assert _pick_row() == (10, True)
 
 
 # ---- seeded property check ---------------------------------------------------------------------
@@ -390,7 +563,7 @@ def test_the_table_holds_on_seeded_random_reports() -> None:
             *_some(rng, _CLASSES), tokens=_some(rng, _TOKENS), unread=_some(rng, _UNREAD)
         )
         verified, same, owned, on_acted = (rng.random() < 0.5 for _ in range(4))
-        frame, risk = rng.choice(FRAMES), rng.choice(RISKS)
+        frame, risk, verb = rng.choice(FRAMES), rng.choice(RISKS), rng.choice(VERBS)
         got = _go(
             effect,
             verified_type=verified,
@@ -399,10 +572,27 @@ def test_the_table_holds_on_seeded_random_reports() -> None:
             owned=owned,
             next_risk=risk,
             next_on_acted=on_acted,
+            acted_verb=verb,
         )
+        row, result = _row(
+            effect,
+            verified_type=verified,
+            same_target=same,
+            frame=frame,
+            owned=owned,
+            next_risk=risk,
+            next_on_acted=on_acted,
+            acted_verb=verb,
+        )
+        assert result is got
+        assert 1 <= row <= 10
+        assert (row == 10) is (got and bool(effect.tokens & QUIET_TOKENS))
+        if row != 3:
+            assert got is (row == 10)
         if not same or effect.unread:
             assert got is False
         elif not effect.tokens & QUIET_TOKENS:
+            assert row == 3
             assert got is batch_continues(effect, verified_type=verified, same_target=same)
         elif got:
             classes = effect.classes
@@ -413,7 +603,7 @@ def test_the_table_holds_on_seeded_random_reports() -> None:
             )
             assert effect.tokens <= CONTINUING_TOKENS | QUIET_TOKENS
             assert frame in ("none", "names_only")
-            assert "dismissed" not in effect.tokens or owned
+            assert "dismissed" not in effect.tokens or (verb in PICK_VERBS and owned)
 
 
 def test_r11_holds_on_seeded_random_page_edits() -> None:
