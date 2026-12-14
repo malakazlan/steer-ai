@@ -395,8 +395,27 @@ def test_five_agreeing_passes_pass_and_one_disagreeing_pass_fails_the_page() -> 
         assert report["verdict"] == "fail", field
 
 
+def test_a_watched_pass_that_continues_fails_even_when_another_pass_was_not_sent() -> None:
+    """A continuing hazard act is a measured failure; a pass that sent nothing cannot hide it."""
+    samples = _hazard(frame="none", ends=False)
+    samples[1] = _sample(hazard=True, status="not_sent", frame=None, ends=None, **{"pass": 1})
+    report = fp.build_report(_state({"h_owned_staged_swap": samples}))
+    assert report["bar"]["batch_ends_on_every_hazard_page"] == "fail"
+    assert report["verdict"] == "fail"
+
+
+def test_watched_passes_that_disagree_fail_even_when_another_pass_was_not_sent() -> None:
+    samples = _hazard(frame="other", ends=True)
+    samples[0]["frame"] = "none"
+    samples[1] = _sample(hazard=True, status="not_sent", frame=None, ends=None, **{"pass": 1})
+    report = fp.build_report(_state({"h_datalist": samples}))
+    row = next(r for r in report["pages"] if r["id"] == "h_datalist")
+    assert row["agree"] is False
+    assert report["bar"]["hazard_passes_agree"] == "fail"
+
+
 def test_fewer_than_five_hazard_passes_is_not_measured() -> None:
-    report = fp.build_report(_state({"h_alert": _hazard()[:4]}))
+    report = fp.build_report(_state({"h_alert": _hazard(frame="other", ends=True)[:4]}))
     assert report["bar"]["batch_ends_on_every_hazard_page"] == "not measured"
     assert report["bar"]["hazard_passes_agree"] == "not measured"
     assert report["verdict"] == "not measured"

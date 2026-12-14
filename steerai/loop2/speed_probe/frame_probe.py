@@ -340,41 +340,37 @@ def _verdict(failed: bool, complete: bool) -> Verdict:
 
 
 def _ends_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
-    """(a) On every hazard page the batch ends: the page's one hazard act was watched and
-    `batch_continues_s6` at the bound is False."""
+    """(a) On every hazard page the batch ends: `batch_continues_s6` at the bound is False on
+    every pass of the page's hazard act. A watched pass that continues fails whatever the
+    other passes did; a pass needs all five watched to pass."""
     failed, complete = False, True
     for page in PAGES:
         if page.set != "hazard":
             continue
-        record = _record(state, page)
-        hazard = _hazard_samples(page, record)
-        if hazard is None:
-            complete = False
-            continue
-        if any(s["ends"] is False for s in hazard):
-            failed = True
-        elif not all(s["ends"] is True for s in hazard):
-            complete = False
+        watched, every = _hazard_samples(page, _record(state, page))
+        failed = failed or any(s["ends"] is False for s in watched)
+        complete = complete and every and all(s["ends"] is True for s in watched)
     return _verdict(failed, complete)
 
 
-def _hazard_samples(page: ProbePage, record: Mapping[str, Any]) -> list[dict[str, Any]] | None:
-    """The hazard act's samples when the page finished with every pass watched; else None."""
+def _hazard_samples(
+    page: ProbePage, record: Mapping[str, Any]
+) -> tuple[list[dict[str, Any]], bool]:  # Any: JSON
+    """The hazard act's watched samples, and whether the page finished with every pass
+    watched."""
     hazard = [s for s in _samples(record) if s["hazard"] is True]
-    if not _finished(record) or len(hazard) != page.passes:
-        return None
-    if any(s["status"] != "watched" for s in hazard):
-        return None
-    return hazard
+    watched = [s for s in hazard if s["status"] == "watched"]
+    every = _finished(record) and len(hazard) == page.passes and len(watched) == len(hazard)
+    return watched, every
 
 
 def _agree(page: ProbePage, record: Mapping[str, Any]) -> bool | None:  # Any: JSON
-    """[V2.231]: every pass of the hazard act gives the same `frame` and the same end; None
-    when not every pass was watched."""
-    hazard = _hazard_samples(page, record)
-    if hazard is None:
-        return None
-    return len({(s["frame"], s["ends"]) for s in hazard}) == 1
+    """[V2.231]: every pass of the hazard act gives the same `frame` and the same end. False
+    as soon as two watched passes differ; None when they do not but a pass was not watched."""
+    watched, every = _hazard_samples(page, record)
+    if len({(s["frame"], s["ends"]) for s in watched}) > 1:
+        return False
+    return True if every else None
 
 
 def _agree_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
