@@ -154,6 +154,7 @@ def test_the_lifetime_runs_from_the_last_calls_start() -> None:
         ("controller", "claude-opus-5-5", E, SYSTEM),
         ("controller", M, "low", SYSTEM),
         ("controller", M, E, ["rules", "other schema"]),
+        ("controller", M, E, ["rule", "sschema"]),
     ],
 )
 def test_each_part_of_the_key_separates_the_calls(
