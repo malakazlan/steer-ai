@@ -133,6 +133,7 @@ def test_a_gated_act_with_no_armed_key_is_unbound_before_any_input(risk: str) ->
     assert _refused(result, ErrorCode.GATE_BLOCKED, GATE_UNBOUND)
     assert _nothing_executed(rig)
     assert (rig.desk.taps, rig.desk.proofs, rig.desk.idle_stamps) == (0, 0, 0)
+    assert rig.desk.pointer_proofs == 0
 
 
 def test_an_armed_key_lets_one_act_through_and_is_spent() -> None:
@@ -399,15 +400,34 @@ def test_the_hooks_are_proven_again_right_before_the_gated_fallback_click() -> N
     result = rig.port.act(sent)
     assert _refused(result, ErrorCode.GATE_BLOCKED, INTERRUPTED_BEFORE_SEND)
     assert rig.physical.calls == []
-    assert rig.desk.proofs == 2
+    assert (rig.desk.proofs, rig.desk.pointer_proofs) == (0, 2)
 
 
 def test_a_gated_fallback_click_goes_after_both_proofs() -> None:
     sent = _send()
     rig, _keys = _armed_rig(sent, GO, semantic=Executor(NO_INVOKE), physical=Executor(ok("click")))
     assert rig.port.act(sent).delivery is Delivery.DELIVERED_VERIFIED
-    assert rig.desk.proofs == 2
+    assert (rig.desk.proofs, rig.desk.pointer_proofs) == (0, 2)
     assert len(rig.physical.calls) == 1
+
+
+# ---- [V2.240] (6): the gated proof before the executor is pointer-only --------------------------
+
+
+def test_a_gated_act_proves_the_pointer_hook_alone_and_sends_no_key_up() -> None:
+    """[V2.222] (1), [V2.240] (6): the tagged key-up moved to the gate's after-yes step; the act
+    port's proof just before the executor is the pointer probe alone."""
+    sent = _send()
+    rig, _keys = _armed_rig(sent, GO, semantic=Executor(ok("click")))
+    assert rig.port.act(sent).delivery is Delivery.DELIVERED_VERIFIED
+    assert (rig.desk.proofs, rig.desk.pointer_proofs) == (0, 1)
+
+
+def test_an_ungated_act_still_proves_both_hooks() -> None:
+    """Step 3 unchanged: an ungated act's proof is the full probe, as on main."""
+    rig, _keys = _rig(semantic=Executor(ok("click")))
+    assert rig.port.act(_send("R1")).delivery is Delivery.DELIVERED_VERIFIED
+    assert (rig.desk.proofs, rig.desk.pointer_proofs) == (1, 0)
 
 
 # ---- [V2.158] (5) AG-07: a refusal after the started mark is uncertain ---------------------

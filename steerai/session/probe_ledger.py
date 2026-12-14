@@ -12,10 +12,13 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
-from typing import Final, Protocol
+from typing import Final, Literal, Protocol
 
 from steerai.session.hook_classifier import HOOKS
 
+ProbeHooks = Literal["both", "keyboard", "mouse"]
+"""[V2.240] (6): the hooks one probe is sent to: both (default, unchanged), the keyboard alone
+(the after-yes key-up) or the mouse alone (the gated act port's pointer-only proof)."""
 PROBE_PERIOD_S: Final = 1.0
 """Quiet time after the last tagged event before a self-probe is due (unmeasured)."""
 PROBE_DEADLINE_S: Final = 0.25
@@ -44,9 +47,9 @@ class ProbeLedger:
         self._per_hook = per_hook
         self._deadline_s = deadline_s
         self._margin_s = margin_s
-        self._keyboard_only = False
-        """The last probe was the keyboard's alone (the after-yes key-up, [V2.222] (1)); else it
-        went to both hooks. A scalar: the ledger keeps no composite (K11)."""
+        self._hooks: ProbeHooks = "both"
+        """The hooks the last probe was sent to ([V2.240] (6)). A scalar: the ledger keeps no
+        composite (K11)."""
         self._tag = 0
         """The last probe's tag (0: none sent, or v1); both hooks must have seen exactly it."""
         self._lock = threading.Lock()
@@ -74,16 +77,16 @@ class ProbeLedger:
         return self._unproven(counts)
 
     def probe_sent(
-        self, *, now: float, begin: Callable[[], int], keyboard_only: bool = False
+        self, *, now: float, begin: Callable[[], int], hooks: ProbeHooks = "both"
     ) -> int:
         """Start a probe: `begin` draws its tag and registers it where the hooks read it (before
-        anything is injected); the tag its events must carry. `keyboard_only`: it is sent to the
-        keyboard hook alone, else to both. Under one lock, so two threads never interleave a
-        draw and its record."""
+        anything is injected); the tag its events must carry. `hooks`: the hooks it is sent to
+        ([V2.240] (6)). Under one lock, so two threads never interleave a draw and its
+        record."""
         with self._lock:
             self._tag = begin()
             self._probe_sent_at = now
-            self._keyboard_only = keyboard_only
+            self._hooks = hooks
             return self._tag
 
     def probe_ok(self, *, now: float, counts: HookCounts) -> bool:
@@ -102,6 +105,6 @@ class ProbeLedger:
         late = float("inf") if sent is None else sent + self._deadline_s - self._margin_s
         return tuple(
             h
-            for h in (("keyboard",) if self._keyboard_only else HOOKS)
+            for h in (HOOKS if self._hooks == "both" else (self._hooks,))
             if counts.proof(h) != self._tag or counts.proof_at(h) > late
         )

@@ -320,9 +320,13 @@ class GuardDesk:
         last_input: Callable[[], float],
         takeover_token: Callable[[], str],
         prove: Callable[[], None],
+        prove_pointer: Callable[[], None] | None = None,
     ) -> None:
         self._guard = guard
         self._prove = prove
+        self._prove_pointer = prove_pointer
+        """[V2.240] (6): the gated act's pointer-only proof; None refuses every gated act
+        (`monitor_lost`, fail closed)."""
         """[V2.57] LW-01: a fresh probe both hooks must see (raises `PortInterrupted`)."""
         self._last_input = last_input
         """The person's last input, on the act port's clock (slice 7: the session monitor)."""
@@ -340,6 +344,11 @@ class GuardDesk:
 
     def prove_hooks(self) -> None:
         self._prove()
+
+    def prove_pointer(self) -> None:
+        if self._prove_pointer is None:
+            raise PortInterrupted("monitor_lost")
+        self._prove_pointer()
 
     def takeover_token(self) -> str:
         """[V2.58] (2): `takeover` or `other_steer_input`, as the monitor saw the last input."""

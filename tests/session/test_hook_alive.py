@@ -332,7 +332,7 @@ def test_the_ledger_without_a_margin_is_unchanged() -> None:
     ledger = ProbeLedger(per_hook=True, deadline_s=1.0)
     tag = ledger.probe_sent(now=10.0, begin=lambda: 77)
     assert ledger.probe_seen(counts=_Counts(tag, 11.0))
-    assert ledger.probe_sent(now=20.0, begin=lambda: 78, keyboard_only=False) == 78
+    assert ledger.probe_sent(now=20.0, begin=lambda: 78, hooks="both") == 78
 
 
 @pytest.mark.parametrize(("age", "stale"), [(-1, False), (0, True)])

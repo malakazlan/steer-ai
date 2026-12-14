@@ -86,6 +86,7 @@ class Monitor:
         self.last = 0.0
         self.who = "takeover"
         self.probes = 0
+        self.pointer_only = 0
         self.seen = True
         self.timed: tuple[int, int | None, int | None] = (0, None, None)
         self.raises: Exception | None = None
@@ -110,8 +111,9 @@ class Monitor:
     def takeover_token(self) -> str:
         return self.who
 
-    def probe_now(self) -> None:
+    def probe_now(self, *, hooks: str = "both") -> None:
         self.probes += 1
+        self.pointer_only += hooks == "mouse"
 
     def probe_seen(self) -> bool:
         return self.seen
@@ -2043,7 +2045,8 @@ def test_a_probe_that_could_not_be_sent_is_lost_at_once() -> None:
     world, platform = _world()
     platform.monitor.seen = False
 
-    def failed() -> None:
+    def failed(*, hooks: str = "both") -> None:
+        del hooks
         platform.monitor.probes += 1
         platform.monitor.ok = False
 
@@ -2171,8 +2174,8 @@ def test_a_person_active_during_an_unproven_first_probe_is_a_separate_trace_fact
     monitor.seen = False
     real = monitor.probe_now
 
-    def probe_now() -> None:
-        real()
+    def probe_now(*, hooks: str = "both") -> None:
+        real(hooks=hooks)
         monitor.last = config.clock()  # the person moved the mouse as the probe went
 
     monitor.probe_now = probe_now  # type: ignore[method-assign]

@@ -60,7 +60,7 @@ from steerai.session.hook_layout import (
     pack_ask_bracket,
     unpack_bracket_input,
 )
-from steerai.session.probe_ledger import ProbeLedger
+from steerai.session.probe_ledger import ProbeHooks, ProbeLedger
 
 CLOCK_RESOLUTION_S: Final = 0.015625
 """`time.monotonic()` on CPython 3.12 here is GetTickCount64 at 15.625 ms (meas,
@@ -172,14 +172,22 @@ class HelperMonitor:
         reads: WindowReads | None = None,
         nap: Callable[[float], None] | None = None,
         key_probe: Callable[[int], None] | None = None,
+        pointer_probe: Callable[[int], None] | None = None,
     ) -> None:
         """`reads` ([V2.193], [V2.194]): resolves the ask's target window to its root owner's
         process at the open; None refuses every open. `nap`: the plain wait between two reads
         of the open's acknowledgement ([V2.198] Q11) and of the after-yes key-up's record; None
         waits on an event never set. `key_probe`: the tagged key-up alone, for
-        `prove_keyboard_after_yes` ([V2.222] (1)); None never sends it."""
+        `prove_keyboard_after_yes` ([V2.222] (1)); None never sends it. `pointer_probe`: the
+        tagged pointer move alone ([V2.240] (5), (6)); None fails every pointer-only probe
+        closed. Both are passed by the live assembly (G1c), so until then they are reachable from
+        tests only (#616)."""
         self._reads = reads
         self._key_probe = key_probe
+        self._pointer_probe = pointer_probe
+        self._gated = False
+        """[V2.240] (5): from a successful ask open until `end_gated_act`, the periodic probe sends
+        its pointer half only (the key-up is never sent with the target in front)."""
         self._helper = helper
         self._session = session
         self._clock = clock
@@ -264,16 +272,28 @@ class HelperMonitor:
         if self._closed:
             return  # #383 note 1: the words are unmapped once closed
         if self._ledger.probe_due(now=self._now(), counts=self._counts):
-            self.probe_now()
+            self.probe_now(hooks="mouse" if self._gated else "both")  # [V2.240] (5)
 
-    def probe_now(self) -> None:
+    def probe_now(self, *, hooks: Literal["both", "mouse"] = "both") -> None:
+        """A fresh probe to both hooks, or ([V2.240] (6)) the pointer half alone: the gated act
+        port's proof before the executor, and the periodic probe during a gated act."""
         if self._closed:
             return  # #385 HH4-14: no probe for a closed helper
+        send = self._probe if hooks == "both" else self._pointer_probe
         try:
-            tag = self._ledger.probe_sent(now=self._now(), begin=self._publish_probe_tag)
-            self._probe(tag)
+            if send is None:
+                raise RuntimeError("no pointer probe")  # fails closed below
+            tag = self._ledger.probe_sent(now=self._now(), begin=self._publish_probe_tag,
+                                          hooks=hooks)  # fmt: skip
+            send(tag)
         except (OSError, RuntimeError):  # a failed send, or no tag could be drawn
             self._probe_failed = True  # fails closed: the next health check is false
+
+    def end_gated_act(self) -> None:
+        """[V2.240] (5): the gated act's dispatch has returned (or the pass ended without one):
+        the periodic probe sends both halves again. Called by the gate's caller (G1c's
+        assembly, #616); with no gated act open it does nothing."""
+        self._gated = False
 
     def _publish_probe_tag(self) -> int:
         """[V2.81]: the fresh tag into the shared word before the probe is injected, never
@@ -305,8 +325,9 @@ class HelperMonitor:
         deadline_s = self._deadline_s if HOOK_ALIVE_DEADLINE_S is None else HOOK_ALIVE_DEADLINE_S
         deadline = math.floor(deadline_s * self._freq)
         try:
+            hooks: ProbeHooks = "keyboard"
             tag = self._ledger.probe_sent(now=self._now(), begin=self._publish_probe_tag,
-                                          keyboard_only=True)  # fmt: skip
+                                          hooks=hooks)  # fmt: skip
             sent = self._qpc()
             self._key_probe(tag)
         except (OSError, RuntimeError):  # a failed send, or no tag could be drawn
@@ -321,13 +342,20 @@ class HelperMonitor:
                 status = self._helper.status
                 proof, stamp = status.get("proof_keyboard"), status.get("proof_qpc_keyboard")
             except (OSError, RuntimeError):  # the helper's words are gone: nothing can vouch
-                return "unproven"
+                return self._key_unproven()
             if proof == tag:
-                counts = hook_record_counts(sent_qpc=sent, record_qpc=stamp, deadline_qpc=deadline)
-                return "alive" if counts else "unproven"
+                if hook_record_counts(sent_qpc=sent, record_qpc=stamp, deadline_qpc=deadline):
+                    return "alive"
+                return self._key_unproven()
             if self._qpc() - sent > deadline or self._lost is not None:
-                return "unproven"
+                return self._key_unproven()
             self._ack_nap(ACK_POLL_S)
+
+    def _key_unproven(self) -> KeyProof:
+        """[V2.240] (3) (i): a key-up SENT with no valid record by the deadline latches the
+        monitor as lost, as a hook that misses its probe does today."""
+        self._lose("lost_hooks:keyboard")
+        return "unproven"
 
     def _foreground_process(self) -> int | None:
         """The foreground window's root owner's process; None when unread."""
@@ -386,6 +414,7 @@ class HelperMonitor:
         if not self._acknowledged(self._bracket):
             self._withdraw()
             raise SteerError(ErrorCode.GATE_BLOCKED, ASK_BRACKET_FAILED)
+        self._gated = True  # [V2.240] (5): until `end_gated_act`
 
     def _acknowledged(self, opened: int) -> bool:
         """[V2.198] Q11: the helper published `bracket_input` with the open's count within

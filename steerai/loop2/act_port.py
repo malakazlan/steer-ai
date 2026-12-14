@@ -165,6 +165,12 @@ class Desk(Protocol):
         """[V2.57] LW-01: both hooks see a fresh probe, or `PortInterrupted("monitor_lost")`."""
         ...
 
+    def prove_pointer(self) -> None:
+        """[V2.222] (1), [V2.240] (6): the gated act's proof just before the executor: the mouse
+        hook sees a fresh pointer probe, or `PortInterrupted("monitor_lost")`. No key-up: the
+        keyboard hook was proven at the gate's after-yes step."""
+        ...
+
     def focused(self) -> tuple[int, ...] | None: ...
     def root_at(self, x: int, y: int) -> int:
         """[V2.62]: the root window under a screen point; 0 when unread."""
@@ -370,11 +376,14 @@ class ActPort:
     def _proven_just_now(self) -> None:
         """[V2.57] LW-01, #364 H4: both hooks proven by a fresh probe as late as possible, after
         the idle wait and the resolve; then one last look at the switch and the person's input,
-        so input during the probe's wait refuses the act."""
-        self._desk.prove_hooks()
+        so input during the probe's wait refuses the act. A gated act ([V2.222] (1), [V2.240]
+        (6)) proves the pointer hook alone here: its tagged key-up is sent only at the gate's
+        after-yes step, never with the target in front (P4: 28 of 40 reached a page)."""
         if self._gated:
+            self._desk.prove_pointer()
             self._input_since_check()
         else:
+            self._desk.prove_hooks()
             self._idle_now()
 
     def _input_since_check(self) -> None:
@@ -483,8 +492,8 @@ class ActPort:
     def _send(self, executor: Executes[A], action: A, snapshot: Snapshot) -> ActionResult:
         """One executor call; from its start input may be sent ([V2.147]), so an error after
         it is never not delivered. [V2.154] (2): the hook probe sent before it by
-        `_proven_just_now` (a tagged key-up of the unassigned key 0x0E and a probe pointer
-        move) is not activating input, so the mark is set here, not there. [V2.163]: a call
+        `_proven_just_now` (ungated: a tagged key-up of the unassigned key 0x0E and a probe
+        pointer move; gated: the pointer move alone) is not activating input, so the mark is set here, not there. [V2.163]: a call
         that returned not delivered (or skipped) with no executed step activated nothing, so
         the mark is cleared after it."""
         self._started = True
