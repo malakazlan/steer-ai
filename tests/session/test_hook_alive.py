@@ -264,6 +264,8 @@ def test_a_record_stamped_before_the_send_never_counts() -> None:
     m = _after_yes(rig)
     rig.stamp = rig.t[0] - 10
     assert m.prove_keyboard_after_yes() == "unproven"
+    rig.heartbeat()
+    assert not m.healthy(), "[V2.240] (3) (i): sent, no valid record: latched as lost"
 
 
 def test_a_record_of_another_tag_is_no_proof() -> None:
