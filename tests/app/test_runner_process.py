@@ -5,7 +5,10 @@ the child here is `tests/app/fake_runner.py`."""
 
 from __future__ import annotations
 
+import io
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,6 +17,7 @@ import pytest
 from steerai.app.runner_process import Answer, PendingAsk, RunnerProcess
 
 FAKE = Path(__file__).with_name("fake_runner.py")
+HANG_GUARD_S = 30.0  # only a hang stops the join here; the property itself is counted
 
 
 def _child(script: str) -> list[str]:
@@ -174,12 +178,55 @@ def test_the_parser_follows_the_consoles_real_output() -> None:
     assert pending == PendingAsk(kind="go", decision_id="0123456789ab", text="", risk="plan")
 
 
-def test_the_exit_code_is_visible_right_after_the_child_exits() -> None:
-    """Principal item 1: the result is read once the readers finish, not on a timer."""
+class _ExitingChild:
+    """A `Popen` stand-in that exits when the test says so: no interpreter start-up to time.
+    It records every timeout the wrapper hands it, so a poll interval shows up as a fact."""
+
+    def __init__(self) -> None:
+        self.exited = threading.Event()
+        self.timeouts: list[float | None] = []
+        self.stdin = io.StringIO()
+        self.stderr = iter(["internal error: boom\n"])
+        self.stdout = iter(['{"status": "error", "detail": "internal_error"}\n'])
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.timeouts.append(timeout)
+        if not self.exited.wait(timeout):
+            raise subprocess.TimeoutExpired("fake", timeout or 0.0)
+        return 70
+
+    def poll(self) -> int | None:
+        self.timeouts.append(0.0)
+        return 70 if self.exited.is_set() else None
+
+
+def test_the_exit_code_is_visible_right_after_the_child_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Principal item 1: the result is read once the readers finish, not on a timer. The
+    property is counted, not timed: after the exit no runner thread sleeps or polls, so the
+    waiter thread is done with the code and the result set (#604: a wall-clock bound here
+    timed the child's interpreter start-up, 1.5 s median on a loaded machine)."""
+    child = _ExitingChild()
+    sleeps: list[str] = []
+    real_sleep = time.sleep
+
+    def counting_sleep(seconds: float) -> None:
+        name = threading.current_thread().name
+        if name.startswith("steer-runner-"):
+            sleeps.append(f"{name} slept {seconds}")
+        real_sleep(seconds)
+
+    monkeypatch.setattr(time, "sleep", counting_sleep)
+    monkeypatch.setattr(subprocess, "Popen", lambda *_a, **_k: child)
     proc = RunnerProcess(_child("crash"))
-    started = time.perf_counter()
+    before = set(threading.enumerate())
     proc.start()
-    assert _wait(lambda: proc.exit_code is not None, timeout_s=10.0)
-    elapsed = time.perf_counter() - started
-    assert proc.result["detail"] == "internal_error"
-    assert elapsed < 1.5, f"took {elapsed:.2f}s; the child itself exits in about 0.2 s"
+    (waiter,) = [t for t in set(threading.enumerate()) - before if t.name == "steer-runner-wait"]
+    assert proc.running(), "no exit code before the child exits"
+    child.exited.set()
+    waiter.join(HANG_GUARD_S)
+    assert not waiter.is_alive(), "the waiter hung after the child exited"
+    assert (proc.exit_code, proc.result.get("detail")) == (70, "internal_error")
+    assert sleeps == [], "a runner thread slept through the exit"
+    assert child.timeouts == [None], "the exit is awaited, not polled on an interval"
