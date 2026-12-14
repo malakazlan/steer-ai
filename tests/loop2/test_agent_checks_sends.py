@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 from html.parser import HTMLParser
+from typing import ClassVar
 
 import pytest
 
@@ -61,8 +62,14 @@ class _Mirror(HTMLParser):
     Edit and the Send a Button. Generic containers (header, footer, nav's list items) are left
     out; they hold no evidence."""
 
-    ROLES = {"nav": "Group", "main": "Group", "section": "Group", "textarea": "Edit",
-             "button": "Button", "span": "Text"}  # fmt: skip
+    ROLES: ClassVar[dict[str, str]] = {
+        "nav": "Group",
+        "main": "Group",
+        "section": "Group",
+        "textarea": "Edit",
+        "button": "Button",
+        "span": "Text",
+    }
 
     def __init__(self, title: str) -> None:
         super().__init__()

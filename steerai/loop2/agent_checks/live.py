@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import itertools
 import json
 import os
 import secrets
@@ -389,6 +390,41 @@ class Session:  # pragma: no cover - live, Windows only
             raise OSError("the probe's Chrome left the front: stopped, nothing sent")
         key_up_probe(vk, tag=self.tag)
 
+    def key_up_into(self, hwnd: int, vk: int) -> None:
+        """A tagged key-up while the probe's own window `hwnd` (not Chrome) is in front."""
+        from steerai.probes.win_input import foreground_hwnd, key_up_probe  # noqa: PLC0415
+
+        if foreground_hwnd() != hwnd:  # never into a window the probe did not make
+            raise OSError("the probe's own window left the front: stopped, nothing sent")
+        key_up_probe(vk, tag=self.tag)
+
+    def own_window(self) -> tuple[subprocess.Popen[str], int]:
+        """The probe's second window: a child process's own top-level window (`child native`);
+        its handle, read from the child's first line."""
+        child = subprocess.Popen(  # noqa: S603 - this interpreter, our own module, fixed argv
+            [sys.executable, "-m", CHILD, "native"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        line = child.stdout.readline() if child.stdout is not None else ""
+        hwnd = int(json.loads(line or "{}").get("hwnd") or 0)
+        if not hwnd:
+            _close_child(child)
+            raise OSError("the probe's second window did not open")
+        return child, hwnd
+
+
+def _close_child(child: subprocess.Popen[str]) -> None:  # pragma: no cover - live
+    if child.stdin is not None:
+        with contextlib.suppress(OSError):
+            child.stdin.write("quit\n")
+            child.stdin.close()
+    try:
+        child.wait(10)
+    except subprocess.TimeoutExpired:
+        child.kill()
+
 
 def _local_app_data() -> Path | None:
     value = os.environ.get("LOCALAPPDATA")
@@ -453,30 +489,141 @@ class Checks:  # pragma: no cover - live, Windows only
     # ---- P4 ------------------------------------------------------------------------------------
 
     def p4(self) -> dict[str, Any]:
+        """[V2.180] Q8 and [V2.222]: the burst with Chrome in front (the page's state read before
+        each key-up and its arrival after, for the missing key-ups), then the same key-ups with
+        the probe's own second window in front, then the probe's pointer move on the page."""
         b = self.s.browser
         b.go("p4")
         b.front()
         b.eval("document.getElementById('field').focus(); window.steerLog = []")
+        hidden: list[bool] = []
+        focused: list[bool] = []
+        counts: list[int] = []
         hooks = self.s.hooks()
         try:
-            for _ in range(40):
+            for _ in range(pa.P4_SENT):
+                was_hidden, was_focused, count = json.loads(b.eval(_P4_STATE))
+                hidden.append(bool(was_hidden))
+                focused.append(bool(was_focused))
+                counts.append(int(count))
                 self.s.key_up(PROBE_VK)
                 time.sleep(0.02)
+            time.sleep(0.1)
+            counts.append(int(json.loads(b.eval(_P4_STATE))[2]))
             for _ in range(10):
                 self.s.key_up(VK_SHIFT)
                 time.sleep(0.02)
             time.sleep(0.5)
         finally:
             hooks.stop()
-        log = b.eval("JSON.stringify(window.steerLog)") or "[]"
-        events = json.loads(log)
+        events = _p4_log(b)
         return {
-            "probe_sent": 40,
+            "probe_sent": pa.P4_SENT,
             "control_sent": 10,
-            "probe_events": sum(1 for e in events if e.get("code") == PROBE_VK),
-            "control_events": sum(1 for e in events if e.get("code") == VK_SHIFT),
+            "probe_events": _count(events, code=PROBE_VK),
+            "control_events": _count(events, code=VK_SHIFT),
             "hook_saw_probe": hooks.own_vk[PROBE_VK],
             "chrome_major": b.chrome_major(),
+            "probe_arrived": [b2 - a for a, b2 in itertools.pairwise(counts)],
+            "probe_hidden_at_send": hidden,
+            "probe_focused_at_send": focused,
+            **self._p4_background(),
+            **self._p4_pointer(),
+        }
+
+    def _p4_background(self) -> dict[str, Any]:
+        """[V2.222] (i): the probe's own second window in front, Chrome behind it with the field
+        focused; 40 tagged 0x0E key-ups and 10 Shift key-ups, each sent only while that window
+        is in front; then Chrome back in front and 10 Shift key-ups as the control."""
+        from steerai.probes.win_input import acquire_foreground  # noqa: PLC0415
+
+        b = self.s.browser
+        b.eval("document.getElementById('field').focus(); window.steerLog = []")
+        child, hwnd = self.s.own_window()
+        try:
+            acquire_foreground(hwnd)
+            time.sleep(0.3)
+            page_hidden = bool(b.eval("document.visibilityState === 'hidden'"))
+            hooks = self.s.hooks()
+            try:
+                for _ in range(pa.P4_SENT):
+                    self.s.key_up_into(hwnd, PROBE_VK)
+                    time.sleep(0.02)
+                for _ in range(10):
+                    self.s.key_up_into(hwnd, VK_SHIFT)
+                    time.sleep(0.02)
+                time.sleep(0.5)
+            finally:
+                hooks.stop()
+            behind = _p4_log(b)
+        finally:
+            _close_child(child)
+        b.front()
+        b.eval("document.getElementById('field').focus(); window.steerLog = []")
+        time.sleep(0.3)
+        for _ in range(10):
+            self.s.key_up(VK_SHIFT)
+            time.sleep(0.02)
+        time.sleep(0.5)
+        after = _p4_log(b)
+        return {
+            "bg_probe_sent": pa.P4_SENT,
+            "bg_probe_events": _count(behind, code=PROBE_VK),
+            "bg_control_sent": 10,
+            "bg_control_events": _count(behind, code=VK_SHIFT),
+            "bg_after_control_sent": 10,
+            "bg_after_control_events": _count(after, code=VK_SHIFT),
+            "bg_hook_saw_probe": hooks.own_vk[PROBE_VK],
+            "bg_page_hidden": page_hidden,
+        }
+
+    def _p4_pointer(self) -> dict[str, Any]:
+        """[V2.222] (ii): with Chrome in front and the cursor on the page, 40 of the helper's
+        pointer probes (`nudge_in_place`, a tagged absolute move to where the cursor is), then a
+        5 px tagged move as the control. Every move is checked to land on the probe's Chrome."""
+        from steerai.probes.win_input import (  # noqa: PLC0415
+            cursor_pos,
+            move_cursor,
+            nudge_in_place,
+            root_hwnd_at,
+            window_rect,
+        )
+
+        b = self.s.browser
+        b.front()
+        left, top, right, bottom = window_rect(b.hwnd)
+        x, y = (left + right) // 2, (top + bottom) // 2 + 40
+        if root_hwnd_at(x, y) != b.hwnd or root_hwnd_at(x + 5, y) != b.hwnd or not b.in_front():
+            raise OSError("the probe's Chrome is not under the point: stopped, nothing sent")
+        move_cursor(x, y)
+        time.sleep(0.4)
+        on_page = root_hwnd_at(*cursor_pos()) == b.hwnd
+        b.eval("window.steerLog = []")
+        hooks = self.s.hooks()
+        try:
+            for _ in range(pa.P4_SENT):
+                if not b.in_front() or root_hwnd_at(*cursor_pos()) != b.hwnd:
+                    raise OSError("the probe's Chrome left the point: stopped, nothing sent")
+                nudge_in_place(tag=self.s.tag)
+                time.sleep(0.02)
+            time.sleep(0.5)
+        finally:
+            hooks.stop()
+        moved = _p4_log(b)
+        b.eval("window.steerLog = []")
+        if b.in_front():
+            move_cursor(x + 5, y)
+        time.sleep(0.4)
+        control = _p4_log(b)
+        return {
+            "ptr_sent": pa.P4_SENT,
+            "ptr_mousemove": sum(1 for e in moved if e.get("type") == "mousemove"),
+            "ptr_pointermove": sum(1 for e in moved if e.get("type") == "pointermove"),
+            "ptr_cursor_on_page": on_page,
+            "ptr_control_events": sum(
+                1 for e in control if e.get("type") in {"mousemove", "pointermove"}
+            ),
+            "ptr_hook_saw": len(hooks.own_lag) - sum(hooks.own_vk.values()),
         }
 
     # ---- P2 ------------------------------------------------------------------------------------
@@ -981,6 +1128,9 @@ class Checks:  # pragma: no cover - live, Windows only
         unknown: Counter[str] = Counter()
         unread_facts: Counter[str] = Counter()
         bubble: dict[str, Any] = {}
+        kinds: list[str] = []
+        dom_lengths: list[int | None] = []
+        evidence: list[dict[str, Any]] = []
         toast_reads = toast_mid_holds = toast_holds = 0
         plan = [
             ("s1", "semantic"),
@@ -1026,6 +1176,11 @@ class Checks:  # pragma: no cover - live, Windows only
             )
             if not isinstance(held, HeldWatch):
                 raise OSError("the full hold returned no reads")
+            kind, length = self._emptied(held.after)
+            kinds.append(kind)
+            dom_lengths.append(length)
+            if page.variant == "honest":
+                evidence.append(self._evidence(before, held.after, page.text))
             stamps = [float(r.at_ms) for r in held.reads]
             out["spacing_ms"].extend(pa.gaps(stamps))
             mids = [r for i, r in enumerate(held.reads) if i != held.final]
@@ -1068,10 +1223,60 @@ class Checks:  # pragma: no cover - live, Windows only
                 "toast_holds": toast_holds,
                 "toast_seen_reads": toast_reads,
                 "toast_seen_mid_holds": toast_mid_holds,
+                "composer_kinds": kinds,
+                "composer_dom_len": dom_lengths,
+                "bubble_evidence": evidence,
                 **bubble,
             }
         )
         return out
+
+    def _emptied(self, final: Any) -> tuple[str, int | None]:  # Any: Observed
+        """H1 ([V2.222]): the composer on the hold's final full read, read raw as the verdict
+        reads it (`UiaElements.raw_value`: IsPassword first, then the value); its kind
+        (`sends.composer_kind`) and, as a cross-check, the DOM value's length."""
+        from steerai.errors import SteerError  # noqa: PLC0415
+        from steerai.loop2.agent_checks.sends import composer_kind  # noqa: PLC0415
+        from steerai.loop2.live_world import UiaElements  # noqa: PLC0415
+
+        snapshot = final.snapshot
+        fields = [i for i, e in enumerate(snapshot.elements) if e.name == "Message"]
+        text: str | None = None
+        if len(fields) == 1 and len(snapshot.handles) == len(snapshot.elements):
+            try:
+                facts = UiaElements(self.s.client, self.s.bindings).raw_value(
+                    snapshot.handles[fields[0]]
+                )
+                text = facts.text
+            except SteerError:
+                text = None
+        length = self.s.browser.eval("document.getElementById('composer').value.length")
+        return composer_kind(text), length if type(length) is int else None
+
+    def _evidence(self, before: Any, final: Any, text: str) -> dict[str, Any]:  # Any: Observed
+        """H1 ([V2.222]): the verdict's evidence rule on the hold's final full read, the pattern
+        reads made live on the elements the verdict would read (`sends.evidence_targets`)."""
+        from steerai.errors import SteerError  # noqa: PLC0415
+        from steerai.loop2.agent_checks.sends import (  # noqa: PLC0415
+            evidence_shape,
+            evidence_targets,
+        )
+        from steerai.loop2.live_world import UiaElements  # noqa: PLC0415
+
+        composer = [e for e in before.snapshot.elements if e.name == "Message"]
+        if len(composer) != 1:
+            return {"evidence": 0, "roles": [], "tokens": ["composer_gone"]}
+        field = composer[0].runtime_id
+        snapshot = final.snapshot
+        live = UiaElements(self.s.client, self.s.bindings)
+        patterns: dict[tuple[int, ...], Any] = {}  # Any: a PatternRead, or None when unread
+        for target in evidence_targets(before, final, field=field, text=text):
+            index = snapshot.elements.index(target)
+            try:
+                patterns[target.runtime_id] = live.pattern_facts(snapshot.handles[index])
+            except SteerError:
+                patterns[target.runtime_id] = None
+        return evidence_shape(before, final, field=field, text=text, patterns=patterns)
 
     # ---- P12 -----------------------------------------------------------------------------------
 
@@ -1242,6 +1447,25 @@ class Checks:  # pragma: no cover - live, Windows only
             return {"elevated_exit": None, "outcome": "skipped"}
         outcome, token = start_outcome(root, "pa-normal")
         return {"elevated_exit": code, "outcome": outcome, "token": token}
+
+
+_P4_STATE: Final = (
+    "JSON.stringify([document.visibilityState === 'hidden', document.hasFocus() && "
+    "document.activeElement === document.getElementById('field'), "
+    f"window.steerLog.filter(function (e) {{ return e.code === {PROBE_VK}; }}).length])"
+)
+"""P4 ([V2.222] (iii)): before each key-up, whether the page reads hidden, whether it is
+focused (the document has focus and the field is the active element), and how many probe
+key-ups it has seen."""
+
+
+def _p4_log(b: Browser) -> list[dict[str, Any]]:  # pragma: no cover - live; Any: JSON
+    events = json.loads(b.eval("JSON.stringify(window.steerLog)") or "[]")
+    return [e for e in events if isinstance(e, dict)]
+
+
+def _count(events: Sequence[dict[str, Any]], *, code: int) -> int:  # Any: JSON
+    return sum(1 for e in events if e.get("code") == code)
 
 
 def _verify_timeout() -> Any:  # pragma: no cover - live; Any: the ErrorCode member
