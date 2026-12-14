@@ -11,10 +11,13 @@ import pytest
 
 import steerai.session.monitor  # noqa: F401 - imported before any trap: it copies `_send`
 from steerai.probes.chrome_a11y import CHROME_DEFAULT, ColdStart, measure_cold_start
-from tests._failure_diag import SECTION, section_for
+from tests._failure_diag import SECTION, STOP_CAPTURE, section_for
 from tests._leaks import leaked_threads
 
 COLD_START = pytest.StashKey[ColdStart]()
+if sys.platform == "win32":
+    # #602: sample while the test's browser is alive, as its `finally` stops it (taskkill)
+    sys.addaudithook(STOP_CAPTURE)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -114,12 +117,15 @@ def pytest_runtest_makereport(
 ) -> Generator[None, pytest.TestReport, pytest.TestReport]:
     """#602: a test that fails on a UI Automation timeout carries the machine's state (CPU busy,
     top CPU gainers by image name, free memory, this run's live processes), sampled before its
-    fixtures tear down. Read-only and bounded; never on a passing test, never a new outcome."""
+    fixtures tear down, or as the test stopped its own browser (`STOP_CAPTURE`, taken and
+    cleared at every report). Read-only and bounded; never on a passing test, never a new
+    outcome."""
     report = yield
     text = section_for(
         failed=report.failed,
         when=report.when,
         exc=call.excinfo.value if call.excinfo is not None else None,
+        captured=STOP_CAPTURE.take(),
     )
     if text is not None:
         report.sections.append((SECTION, text))
