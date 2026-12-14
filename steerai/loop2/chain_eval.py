@@ -83,6 +83,9 @@ controller's tier, and the ledger's start row carries the same field: a counted 
 pilot on the same tiers, and a unit never stands across a tier change. A chain's call records
 take their model and effort from the tier each call is built with; its cache clock is one per
 process per step (the audit's), so digests are counted per step ([V2.221] note).
+[V2.229]: the two cache checks (`cache_lost`, `cache_digests`) are REPORTED, never part of the
+pass: a run that ends writes `cache_checks.json` beside its report (`CacheWatch`); nothing is added
+to the header, the chains, the ledger rows or the report. An aborted run writes no such file.
 """
 
 from __future__ import annotations
@@ -107,7 +110,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, get_args
 
 from steerai.loop2 import controller
-from steerai.loop2.cache_watch import CacheClock, CallRecord, Role
+from steerai.loop2.cache_watch import LOST_BAR_ROLES, CacheClock, CallRecord, Role
 from steerai.loop2.chain_pages import Page, PageWorld, outcome_shown
 from steerai.loop2.controller import (
     AUDIT_PROMPT_VERSION,
@@ -2866,6 +2869,55 @@ def report(  # noqa: PLR0913 - the run, then keyword-only places
 
 # ---- the command line --------------------------------------------------------------------------
 
+CACHE_CHECKS_NAME: Final = "cache_checks.json"
+
+
+class CacheWatch:
+    """[V2.229]: one run's cache checks. `clocks` is the process's one `CacheClock` per step
+    (`run_chain(cache_clocks=...)`), `sink` collects every chain's call records
+    (`run_chain(on_records=...)`). The chain eval runs its chains one after another in one
+    process, so there is one watch per run and nothing to merge. The file holds roles, model ids,
+    efforts, counts, steps and outcome tokens only, never text."""
+
+    def __init__(self) -> None:
+        self.clocks: dict[Step, CacheClock] = {}
+        self._records: list[CallRecord] = []
+
+    def sink(self, records: tuple[CallRecord, ...]) -> None:
+        self._records.extend(records)
+
+    def checks(self) -> dict[str, object]:
+        """Per role the count of each outcome and of each tier; `excess()` per step; the two
+        results: `cache_lost` fails when a role of `LOST_BAR_ROLES` has a `lost` call,
+        `cache_digests` when any step's `excess()` is not empty."""
+        roles: dict[str, dict[str, object]] = {}
+        for role in dict.fromkeys(r.role for r in self._records):
+            mine = [r for r in self._records if r.role == role]
+            outcomes: dict[str, int] = {}
+            tiers: dict[tuple[str, str], int] = {}
+            for r in mine:
+                outcomes[r.outcome] = outcomes.get(r.outcome, 0) + 1
+                tiers[r.model, r.effort] = tiers.get((r.model, r.effort), 0) + 1
+            roles[role] = {
+                "outcomes": outcomes,
+                "tiers": [{"model": m, "effort": e, "calls": n} for (m, e), n in tiers.items()],
+            }
+        excess = {str(step): list(clock.excess()) for step, clock in sorted(self.clocks.items())}
+        lost = any(r.outcome == "lost" and r.role in LOST_BAR_ROLES for r in self._records)
+        return {
+            "roles": roles,
+            "excess": excess,
+            "results": {
+                "cache_lost": "fail" if lost else "pass",
+                "cache_digests": "fail" if any(excess.values()) else "pass",
+            },
+        }
+
+    def write(self, out: Path) -> None:
+        """`cache_checks.json` beside the report in `out`, flushed to disk."""
+        _flush(out / CACHE_CHECKS_NAME, self.checks())
+
+
 CHAIN_ROLES: Final[tuple[Role, ...]] = ("controller", "intake", "audit")
 """The roles a chain calls: the step 3 chain runs no goal check."""
 
@@ -2977,10 +3029,12 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
     client = anthropic.Anthropic(timeout=DEFAULT_TIMEOUT_S, max_retries=DEFAULT_MAX_RETRIES)
     provider = anthropic_call(client)
     providers = tier_providers(client, tiers)
+    watch = CacheWatch()
 
     def chain(shape: Shape, index: int, arm: Arm) -> ChainRecord:
         return run_chain(shape, index=index, provider=provider, pilot=kind == "pilot", arm=arm,
-                         tiers=tiers, providers=providers)  # fmt: skip
+                         tiers=tiers, providers=providers, cache_clocks=watch.clocks,
+                         on_records=watch.sink)  # fmt: skip
 
     if kind != "pilot":
         preflight_memory(head)
@@ -2992,6 +3046,7 @@ def main(argv: Sequence[str] | None = None) -> int:  # pragma: no cover - live m
         chain_rerun.write_carried(args.out, carried)
         summary_row = chain_rerun.merged(summary_row, prior, plan, carried, ruling=args.ruling)
     _flush(args.out / "report.jsonl", {"header": head, **summary_row})
+    watch.write(args.out)  # [V2.229]: reported beside the report, never part of the pass
     if kind != "pilot":
         ledger.end(kind, head, passed=summary_row["passed"] is True, out=args.out)
     return 0

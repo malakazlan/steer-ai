@@ -3742,3 +3742,54 @@ def test_a_unit_never_stands_across_a_tier_change() -> None:
         cast(dict[str, str], _frozen_head()["shape_sha256"]),
         cast(dict[str, str], _frozen_head()["wording_sha256"]))  # fmt: skip
     assert same["stand_allowed"] is True
+
+
+# ---- step 6 R9 in the chain eval ([V2.229]): cache checks reported in a file of their own -------
+
+
+def _record(role: Role, outcome: str, model: str = "claude-opus-5") -> CallRecord:
+    return CallRecord(role, model, "medium", 0.0, 1.0, TokenUsage(1, 1), outcome)  # type: ignore[arg-type]  # a test outcome token
+
+
+def test_a_lost_call_in_a_bar_role_fails_cache_lost() -> None:
+    watch = chain_eval.CacheWatch()
+    watch.sink((_record("controller", "first_write"), _record("intake", "read")))
+    assert watch.checks()["results"] == {"cache_lost": "pass", "cache_digests": "pass"}
+    watch.sink((_record("audit", "lost"),))
+    checks = watch.checks()
+    assert checks["results"] == {"cache_lost": "fail", "cache_digests": "pass"}
+    assert checks["roles"] == {
+        "controller": {"outcomes": {"first_write": 1},
+                       "tiers": [{"model": "claude-opus-5", "effort": "medium", "calls": 1}]},
+        "intake": {"outcomes": {"read": 1},
+                   "tiers": [{"model": "claude-opus-5", "effort": "medium", "calls": 1}]},
+        "audit": {"outcomes": {"lost": 1},
+                  "tiers": [{"model": "claude-opus-5", "effort": "medium", "calls": 1}]},
+    }  # fmt: skip
+
+
+def test_digest_excess_fails_cache_digests() -> None:
+    watch = chain_eval.CacheWatch()
+    clock = watch.clocks.setdefault(3, CacheClock())
+    for rules in ("a", "b"):  # two audit prefixes in one step: nothing could be read
+        clock.outcome("audit", "m", "medium", [rules], 0.0, 1.0, None)
+    watch.clocks.setdefault(4, CacheClock()).outcome("audit", "m", "medium", ["c"], 0.0, 1.0, None)
+    checks = watch.checks()
+    assert checks["excess"] == {"3": ["audit"], "4": []}
+    assert checks["results"] == {"cache_lost": "pass", "cache_digests": "fail"}
+
+
+def test_scripted_chains_read_as_lost_in_the_file_and_pass_nothing_else(tmp_path: Path) -> None:
+    """[V2.229]: a scripted provider reports no cache tokens, so its calls are `lost` in the file;
+    the run's header, chains, ledger rows and report are main's, byte for byte, with the clocks
+    and the sink wired as `main` wires them, and the file holds no text."""
+    watch = chain_eval.CacheWatch()
+    run = _frozen_run(tmp_path, _frozen_head(), cache_clocks=watch.clocks, on_records=watch.sink)
+    assert _sorted_sha(run) == FROZEN_RUN_SHA256_ON_MAIN
+    watch.write(tmp_path / "counted")
+    written = json.loads((tmp_path / "counted" / "cache_checks.json").read_text(encoding="utf-8"))
+    assert written == watch.checks()
+    assert written["results"] == {"cache_lost": "fail", "cache_digests": "pass"}
+    assert set(written["roles"]) == {"controller", "intake", "audit"}
+    assert all(set(r["outcomes"]) == {"lost"} for r in written["roles"].values())
+    assert closed_record(written)  # roles, model ids, efforts, numbers, outcomes: no text
