@@ -180,8 +180,9 @@ ROWS: Final[tuple[Row, ...]] = (
     _row(
         "L2",
         frozenset({"ListItem"}),
+        present=frozenset({"invoke"}),
         absent=frozenset({"selection_item"}),
-        activate=(("INV", "invoke", None), ("ROW", "invoke", None), ("CLK", None, None)),
+        activate=(("INV", None, None), ("ROW", None, None), ("CLK", None, None)),
     ),
     _row(
         "T1",
@@ -212,10 +213,11 @@ ROWS: Final[tuple[Row, ...]] = (
 )
 """The 3.2 control-type table, exactly; its rows are mutually exclusive (a test pins it).
 
-L2 ([V2.223] (1)), measured by the step 5 probes on a web page: a plain list item exposes
-Invoke and no SelectionItem, and an ARIA option drops its child link from the tree, so without
-L2 no row matched the real row-with-a-link shape and ROW was unreachable. L2 needs
-SelectionItem absent, L1 needs it present."""
+L2 ([V2.223] (1), [V2.226]), measured by the step 5 probes on a web page: a plain list item
+exposes Invoke and no SelectionItem, and an ARIA option drops its child link from the tree, so
+without L2 no row matched the real row-with-a-link shape and ROW was unreachable. L2 needs
+Invoke present and SelectionItem absent, L1 needs SelectionItem present; a list item with
+neither matches no row and keeps today's path."""
 
 
 def intent_of(verb: str) -> Intent | None:

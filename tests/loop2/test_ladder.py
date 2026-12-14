@@ -298,13 +298,9 @@ ROW_TABLE: dict[
     ),
     "L2": (
         frozenset({"ListItem"}),
-        frozenset(),
+        frozenset({"invoke"}),
         frozenset({"selection_item"}),
-        {
-            "activate": _cells(
-                ("INV", "invoke", None), ("ROW", "invoke", None), ("CLK", None, None)
-            ),
-        },
+        {"activate": _cells(("INV", None, None), ("ROW", None, None), ("CLK", None, None))},
     ),
     "T1": (
         frozenset({"TreeItem"}),
@@ -459,32 +455,51 @@ def test_row_kept_cells_follow_needs() -> None:
 
 
 def test_list_item_rows_l1_and_l2_never_overlap() -> None:
-    """[V2.223] (1): every pattern combination of a ListItem matches exactly one row, L1 with
-    SelectionItem and L2 without; never two."""
+    """[V2.223] (1), [V2.226]: every pattern combination of a ListItem matches exactly one row
+    or none: L1 with SelectionItem, L2 with Invoke and no SelectionItem, none otherwise."""
     for patterns in _pattern_sets():
         matching = [
             row.name
             for row in ROWS
             if "ListItem" in row.roles and row.present <= patterns and not row.absent & patterns
         ]
-        assert matching == (["L1"] if "selection_item" in patterns else ["L2"]), sorted(patterns)
-        assert _plan(role="ListItem", patterns=patterns).row == matching[0]
+        if "selection_item" in patterns:
+            want = ["L1"]
+        elif "invoke" in patterns:
+            want = ["L2"]
+        else:
+            want = []
+        assert matching == want, sorted(patterns)
+        assert _plan(role="ListItem", patterns=patterns).row == (want[0] if want else None)
 
 
 def test_l2_list_item_with_invoke_and_no_selection_item_activates_inv_row_clk() -> None:
-    """[V2.223] (1), measured on Chrome: a plain list item exposes Invoke and no SelectionItem;
-    the row-link rung is now reachable on it. Every other intent gets an empty order."""
+    """[V2.223] (1), measured on a web page: a plain list item exposes Invoke and no
+    SelectionItem; the row-link rung is now reachable on it. Every other intent gets an empty
+    order."""
     for patterns in _pattern_sets():
-        if "selection_item" in patterns:
+        if "selection_item" in patterns or "invoke" not in patterns:
             continue
         click = _plan(role="ListItem", patterns=patterns)
-        want = ("INV", "ROW", "CLK") if "invoke" in patterns else ("CLK",)
+        want = ("INV", "ROW", "CLK")
         assert (click.row, click.order, click.max_sends) == ("L2", want, MAX_SENDS), patterns
         for intent in INTENTS:
             if intent == "activate":
                 continue
             other = _plan(verb=VERB_OF[intent], role="ListItem", patterns=patterns)
             assert (other.row, other.order, other.max_sends) == ("L2", (), 1), (intent, patterns)
+
+
+def test_list_item_with_neither_invoke_nor_selection_item_keeps_todays_path() -> None:
+    """[V2.226]: no row matches, so every intent gets an empty order and the executor's own
+    route stays."""
+    for patterns in _pattern_sets():
+        if patterns & {"invoke", "selection_item"}:
+            continue
+        for intent in INTENTS:
+            p = _plan(verb=VERB_OF[intent], role="ListItem", patterns=patterns)
+            assert p.row is None, (intent, sorted(patterns))
+            _assert_no_ladder(p)
 
 
 def test_l2_keeps_the_existing_rules() -> None:
