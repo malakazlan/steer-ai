@@ -576,8 +576,8 @@ def test_only_ready_imports_aim() -> None:
     root = Path(aim.__file__).parents[1]
     users = []
     for path in sorted(root.rglob("*.py")):
-        if path.name == "aim.py":
-            continue
+        if path.name == "aim.py" or "ladder_probes" in path.parts:
+            continue  # the step 5 probes (5.0) measure it; nothing imports them
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             names: list[str] = []
             if isinstance(node, ast.ImportFrom):
