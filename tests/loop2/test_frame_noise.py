@@ -104,6 +104,11 @@ Case = tuple[str, Observed, Observed, tuple[int, ...] | None, FrameChange]
 BUBBLE = _el(5, "Pane", "Download complete", 1)
 SUGGEST = _el(6, "List", "Suggestions", 2)
 LOOSE = _el(7, "Text", "3 new", 1, rid=())
+SWAP_A = _el(30, "Button", "More", 2, enabled=False)
+SWAP_B = _el(31, "MenuItem", "More", 2)
+SWAP_C = _el(32, "Button", "More", 2)
+"""Outside, A keeps its RuntimeId but turns into a MenuItem; both role changes pair as
+re-renders (effects.py:468-488), so A is neither kept by role nor appeared: never frame."""
 
 CASES: list[Case] = [
     ("no change", _obs(PAGE), _obs(PAGE), FIELD.runtime_id, "none"),
@@ -178,6 +183,13 @@ CASES: list[Case] = [
         "acted element outside its scope after",
         _obs(PAGE),
         _obs(_set(PAGE, FIELD, parent_id=1, name="To: someone")),
+        FIELD.runtime_id,
+        "none",
+    ),
+    (
+        "a role change paired as a re-render outside",
+        _obs([*PAGE, SWAP_A, SWAP_B]),
+        _obs([*PAGE, replace(SWAP_A, role="MenuItem", enabled=True), SWAP_C]),
         FIELD.runtime_id,
         "none",
     ),
