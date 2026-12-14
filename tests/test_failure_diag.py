@@ -25,6 +25,7 @@ from tests._failure_diag import (
     describe,
     is_uia_timeout,
     machine_state,
+    read_signature,
     section_for,
     signature_text,
     taskkill_pid,
@@ -296,6 +297,60 @@ def test_a_failed_signature_read_is_one_word() -> None:
         signature=broken,
     )
     assert text.splitlines()[-1] == "defender signature: unreadable (PermissionError)"
+
+
+class _Com:
+    """A fake COM object that records its release (CPython frees it when the last reference
+    goes, as comtypes releases the interface in `__del__`)."""
+
+    def __init__(self, name: str, log: list[str], **attrs: object) -> None:
+        self._name, self._log = name, log
+        self.__dict__.update(attrs)
+
+    def __del__(self) -> None:
+        self._log.append(f"release {self._name}")
+
+
+class _Ole32:
+    def __init__(self, log: list[str]) -> None:
+        self._log = log
+
+    def CoInitializeEx(self, _reserved: None, _flags: int) -> int:  # noqa: N802 - the COM name
+        self._log.append("init")
+        return 0
+
+    def CoUninitialize(self) -> None:  # noqa: N802 - the COM name
+        self._log.append("uninit")
+
+
+class _Client:
+    def __init__(self, log: list[str], *, fail: bool) -> None:
+        self._log, self._fail = log, fail
+
+    def CoGetObject(self, _name: str, *, dynamic: bool) -> _Com:  # noqa: N802 - the COM name
+        assert dynamic, "late-bound dispatch: WMI objects have no typelib wrapper here"
+        log, fail = self._log, self._fail
+
+        def execute(_query: str) -> list[_Com]:
+            if fail:
+                raise OSError("wmi")
+            value = _Com("value", log, Value="1.465.86.0")
+            props = _Com("props", log, Item=lambda _n: value)
+            return [_Com("row", log, Properties_=props)]
+
+        return _Com("service", log, ExecQuery=execute)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_every_com_object_is_released_before_couninitialize(fail: bool) -> None:
+    log: list[str] = []
+    text = read_signature(_Client(log, fail=fail), _Ole32(log))
+    assert text == ("unreadable (OSError)" if fail else "1.465.86.0")
+    assert log[0] == "init"
+    assert log[-1] == "uninit"
+    assert "release service" in log
+    if not fail:
+        assert {"release row", "release props", "release value"} <= set(log)
 
 
 @pytest.mark.parametrize(

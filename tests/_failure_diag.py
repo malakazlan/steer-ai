@@ -437,13 +437,31 @@ def _signature_version() -> str:
         return "not read (Windows only)"
     if "comtypes.client" not in sys.modules:
         return "not read (comtypes not loaded)"
-    client = sys.modules["comtypes.client"]
     ole32 = ctypes.OleDLL("ole32")  # type: ignore[attr-defined,unused-ignore]  # Windows only
+    return read_signature(sys.modules["comtypes.client"], ole32)
+
+
+def read_signature(client: Any, ole32: Any) -> str:  # Any: comtypes.client and ole32 (or fakes)
+    """Enter the MTA, read the version, leave it. Every COM reference lives only in `_query`'s
+    frame, and an error's traceback (which holds that frame) is dropped by the `except` clause,
+    so all are released before `CoUninitialize`: it "closes the COM library on the current
+    thread, unloads all DLLs loaded by the thread ... and forces all RPC connections on the
+    thread to close" (Microsoft Learn, CoUninitialize function, combaseapi.h), so an object
+    released after it would call into an unloaded proxy."""
     ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)  # OleDLL raises on a failed HRESULT
     try:
-        service = client.CoGetObject(_DEFENDER_WMI, dynamic=True)
-        for row in service.ExecQuery(_SIGNATURE_QUERY):
-            return signature_text(row.Properties_.Item("AntivirusSignatureVersion").Value)
-        return "no status row"
+        try:
+            text = _query(client)
+        except Exception as exc:  # noqa: BLE001 - a diagnostic never changes an outcome
+            text = f"unreadable ({type(exc).__name__})"
+        return text
     finally:
         ole32.CoUninitialize()
+
+
+def _query(client: Any) -> str:  # Any: comtypes.client (or a fake)
+    """The WMI read; returns a plain str, so its COM objects die with this frame."""
+    service = client.CoGetObject(_DEFENDER_WMI, dynamic=True)
+    for row in service.ExecQuery(_SIGNATURE_QUERY):
+        return signature_text(row.Properties_.Item("AntivirusSignatureVersion").Value)
+    return "no status row"
