@@ -9,6 +9,7 @@ mouse move inside `acquire_foreground`."""
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -87,17 +88,21 @@ def _status(model: WorldModel, hwnd: int) -> str:
     )
 
 
-def _why(result: object, hwnd: int, procedure: str, front_before: bool) -> dict[str, object]:
+def _why(result: object, hwnd: int, procedure: str, front_before: bool) -> str:
     """#439: a failed choose names its window's state, so a repeat failure says whether the
     window was in front (when the choose began and now), how it was brought there, and where
-    it is, instead of starting another guess."""
-    return {
-        "result": result,
-        "acquired_by": procedure,
-        "foreground_before_choose": front_before,
-        "foreground_now": foreground_hwnd() == hwnd,
-        "window_rect": get_window_rect(hwnd),
-    }
+    it is, instead of starting another guess. A str, so it prints whole: pytest shortens a dict
+    message to '...' (#602, run 49203164856 lost the steps and latencies)."""
+    return json.dumps(
+        {
+            "result": result,
+            "acquired_by": procedure,
+            "foreground_before_choose": front_before,
+            "foreground_now": foreground_hwnd() == hwnd,
+            "window_rect": get_window_rect(hwnd),
+        },
+        default=repr,  # the Rect dataclass
+    )
 
 
 def _choose(name: str, option: str, step_id: str) -> Step:
@@ -149,7 +154,7 @@ def test_choose_picks_a_real_select_option(tmp_path: Path) -> None:
         assert _status(model, window.hwnd) == "size Large", "the decoy option is never chosen"
 
         again = session.run_step(_choose("Size", "Large", "s2"))
-        assert again.ok is True, again.to_dict()
+        assert again.ok is True, json.dumps(again.to_dict())
         assert again.action is not None
         assert again.action.skipped is True
         assert [s.label for s in again.action.steps] == ["AlreadyInState"]
@@ -168,7 +173,7 @@ def test_choose_picks_a_real_select_option(tmp_path: Path) -> None:
                 steps=(_choose("Plan", "Pro", "s4"), _choose("Size", "Small", "s5")),
             )
         )
-        assert task.status == "stopped", task
+        assert task.status == "stopped", repr(task)
         assert task.evidence["detail"] == "navigated"
         assert [r.step_id for r in task.results] == ["s4"], "nothing more runs on the new page"
     finally:

@@ -14,6 +14,7 @@ from steerai.action.execution import UiaBindings
 from steerai.action.executor import Executor
 from steerai.action.live_reads import UiaLiveReads
 from steerai.action.physical import PhysicalExecutor
+from steerai.errors import SteerError
 from steerai.orchestrator.contracts import Plan, Step, Subgoal, Target
 from steerai.orchestrator.gate import Ask, Gate
 from steerai.orchestrator.ledger import Ledger
@@ -25,6 +26,7 @@ from steerai.probes.win_input import acquire_foreground
 from steerai.probes.windows import wait_window_for_pid
 from steerai.verify.predicates import Appeared, Within
 from steerai.world.model import Snapshot, WorldModel
+from tests._window_state import note_failed_look
 
 pytestmark = pytest.mark.windows
 PAGE = Path(__file__).resolve().parents[2] / "steerai" / "probes" / "pages" / "inbox.html"
@@ -43,7 +45,12 @@ class YesConfirmer:
 def _observe_until_exposed(model: WorldModel, hwnd: int, *, max_s: float = 25.0) -> Snapshot:
     deadline = time.monotonic() + max_s
     while True:
-        snapshot = model.observe(hwnd, cap_s=5.0)
+        started = time.monotonic()
+        try:
+            snapshot = model.observe(hwnd, cap_s=5.0)
+        except SteerError as exc:
+            note_failed_look(exc, hwnd, started)
+            raise
         if any(e.role == "Edit" and e.name == "Message" for e in snapshot.elements):
             return snapshot
         if time.monotonic() >= deadline:
