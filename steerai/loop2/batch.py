@@ -29,11 +29,11 @@ def batch_continues(report: EffectReport, *, verified_type: bool, same_target: b
 
 
 QUIET_TOKENS: Final[frozenset[Token]] = frozenset({"frame_changed", "title_only", "dismissed"})
-"""Step 6 only (design step 6 §3.2): tokens that may continue a batch when every other
+"""Step 6 only (design step 6 §9): tokens that may continue a batch when every other
 condition of `batch_continues_s6` holds."""
 
 
-def batch_continues_s6(  # noqa: PLR0913 - the design's keyword-only inputs, one per condition
+def batch_continues_s6(  # noqa: PLR0911, PLR0913 - one return per row of the design's table
     report: EffectReport,
     *,
     verified_type: bool,
@@ -41,19 +41,27 @@ def batch_continues_s6(  # noqa: PLR0913 - the design's keyword-only inputs, one
     frame: FrameChange,
     removals_owned: bool,
     next_risk: Risk,
+    next_on_acted: bool,
 ) -> bool:
-    """Step 6's rule (§3.2, [V2.219] (4), [V2.221]); steps 3 to 5 keep `batch_continues`. True
-    only when: the next target re-resolved the same; nothing is unread; the classes are a
-    non-empty subset of `OWN_CLASSES`, or are empty or {`none`} after a verified type; the next
-    action is rated R0 or R1; every token is continuing or quiet; the frame is `none` or
-    `names_only`; and a `dismissed` came only from owned removals. Any other case is False."""
-    if not same_target or report.unread:
+    """Step 6's rule (step 6 design §9, [V2.224]); steps 3 to 5 keep `batch_continues`. One
+    table, first match wins: (1) the target no longer resolves the same, (2) anything unread:
+    end; (3) no quiet token: exactly `batch_continues`; (4) the next action rated above R1,
+    (5) the next action has a target other than the acted element, (6) the class rule fails,
+    (7) a token neither continuing nor quiet, (8) a frame other than `none` or `names_only`,
+    (9) `dismissed` without owned removals: end; (10) otherwise continue."""
+    if not same_target:
+        return False
+    if report.unread:
+        return False
+    if not report.tokens & QUIET_TOKENS:
+        return batch_continues(report, verified_type=verified_type, same_target=same_target)
+    if next_risk not in ("R0", "R1"):
+        return False
+    if not next_on_acted:
         return False
     own = bool(report.classes) and report.classes <= OWN_CLASSES
     quiet_classes = report.classes in (frozenset(), frozenset({"none"}))
     if not (own or (quiet_classes and verified_type)):
-        return False
-    if next_risk not in ("R0", "R1"):
         return False
     if report.tokens - CONTINUING_TOKENS - QUIET_TOKENS:
         return False
