@@ -407,7 +407,8 @@ _BODY = """
          data-do="select-tab">Privacy</span></div>
   </div></section>
 <section id="row-l08"><h2>L08</h2>
-  <button id="l08" data-row="l08" data-act="pointerdown" data-log="click mousedown">Refresh list</button>
+  <button id="l08" data-row="l08" data-act="pointerdown" data-log="click mousedown">Refresh
+    list</button>
 </section>
 <section id="row-l09"><h2>L09</h2>
   <div class="cover-wrap"><button id="l09" data-row="l09" data-act="click">Publish</button><div
