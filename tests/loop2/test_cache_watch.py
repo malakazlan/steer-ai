@@ -387,3 +387,13 @@ def test_every_prompt_input_builder_passes_its_role() -> None:
     row = GoalRow("type", "none", "Edit", "Full name", "Ada Lovelace", "request")
     make_goal_check(goal, goal=pins.GOAL)(row)
     assert _roles(goal) == ["goal_check"]
+
+
+def test_the_clock_is_given_each_calls_own_system_blocks() -> None:
+    clock = CacheClock()
+    calls = _calls(Reply("ok", "end_turn", _usage(read=1)), cache_clock=clock)
+    calls.turn(lambda ask: ask(["rules", "first"], ["u"]), role="controller")
+    calls.turn(lambda ask: ask(["rules", "later"], ["u"]), role="controller")
+    calls.turn(lambda ask: ask(["rules", "third"], ["u"]), role="controller")
+    assert clock.digests("controller") == 3
+    assert clock.excess() == ("controller",)
