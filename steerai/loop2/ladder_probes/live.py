@@ -23,7 +23,7 @@ import tempfile
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
@@ -54,6 +54,7 @@ READ_WAIT_S: Final = 3.0
 """How long a P1 trial waits after its send before it reads the log and the state: past L18's
 400 ms flip and L19's default 2.5 s (a guard, unmeasured; P6 measures the times)."""
 LOAD_LIMIT_S: Final = 15.0
+"""How long a reload may take until its tree holds every target (a guard)."""
 POLL_S: Final = 0.01
 """P6's poll period (design section 5, P6: 10 ms polls; each poll is one tree fetch, so the real
 period is the fetch time, which P6 reports)."""
@@ -135,6 +136,8 @@ class Ladder:
     model: Any  # Any: steerai.world.model.WorldModel (Windows only)
     port: int
     guard: probe.IdleGuard
+    absent: set[str] = field(default_factory=set)
+    """Targets a full load limit did not show in the tree (each then records not found)."""
 
     @property
     def mod(self) -> Any:  # Any: the generated UIAutomationClient module (no stubs)
@@ -146,7 +149,7 @@ class Ladder:
 
     def fresh(self, *, late_ms: int | None = None) -> Snapshot:
         """The page reloaded with an empty log, scrolled to the top, and its tree read once
-        every target of the page is in it."""
+        every target of the page is in it (at the load limit, whatever is in it)."""
         self.cdp.call("Page.navigate", {"url": ladder_page.page_url(self.port, late_ms=late_ms)})
         deadline = time.monotonic() + LOAD_LIMIT_S
         while self.eval("document.readyState") != "complete":
@@ -154,13 +157,17 @@ class Ladder:
                 raise TimeoutError("ladder_page_load")
             time.sleep(0.1)
         self.eval(f'window.scrollTo(0, 0); localStorage.removeItem("{ladder_page.LOG_KEY}")')
-        wanted = {t.aid for _row, t in ladder_page.targets()}
+        wanted = {t.aid for _row, t in ladder_page.targets()} - self.absent
         while True:
             snap = self.observe()
             if wanted <= {e.automation_id for e in snap.elements}:
                 return snap
             if time.monotonic() >= deadline:
-                raise TimeoutError("ladder_tree_incomplete")
+                seen = {e.automation_id for e in snap.elements}
+                if "l01" not in seen:
+                    raise TimeoutError("ladder_tree_unread")
+                self.absent |= wanted - seen  # never waited for again in this browser
+                return snap  # a target missing from the tree is recorded per target
             time.sleep(0.2)
 
     def observe(self) -> Snapshot:
