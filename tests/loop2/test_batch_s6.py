@@ -543,6 +543,26 @@ def test_row_9_names_a_dismissed() -> None:
     assert _pick_row(report("own_value", tokens=["dismissed"])) == (9, False)
 
 
+def test_dismissed_with_a_failed_class_rule_decides_at_row_6() -> None:
+    """The order around row 9 is an output the probe records: a row-6 failure decides first."""
+    assert _pick_row(report("content_changed", tokens=["dismissed"])) == (6, False)
+
+
+def test_dismissed_with_a_token_neither_continuing_nor_quiet_decides_at_row_7() -> None:
+    effect = report("own_value", tokens=["dismissed", "rerendered"])
+    assert _pick_row(effect) == (7, False)
+
+
+def test_dismissed_with_a_frame_beyond_names_decides_at_row_8() -> None:
+    effect = report("own_value", tokens=["dismissed", "title_only"])
+    assert _pick_row(effect, frame="other") == (8, False)
+    assert _pick_row(effect, frame="unread") == (8, False)
+
+
+def test_dismissed_alone_decides_at_row_9() -> None:
+    assert _pick_row(report("own_value", tokens=["dismissed"]), frame="none") == (9, False)
+
+
 def test_row_10_names_a_continuation() -> None:
     assert _pick_row() == (10, True)
 
