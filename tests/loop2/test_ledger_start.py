@@ -799,10 +799,18 @@ def _violations(sources: dict[str, str]) -> list[str]:
     return found
 
 
+PROBE_ONLY = PRODUCT / "loop2" / "agent_checks"
+"""PA, the agent probes: it times `wal.start` on temporary roots with its own codec arguments
+(P12, LS-04, LS-S) and is imported by nothing in the product
+(`test_agent_checks_probe.py::test_nothing_in_the_product_imports_the_probe`), which also pins
+that it never names the seam or the default root."""
+
+
 def _product() -> dict[str, str]:
     return {
         path.relative_to(PRODUCT).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted(PRODUCT.rglob("*.py"))
+        if PROBE_ONLY not in path.parents
     }
 
 

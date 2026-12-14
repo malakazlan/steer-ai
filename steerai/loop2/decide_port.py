@@ -9,10 +9,13 @@ and a result box, and returns data only (`Reply`). The loop thread waits on the 
   whose generation is no longer current (a kill, or a new task started) is discarded.
 - **Usage** is summed over the turn's calls, repairs included. One call with no usage makes the
   turn's usage None, which trips the token budget ([V2.37] P6).
+- **Records** (step 6 §3.1): every call that returned, a reply or a refusal, leaves a
+  `CallRecord` with the role its turn names; a call that raised or was abandoned leaves none.
 """
 
 from __future__ import annotations
 
+import functools
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -20,6 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Final, TypeVar
 
 from steerai.errors import ErrorCode, SteerError
+from steerai.loop2.cache_watch import CacheClock, CacheOutcome, CallRecord, Role
 from steerai.loop2.controller import AskModel, ControllerError
 from steerai.loop2.loop import CountFailed, PortInterrupted, TokenUsage
 from steerai.planner.claude_planner import DEFAULT_MAX_TOKENS, DEFAULT_MODEL, EFFORT
@@ -227,7 +231,10 @@ def _work[R](
 
 class DecideCalls:
     """The controller's `ask_model` for one task's turns: each call on a daemon worker, the wait
-    kill-aware, the usage summed per turn."""
+    kill-aware, the usage summed per turn, one `CallRecord` per call that returned.
+    `cache_clock` classifies each record's cache outcome and `identity` gives a role's model and
+    effort; with either None the outcome is `unknown` (and with no `identity` the model and
+    effort read `unknown`). `clock` times each call (monotonic seconds)."""
 
     def __init__(  # noqa: PLR0913 - the call and its keyword-only knobs
         self,
@@ -239,8 +246,15 @@ class DecideCalls:
         poll_s: float = POLL_S,
         counter: Counter | None = None,
         count_timeout_s: float = COUNT_TIMEOUT_S,
+        cache_clock: CacheClock | None = None,
+        identity: Callable[[Role], tuple[str, str]] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._call = call
+        self._cache_clock = cache_clock
+        self._identity = identity
+        self._clock = clock
+        self._records: list[CallRecord] = []
         self._counter = counter
         self._count_timeout_s = count_timeout_s
         self._interrupted = interrupted
@@ -250,13 +264,17 @@ class DecideCalls:
         self._usages: list[TokenUsage | None] = []
         self._requests = 0
 
-    def turn(self, run: Callable[[AskModel], T]) -> tuple[T, TokenUsage | None]:
-        """Run one controller turn with this `ask_model`; its result and the summed usage of
-        its calls (None when a call reported none, or no call was made)."""
+    def records(self) -> tuple[CallRecord, ...]:
+        """Every call that returned on this object, in order."""
+        return tuple(self._records)
+
+    def turn(self, run: Callable[[AskModel], T], *, role: Role) -> tuple[T, TokenUsage | None]:
+        """Run one turn of `role` with this `ask_model`; its result and the summed usage of its
+        calls (None when a call reported none, or no call was made)."""
         self._usages = []
         self._requests = 0
         try:
-            result = run(self._ask)
+            result = run(functools.partial(self._ask, role=role))
         except ControllerError as rejected:  # the shakedown's #2: its calls' usage goes with it
             rejected.usage = _summed(self._usages)
             raise
@@ -265,7 +283,7 @@ class DecideCalls:
             raise
         return result, _summed(self._usages)
 
-    def _ask(self, system: list[str], blocks: list[str]) -> str:
+    def _ask(self, system: list[str], blocks: list[str], *, role: Role) -> str:
         self._check(None, sent=False)  # nothing is sent after the latch: not even a repair ask
         generation = self._generations.current()
         box: _Box[Reply] = _Box(self._late_error)
@@ -276,6 +294,7 @@ class DecideCalls:
             daemon=True,  # an abandoned call never holds the process open at exit
         )
         self._requests += 1  # the request goes out with the worker (#489)
+        started = self._clock()
         worker.start()
         while not box.done.wait(self._poll_s):
             self._check(box)
@@ -284,10 +303,24 @@ class DecideCalls:
             box.abandon()
             raise PortInterrupted("generation")  # killed, or a new task, while it ran
         reply = box.result()
+        self._record(role, system, started, self._clock(), reply.usage)
         self._usages.append(reply.usage)
         if reply.stop_reason == "refusal":
             raise SteerError(ErrorCode.MODEL_ERROR, MODEL_REFUSAL)
         return reply.text
+
+    def _record(
+        self, role: Role, system: list[str], started: float, ended: float, usage: TokenUsage | None
+    ) -> None:
+        identity, cache_clock = self._identity, self._cache_clock
+        model, effort = ("unknown", "unknown") if identity is None else identity(role)
+        outcome: CacheOutcome = (
+            "unknown"
+            if identity is None or cache_clock is None
+            else cache_clock.outcome(role, model, effort, system, started, ended, usage)
+        )
+        latency = (ended - started) * 1000.0
+        self._records.append(CallRecord(role, model, effort, started, latency, usage, outcome))
 
     def count(self, system: list[str], blocks: list[str]) -> int | None:
         """[V2.61]: the prompt's exact input tokens, on a daemon worker, the wait kill-aware and
