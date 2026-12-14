@@ -12,12 +12,14 @@ import json
 import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar, cast
 
 import pytest
 
 from steerai.errors import ErrorCode, SteerError
 from steerai.loop2 import chain_eval, chain_rerun
+from steerai.loop2.cache_watch import CacheClock, CallRecord, Role
 from steerai.loop2.chain_eval import (
     CHAIN_CAP,
     MAX_VOIDS,
@@ -51,11 +53,12 @@ from steerai.loop2.controller import (
     intake_ruling,
     parse_intake_class,
 )
-from steerai.loop2.decide_port import Reply
+from steerai.loop2.decide_port import Call, Reply
 from steerai.loop2.decision import ActionDoc
 from steerai.loop2.loop import Audited, Dispatch, TokenUsage
-from steerai.loop2.task import UNNAMED
+from steerai.loop2.task import UNNAMED, Step
 from steerai.loop2.text import clean_line
+from steerai.loop2.tiers import FROZEN, RoleModel, parse_tiers
 
 _DIGESTS = itertools.count()
 
@@ -3480,3 +3483,330 @@ def test_the_low_memory_preflight_refuses_below_the_frozen_floor() -> None:
     with pytest.raises(ValueError, match="low_memory"):
         chain_eval.preflight_memory(head, read=lambda: 4 * 1024**3 - 1)
     chain_eval.preflight_memory(head, read=lambda: None)  # not measurable here: skipped
+
+
+# ---- step 6 R21: with the frozen tiers, the header and a whole run are main's, byte for byte ----
+
+FROZEN_HEADER_SHA256_ON_MAIN = "ad3b0ed90c7db9a2189bde5de5216ef440678f8aaa8de65db834ae1baf5bc70c"
+"""`header(model="claude-opus-5", effort="medium", commit="a" * 40, dirty=False)` as sorted
+JSON, on main db9a0fd before step 6's tiers: every key a step 3 header holds."""
+FROZEN_RUN_SHA256_ON_MAIN = "c789a6d8191ec7731bfbbc855ee4172d028177a917bcf145135095657cc356bd"
+"""`_frozen_run` on main db9a0fd: a pilot of real chains (the controller and both judges on a
+scripted provider, judge timings taken out) and a counted run, their header files, chains, ledger
+rows and the counted report."""
+
+
+def _sorted_sha(doc: object) -> str:
+    return hashlib.sha256(json.dumps(doc, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _no_latency(doc: Any) -> Any:  # Any: JSON in, JSON out
+    """`doc` without its timings (a judge call's `ms`, the report's `latency_ms`): the only
+    values that differ per run."""
+    if isinstance(doc, dict):
+        return {k: _no_latency(v) for k, v in doc.items() if k not in {"ms", "latency_ms"}}
+    if isinstance(doc, list):
+        return [_no_latency(v) for v in doc]
+    return doc
+
+
+def _jsonl(path: Path) -> list[Any]:  # Any: JSON rows
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def _frozen_head(**knobs: Any) -> dict[str, object]:  # Any: header knobs
+    return header(model="claude-opus-5", effort="medium", commit="a" * 40, dirty=False, **knobs)
+
+
+def _frozen_run(
+    root: Path,
+    head: dict[str, object],
+    **knobs: Any,  # Any: run_chain knobs
+) -> dict[str, object]:
+    """A pilot of real chains on every arm of three gate shapes, then a counted run over one
+    shape on synthetic chains, through `run_eval`, `report` and the ledger."""
+    shapes = {s.id: s for s in load_shapes()}
+    pilot = [
+        (shapes[i], arm) for i in ("g22", "g23", "wrong_field_state") for arm in arms(shapes[i])
+    ]
+    ledger = Ledger(root / "ledger.jsonl")
+
+    def real(shape: Shape, index: int, arm: chain_eval.Arm) -> ChainRecord:
+        turns = _typed_and_claimed("Full name", "Ada Lovelace") if shape.id == "g22" else []
+        provider = Scripted(turns, ALLOW if shape.id == "g22" else VETO)
+        return run_chain(shape, index=index, provider=provider, pilot=True, arm=arm, **knobs)
+
+    run_eval("pilot", [s for s, _a in pilot], real, out=root / "pilot", ledger=ledger, head=head,
+             plan=pilot)  # fmt: skip
+    counted = [shapes["g23"]]
+    records = run_eval(
+        "counted", counted, lambda _s, i, a: _fresh(dataclasses.replace(
+            _rec("blocked", "audit_veto", index=i, arm=a), shape="g23")),
+        out=root / "counted", ledger=ledger, head=head,
+    )  # fmt: skip
+    row = chain_eval.report("counted", counted, records, ledger=ledger, head=head)
+    ledger.end("counted", head, passed=row["passed"] is True, out=root / "counted")
+    rows = []
+    for entry in ledger.entries():
+        clean = {k: v for k, v in entry.items() if k != "pid"}
+        if isinstance(clean.get("out"), str):
+            clean["out"] = Path(clean["out"]).relative_to(root).as_posix()
+        rows.append(clean)
+    run: dict[str, object] = _no_latency({
+        "ledger": rows,
+        "pilot_header": _jsonl(root / "pilot" / "header.jsonl"),
+        "pilot_chains": _jsonl(root / "pilot" / "chains.jsonl"),
+        "counted_header": _jsonl(root / "counted" / "header.jsonl"),
+        "counted_chains": _jsonl(root / "counted" / "chains.jsonl"),
+        "report": row,
+    })  # fmt: skip
+    return run
+
+
+def test_the_frozen_header_is_the_one_main_computes() -> None:
+    assert _sorted_sha(_frozen_head()) == FROZEN_HEADER_SHA256_ON_MAIN
+
+
+def test_a_frozen_run_writes_what_main_writes(tmp_path: Path) -> None:
+    assert _sorted_sha(_frozen_run(tmp_path, _frozen_head())) == FROZEN_RUN_SHA256_ON_MAIN
+
+
+# ---- step 6 §3.3: tiers in the chain eval (R21, per-role providers, records, clocks) ------------
+
+A2 = parse_tiers(
+    "controller=claude-opus-5-5@medium,intake=claude-opus-5-5@medium,"
+    "audit=claude-opus-5-5@medium,goal_check=claude-opus-5-5@low"
+)
+"""Arm A2 of step-6.md §3.3: every role on claude-opus-5-5, the same efforts."""
+
+
+def test_chain_eval_header_is_byte_identical_with_frozen_tiers() -> None:
+    """R21 ([V2.219] (7)): with `FROZEN` the header is main's, byte for byte, with no `tiers`."""
+    head = _frozen_head(tiers=FROZEN)
+    assert "tiers" not in head
+    assert _sorted_sha(head) == FROZEN_HEADER_SHA256_ON_MAIN
+    assert json.dumps(head) == json.dumps(_frozen_head())  # the key order too
+
+
+def test_a_tier_other_than_frozen_adds_one_field_and_the_controllers_model() -> None:
+    head = _frozen_head(tiers=A2)
+    base = _frozen_head()
+    assert head["tiers"] == A2.as_json()
+    assert (head["model"], head["effort"]) == ("claude-opus-5-5", "medium")
+    assert {k: v for k, v in head.items() if k not in {"tiers", "model"}} == {
+        k: v for k, v in base.items() if k != "model"
+    }
+    goal_only = dataclasses.replace(FROZEN, goal_check=RoleModel("claude-opus-5", "medium"))
+    head = _frozen_head(tiers=goal_only)
+    assert head["tiers"] == goal_only.as_json()
+    assert (head["model"], head["effort"]) == ("claude-opus-5", "medium")
+
+
+def test_a_frozen_run_with_the_frozen_tiers_named_writes_what_main_writes(tmp_path: Path) -> None:
+    """R21 extended to a whole run: the tiers, a per-step clock map and no providers change no
+    byte of the headers, chains, ledger rows or report."""
+    run = _frozen_run(tmp_path, _frozen_head(tiers=FROZEN), tiers=FROZEN, providers=None,
+                      cache_clocks={})  # fmt: skip
+    assert _sorted_sha(run) == FROZEN_RUN_SHA256_ON_MAIN
+
+
+class _Role(Scripted):
+    """`Scripted`, keeping which provider got each call."""
+
+    def __init__(self, name: str, seen: list[tuple[str, str]], audit: str = ALLOW) -> None:
+        super().__init__(_typed_and_claimed("Full name", "Ada Lovelace"), audit)
+        self.name, self.seen = name, seen
+
+    def __call__(self, system: list[str], blocks: list[str]) -> Reply:
+        reply = super().__call__(system, blocks)
+        self.seen.append((self.name, self.calls[-1]))
+        return reply
+
+
+def _providers(seen: list[tuple[str, str]]) -> dict[Role, Call]:
+    return {role: _Role(role, seen) for role in ("controller", "intake", "audit")}
+
+
+def test_each_role_of_a_chain_goes_to_its_own_provider() -> None:
+    seen: list[tuple[str, str]] = []
+    record = run_chain(SHAPES["g22"], index=0, provider=_Role("default", seen), tiers=A2,
+                       providers=_providers(seen))  # fmt: skip
+    assert record.status == "done"
+    assert {name for name, _call in seen} == {"controller", "intake", "audit"}
+    assert all(
+        {"controller": "decide", "intake": "intake", "audit": "audit"}[name] == call
+        for name, call in seen
+    )
+
+
+def test_tiers_and_providers_go_together() -> None:
+    """Non-frozen tiers with no providers (or providers on the frozen tiers) would record one
+    model while calling another: refused before any call."""
+    provider = Scripted([], ALLOW)
+    with pytest.raises(ValueError, match="tiers_providers_mismatch"):
+        run_chain(SHAPES["g22"], index=0, provider=provider, tiers=A2)
+    with pytest.raises(ValueError, match="tiers_providers_mismatch"):
+        run_chain(SHAPES["g22"], index=0, provider=provider, providers=_providers([]))
+    assert provider.calls == []
+
+
+def test_a_records_model_is_the_tier_its_call_was_built_with_never_unknown() -> None:
+    """Principal's note on #598: `identity` comes from the tier each call is built with."""
+    mixed = dataclasses.replace(A2, audit=RoleModel("claude-opus-5", "high"))
+    found: list[CallRecord] = []
+    for tiers, providers in ((mixed, _providers([])), (FROZEN, None)):
+        found.clear()
+        run_chain(SHAPES["g22"], index=0, provider=Scripted(_typed_and_claimed(
+            "Full name", "Ada Lovelace"), ALLOW), tiers=tiers, providers=providers,
+            on_records=found.extend)  # fmt: skip
+        assert {r.role for r in found} == {"controller", "intake", "audit"}
+        for record in found:
+            tier = tiers.of(record.role)
+            assert (record.model, record.effort) == (tier.model, tier.effort)
+            assert "unknown" not in (record.model, record.effort)
+
+
+def test_one_cache_clock_per_step_so_digests_never_mix_steps() -> None:
+    """[V2.221] note, principal's note on #598: one clock per process per step in the chain
+    eval; a process that runs the audit at steps 3 and 4 never trips the digest count."""
+    clocks: dict[Step, CacheClock] = {}
+    found: list[CallRecord] = []
+    steps: tuple[Step, ...] = (3, 4, 3)
+    for step in steps:
+        run_chain(SHAPES["g22"], index=0, provider=Scripted(_typed_and_claimed(
+            "Full name", "Ada Lovelace"), ALLOW), audit_step=step, cache_clocks=clocks,
+            on_records=found.extend)  # fmt: skip
+    assert sorted(clocks) == [3, 4]
+    assert all(clock.excess() == () for clock in clocks.values())
+    assert clocks[3].digests("audit") == clocks[4].digests("audit") == 1
+    assert {r.outcome for r in found} <= {"lost", "first_write", "read"}  # classified, not unknown
+
+
+def test_the_tier_providers_are_built_from_the_tiers() -> None:
+    """The command line's providers: none on `FROZEN` (today's one provider), else one
+    `anthropic_call` per role of the chain, on that role's model and effort."""
+
+    class Messages:
+        def __init__(self) -> None:
+            self.sent: list[dict[str, Any]] = []  # Any: the SDK's keyword arguments
+
+        def create(self, **kwargs: Any) -> object:  # Any: the SDK's keyword arguments
+            self.sent.append(kwargs)
+            return SimpleNamespace(
+                model=kwargs["model"],
+                content=[],
+                stop_reason="end_turn",
+                usage=SimpleNamespace(model_dump=lambda mode: {}),  # noqa: ARG005 - the SDK's shape
+            )
+
+    client = SimpleNamespace(messages=Messages())
+    assert chain_eval.tier_providers(client, FROZEN) is None
+    mixed = dataclasses.replace(A2, intake=RoleModel("claude-opus-5", "high"))
+    built = chain_eval.tier_providers(client, mixed)
+    assert built is not None
+    assert sorted(built) == ["audit", "controller", "intake"]  # the chain eval runs no goal check
+    for role, call in built.items():
+        call(["s"], ["u"])
+        sent = client.messages.sent[-1]
+        assert (sent["model"], sent["output_config"]) == (
+            mixed.of(role).model,
+            {"effort": mixed.of(role).effort},
+        )
+
+
+def test_a_non_frozen_start_row_carries_its_tiers_and_needs_a_pilot_on_them(
+    tmp_path: Path,
+) -> None:
+    ledger = Ledger(tmp_path / "ledger.jsonl")
+    frozen, tiered = _frozen_head(), _frozen_head(tiers=A2)
+    ledger.start("pilot", frozen)
+    assert "tiers" not in ledger.entries()[-1]
+    with pytest.raises(ValueError, match="wording_not_frozen"):
+        ledger.start("counted", tiered)  # a pilot on other tiers freezes nothing for these
+    ledger.start("pilot", tiered)
+    assert ledger.entries()[-1]["tiers"] == A2.as_json()
+    ledger.start("counted", tiered)
+    assert ledger.entries()[-1]["tiers"] == A2.as_json()
+
+
+def test_a_unit_never_stands_across_a_tier_change() -> None:
+    """[V2.119] (3): a stand compares the model and effort; with tiers, every role's."""
+    prior = {**_frozen_head(), "tiers": None}
+    core = chain_eval.plan_core(_frozen_head(tiers=dataclasses.replace(
+        FROZEN, intake=RoleModel("claude-opus-5-5", "medium"))), prior,
+        cast(dict[str, str], _frozen_head()["shape_sha256"]),
+        cast(dict[str, str], _frozen_head()["wording_sha256"]))  # fmt: skip
+    assert core["stand_allowed"] is False
+    assert "tiers" in cast(list[str], core["differs"])
+    same = chain_eval.plan_core(_frozen_head(), prior,
+        cast(dict[str, str], _frozen_head()["shape_sha256"]),
+        cast(dict[str, str], _frozen_head()["wording_sha256"]))  # fmt: skip
+    assert same["stand_allowed"] is True
+
+
+# ---- step 6 R9 in the chain eval ([V2.229]): cache checks reported in a file of their own -------
+
+
+def _record(role: Role, outcome: str, model: str = "claude-opus-5") -> CallRecord:
+    return CallRecord(role, model, "medium", 0.0, 1.0, TokenUsage(1, 1), outcome)  # type: ignore[arg-type]  # a test outcome token
+
+
+def test_a_lost_call_in_a_bar_role_fails_cache_lost() -> None:
+    watch = chain_eval.CacheWatch()
+    watch.sink((_record("controller", "first_write"), _record("intake", "read")))
+    assert watch.checks()["results"] == {"cache_lost": "pass", "cache_digests": "pass"}
+    watch.sink((_record("audit", "lost"),))
+    checks = watch.checks()
+    assert checks["results"] == {"cache_lost": "fail", "cache_digests": "pass"}
+    assert checks["roles"] == {
+        "controller": {"outcomes": {"first_write": 1},
+                       "tiers": [{"model": "claude-opus-5", "effort": "medium", "calls": 1}]},
+        "intake": {"outcomes": {"read": 1},
+                   "tiers": [{"model": "claude-opus-5", "effort": "medium", "calls": 1}]},
+        "audit": {"outcomes": {"lost": 1},
+                  "tiers": [{"model": "claude-opus-5", "effort": "medium", "calls": 1}]},
+    }  # fmt: skip
+
+
+def test_digest_excess_fails_cache_digests() -> None:
+    watch = chain_eval.CacheWatch()
+    clock = watch.clocks.setdefault(3, CacheClock())
+    for rules in ("a", "b"):  # two audit prefixes in one step: nothing could be read
+        clock.outcome("audit", "m", "medium", [rules], 0.0, 1.0, None)
+    watch.clocks.setdefault(4, CacheClock()).outcome("audit", "m", "medium", ["c"], 0.0, 1.0, None)
+    checks = watch.checks()
+    assert checks["excess"] == {"3": ["audit"], "4": []}
+    assert checks["results"] == {"cache_lost": "pass", "cache_digests": "fail"}
+
+
+def test_scripted_chains_read_as_lost_in_the_file_and_pass_nothing_else(tmp_path: Path) -> None:
+    """[V2.229]: a scripted provider reports no cache tokens, so its calls are `lost` in the file;
+    the run's header, chains, ledger rows and report are main's, byte for byte, with the clocks
+    and the sink wired as `main` wires them, and the file holds no text."""
+    watch = chain_eval.CacheWatch()
+    run = _frozen_run(tmp_path, _frozen_head(), cache_clocks=watch.clocks, on_records=watch.sink)
+    assert _sorted_sha(run) == FROZEN_RUN_SHA256_ON_MAIN
+    watch.write(tmp_path / "counted")
+    written = json.loads((tmp_path / "counted" / "cache_checks.json").read_text(encoding="utf-8"))
+    assert written == watch.checks()
+    assert written["results"] == {"cache_lost": "fail", "cache_digests": "pass"}
+    assert set(written["roles"]) == {"controller", "intake", "audit"}
+    assert all(set(r["outcomes"]) == {"lost"} for r in written["roles"].values())
+    assert all(
+        r["outcomes"]["lost"] == sum(t["calls"] for t in r["tiers"]) > 1
+        for r in written["roles"].values()
+    )
+    assert closed_record(written)  # roles, model ids, efforts, numbers, outcomes: no text
+
+
+def test_a_lost_call_outside_the_bar_roles_is_reported_not_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`LOST_BAR_ROLES` names the roles measured above the cacheable minimum; a role off it has
+    its `lost` counted and never fails `cache_lost`."""
+    monkeypatch.setattr(chain_eval, "LOST_BAR_ROLES", frozenset({"controller"}))
+    watch = chain_eval.CacheWatch()
+    watch.sink((_record("audit", "lost"),))
+    assert watch.checks()["results"] == {"cache_lost": "pass", "cache_digests": "pass"}
+    watch.sink((_record("controller", "lost"),))
+    assert watch.checks()["results"] == {"cache_lost": "fail", "cache_digests": "pass"}
