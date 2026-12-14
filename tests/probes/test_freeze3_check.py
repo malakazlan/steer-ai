@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from steerai.probes import freeze3_check as checker
-from steerai.probes.freeze3_launch import REPORT_NAME, SIDECAR_NAME
+from steerai.probes.freeze3_common import REPORT_NAME, SIDECAR_NAME
 from tests.probes._freeze3_fixtures import (
     MODEL,
     RATES,
@@ -144,7 +144,7 @@ def test_a_good_run_set_passes_with_the_waiver_wording(folder: Folder) -> None:
     assert folder.check() == WAIVED
     assert WAIVED == (
         "pass, cache_zero waived by [V2.220] as amended by [V2.235]; cost checked as an "
-        "interval, the input and output split not provable from the records"
+        "interval: cache counters inside the total; input and output split not provable"
     )
 
 
@@ -298,6 +298,16 @@ def test_cache_tokens_counted_but_not_priced_fail(folder: Folder) -> None:
     unpriced = frozen_cost({**u, "cache_read": 0})
     folder.runs([final_line(GOOD[0]), _with_cost(u, unpriced)])
     assert folder.check() == "fail: cost_outside_interval at counted run 2"
+
+
+def test_cache_reads_counted_but_not_priced_on_a_typical_run_are_not_caught(
+    folder: Folder,
+) -> None:
+    """[V2.239] (4): the band is rest * (r_out - r_in) wide, so a typical run's unpriced reads
+    fall inside it; the result line claims only that the cache counters fit inside the total."""
+    u = usage(rd=4426)
+    folder.runs([final_line(GOOD[0]), _with_cost(u, frozen_cost({**u, "cache_read": 0}))])
+    assert folder.check() == WAIVED
 
 
 @pytest.mark.parametrize(

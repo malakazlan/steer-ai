@@ -1,11 +1,12 @@
-"""[V2.220] as amended by [V2.235]: the script that stands in for the stale `cache_zero` gate on
-a freeze 3 stage run, read after a run started through `steerai.probes.freeze3_launch`.
+"""[V2.220] as amended by [V2.235] and [V2.239]: the script that stands in for the stale
+`cache_zero` gate on a freeze 3 stage run started through `steerai.probes.freeze3_launch`.
 
 Run: `python -m steerai.probes.freeze3_check --dir <run folder> --sidecar-sha256 <the hash in
 the hand-off log>`. It prints exactly one closed line: `WAIVED_LINE`, or `fail: <code>`, with
 ` at counted run <n>` (the run's position among the counted runs in the report's order, from 1)
-when one run is at fault. Exit code 0 only on `WAIVED_LINE`. It imports no product code (only the
-launcher's file names and git reader), never prints text, names, URLs or paths from the records.
+when one run is at fault. Exit code 0 only on `WAIVED_LINE`. It imports no product code (only
+`freeze3_common`), never prints text, names, URLs or paths from the records. Its price check
+(`check_price`) is the one the launcher's prepare phase runs before any paid run ([V2.239] (2)).
 
 What it reads, and where the frozen code (freeze3 = D:/steerai-freeze3 at 31d26b5) writes it:
 
@@ -40,6 +41,12 @@ or above zero; (b) with `c` the cache counters times their rates and `rest = max
 <= c + rest*max(r_in, r_out) + tol`, `tol = 1e-9*max_cost_usd + 1e-12` ([V2.235] (3)); (c) the
 read count is above zero on every counted run after the first.
 
+What (b) proves ([V2.239] (4)): the interval's width is `rest * (r_out - r_in)`, about 2e-5 USD
+per uncached token at the cited rates (25 - 5 USD per million). It catches cache counters that do
+not fit inside the recorded total (`rest < 0`) and costs outside the band. It does NOT catch
+cache reads counted but not priced (about 0.002 USD a call, inside the band on any run with a few
+hundred uncached tokens); wrong rates are caught by the rate check, a silent cache failure by (c).
+
 `cache_zero` passing (an uncached run) is `fail: not_the_waived_case`: [V2.220] waives a
 failing `cache_zero` only, and its result wording is a waiver, so a run that needed none must
 never be recorded as one.
@@ -57,7 +64,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final, TextIO
 
-from steerai.probes.freeze3_launch import (
+from steerai.probes.freeze3_common import (
     FROZEN_COMMIT,
     REPORT_NAME,
     SIDECAR_NAME,
@@ -66,8 +73,8 @@ from steerai.probes.freeze3_launch import (
 )
 
 WAIVED_LINE: Final = (
-    "pass, cache_zero waived by [V2.220] as amended by [V2.235]; cost checked as an interval, "
-    "the input and output split not provable from the records"
+    "pass, cache_zero waived by [V2.220] as amended by [V2.235]; cost checked as an interval: "
+    "cache counters inside the total; input and output split not provable"
 )
 EXPECTED_COMMIT: str = FROZEN_COMMIT
 CITED_MODEL: str = "claude-opus-5"
@@ -109,6 +116,7 @@ Json = dict[str, object]
 class Fail(Exception):  # noqa: N818 - a closed result, not a fault
     def __init__(self, code: str, run: int | None = None) -> None:
         super().__init__(code)
+        self.code = code
         self.line = f"fail: {code}" if run is None else f"fail: {code} at counted run {run}"
 
 
@@ -183,6 +191,14 @@ def _price(
         raise Fail("price_unreadable") from exc
     if hashlib.sha256(raw).hexdigest() != side["price_sha256"]:
         raise Fail("price_hash")
+    return check_price(raw, cited, cited_model)
+
+
+def check_price(
+    raw: bytes, cited: Mapping[str, float | None], cited_model: str
+) -> tuple[Json, dict[str, float]]:
+    """The price file's format, its model and its five rates against the cited ones; the doc and
+    the per-token rates (`float(v) / 1_000_000`, price.py:110). Raises `Fail` with a closed code."""
     doc = _json_object(raw.removeprefix(b"\xef\xbb\xbf"))  # price.py reads utf-8-sig
     table = None if doc is None else doc.get("usd_per_million_tokens")
     if doc is None or not isinstance(table, dict) or set(table) != set(RATE_NAMES):

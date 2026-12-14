@@ -11,12 +11,17 @@ from pathlib import Path
 
 FAKE_STAGE = """\
 import json, os, sys
+out = sys.argv[sys.argv.index("--out") + 1]
+with open(os.path.join(out, "child_ran.txt"), "a", encoding="utf-8") as marker:
+    marker.write("ran" + chr(10))
 sys.stdout.write(json.dumps({"cwd": os.getcwd(), "argv": sys.argv[1:]}) + "\\n")
 sys.stdout.write(json.dumps({"summary": {"accepted": False}}) + "\\n")
 sys.stderr.write("fake stage stderr\\n")
 sys.exit(3)
 """
-"""The fake stage child: two report lines on stdout, one line on stderr, exit code 3."""
+"""The fake stage child: one marker line per start in `<out>/MARKER`, two report lines on
+stdout, one line on stderr, exit code 3."""
+MARKER = "child_ran.txt"
 
 
 def git(repo: Path, *args: str) -> str:
@@ -37,6 +42,7 @@ def fake_frozen(root: Path, *, package: bool = True) -> tuple[Path, str]:
     repo = root / "frozen"
     repo.mkdir()
     git(repo, "init", "-q")
+    (repo / ".gitignore").write_bytes(b"__pycache__/" + bytes([10]))  # as the real repo
     loop2 = repo / "steerai" / "loop2"
     loop2.mkdir(parents=True)
     (loop2 / "stage1.py").write_bytes(FAKE_STAGE.encode("utf-8"))
