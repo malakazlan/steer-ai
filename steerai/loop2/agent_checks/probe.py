@@ -109,7 +109,7 @@ OUTCOMES: Final = (
 )
 PATHS: Final = ("semantic", "physical")
 CASES: Final = ("control", "shifted", "covered", "replaced", "textarea", "contenteditable")
-CAUSES: Final = ("page_hidden", "page_unfocused")
+CAUSES: Final = ("page_hidden", "page_unfocused", "first_after_focus")
 """P4 ([V2.222]): the measured states a missing key-up can be explained by."""
 WAL_TOKENS: Final = (
     "ledger_root_remote",
@@ -688,16 +688,35 @@ def _bools(value: object) -> list[bool] | None:
     return list(value)
 
 
+def _first_after_focus(
+    data: Mapping[str, Any], unexplained: Sequence[bool], gone: Sequence[bool]
+) -> dict[str, Any] | None:  # Any: JSON
+    """The timing cause, by code: the key-ups no page state explains are exactly the first ones
+    of the burst (every later key-up arrived), and a second burst of `P4_SENT` sent after a
+    settle on the same page arrived whole. The times since the field was focused bound it."""
+    k = sum(unexplained)
+    ms = numbers(data.get("probe_ms_after_focus", []) or [])
+    whole = data.get("settled_sent") == P4_SENT and data.get("settled_events") == P4_SENT
+    if not k or len(ms) != len(gone) or not whole or list(unexplained[:k]) != [True] * k:
+        return None
+    if any(gone[k:]) or k == len(gone):
+        return None
+    return {"prefix_max_ms": max(ms[:k]), "first_arrived_ms": ms[k]}
+
+
 def _p4_missing(data: Mapping[str, Any] | None) -> dict[str, Any]:
     """[V2.222]: why tagged key-ups did not reach the page. Before each key-up of the first burst
     the page's state is read (hidden; focused: the document has focus and the field is the
-    active element) and after it whether it arrived. A cause is named only when code shows it:
-    every missing key-up was sent in that state and none arrived in it; else not explained."""
+    active element) with the time since the field was focused, and after it whether it arrived.
+    A cause is named only when code shows it: every missing key-up was sent in a page state
+    (`page_hidden`, `page_unfocused`) and none arrived while hidden, or the rest are exactly the
+    burst's first key-ups and a settled second burst arrived whole (`first_after_focus`); else
+    not explained."""
     rid = "P4.missing_keyups"
     bar = (
-        "a cause measured by code: every missing key-up sent while the page read hidden or "
-        "unfocused, and none arriving while hidden; otherwise 'not explained', never a guess "
-        "([V2.222])"
+        "a cause measured by code: each missing key-up sent while the page read hidden or "
+        "unfocused (none arriving while hidden), or only the burst's first key-ups lost and a "
+        "settled second burst whole; otherwise 'not explained', never a guess ([V2.222])"
     )
     fail = "not a block: the lead reads the cause"
     if data is None or "probe_arrived" not in data:
@@ -710,26 +729,31 @@ def _p4_missing(data: Mapping[str, Any] | None) -> dict[str, Any]:
     if not n or hidden is None or focused is None or not len(hidden) == len(focused) == n:
         return _row(rid, bar=bar, on_fail=fail, verdict="inconclusive", measured={"sent": n})
     gone = [a == 0 for a in arrived]
+    rest = [g and not h and f for g, h, f in zip(gone, hidden, focused, strict=True)]
     missing_hidden = sum(g and h for g, h in zip(gone, hidden, strict=True))
     missing_unfocused = sum(
         g and not h and not f for g, h, f in zip(gone, hidden, focused, strict=True)
     )
-    unexplained = sum(g and not h and f for g, h, f in zip(gone, hidden, focused, strict=True))
     arrived_hidden = sum(not g and h for g, h in zip(gone, hidden, strict=True))
-    cause = [c for c, k in zip(CAUSES, (missing_hidden, missing_unfocused), strict=True) if k]
+    timing = _first_after_focus(data, rest, gone)
+    counts = (missing_hidden, missing_unfocused, sum(rest) if timing else 0)
+    cause = [c for c, k in zip(CAUSES, counts, strict=True) if k]
     measured = {
         "sent": n,
         "missing": sum(gone),
         "missing_hidden": missing_hidden,
         "missing_unfocused": missing_unfocused,
-        "missing_unexplained": unexplained,
+        "missing_unexplained": 0 if timing else sum(rest),
         "arrived_while_hidden": arrived_hidden,
         "missing_indices": [i for i, g in enumerate(gone) if g],
+        "settled_sent": data.get("settled_sent"),
+        "settled_events": data.get("settled_events"),
+        **(timing or {}),
         "cause": cause,
     }
     if not sum(gone):
         verdict: Verdict = "not reproduced"
-    elif unexplained == 0 and arrived_hidden == 0:
+    elif measured["missing_unexplained"] == 0 and arrived_hidden == 0:
         verdict = "explained"
     else:
         verdict = "not explained"

@@ -496,8 +496,10 @@ class Checks:  # pragma: no cover - live, Windows only
         b.go("p4")
         b.front()
         b.eval("document.getElementById('field').focus(); window.steerLog = []")
+        focused_at = time.monotonic()
         hidden: list[bool] = []
         focused: list[bool] = []
+        after_focus: list[float] = []
         counts: list[int] = []
         hooks = self.s.hooks()
         try:
@@ -506,6 +508,7 @@ class Checks:  # pragma: no cover - live, Windows only
                 hidden.append(bool(was_hidden))
                 focused.append(bool(was_focused))
                 counts.append(int(count))
+                after_focus.append(_ms(time.monotonic() - focused_at))
                 self.s.key_up(PROBE_VK)
                 time.sleep(0.02)
             time.sleep(0.1)
@@ -517,6 +520,12 @@ class Checks:  # pragma: no cover - live, Windows only
         finally:
             hooks.stop()
         events = _p4_log(b)
+        time.sleep(P4_SETTLE_S)
+        for _ in range(pa.P4_SENT):
+            self.s.key_up(PROBE_VK)
+            time.sleep(0.02)
+        time.sleep(0.5)
+        settled = _count(_p4_log(b), code=PROBE_VK) - _count(events, code=PROBE_VK)
         return {
             "probe_sent": pa.P4_SENT,
             "control_sent": 10,
@@ -527,6 +536,9 @@ class Checks:  # pragma: no cover - live, Windows only
             "probe_arrived": [b2 - a for a, b2 in itertools.pairwise(counts)],
             "probe_hidden_at_send": hidden,
             "probe_focused_at_send": focused,
+            "probe_ms_after_focus": after_focus,
+            "settled_sent": pa.P4_SENT,
+            "settled_events": settled,
             **self._p4_background(),
             **self._p4_pointer(),
         }
@@ -1449,6 +1461,9 @@ class Checks:  # pragma: no cover - live, Windows only
         return {"elevated_exit": code, "outcome": outcome, "token": token}
 
 
+P4_SETTLE_S: Final = 1.0
+"""P4 ([V2.222] (iii)): the wait before the second burst on the same page, the timing control:
+a second burst that arrives whole after it bounds the loss to the first key-ups after the focus."""
 _P4_STATE: Final = (
     "JSON.stringify([document.visibilityState === 'hidden', document.hasFocus() && "
     "document.activeElement === document.getElementById('field'), "

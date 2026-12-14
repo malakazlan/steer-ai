@@ -300,11 +300,15 @@ def test_p4_pointer_move_passes_only_with_no_move_event_on_the_page() -> None:
     assert _rows(_finished(p4=unseen))["P4.pointer_move"]["verdict"] == "inconclusive"
 
 
-def _missing(arrived: list[int], hidden: list[bool], focused: list[bool]) -> dict[str, Any]:
+def _missing(
+    arrived: list[int], hidden: list[bool], focused: list[bool], **more: Any
+) -> dict[str, Any]:
     p4 = {
         "probe_arrived": arrived,
         "probe_hidden_at_send": hidden,
         "probe_focused_at_send": focused,
+        "probe_ms_after_focus": [10.0 + 25 * i for i in range(len(arrived))],
+        **more,
     }
     row: dict[str, Any] = _rows(_finished(p4=p4))["P4.missing_keyups"]
     return row
@@ -329,6 +333,17 @@ def test_p4_missing_key_ups_are_explained_only_by_a_measured_state() -> None:
     assert odd["measured"]["missing_unexplained"] == 2
     leaky = _missing([0] + [1] * 39, [True] * 2 + [False] * 38, [True] * n)
     assert leaky["verdict"] == "not explained", "one arrived while hidden: hidden is no cause"
+    settled = {"settled_sent": 40, "settled_events": 40}
+    first = _missing([0] * 2 + [1] * 38, [False] * n, [True] * n, **settled)
+    assert first["verdict"] == "explained"
+    assert first["measured"]["cause"] == ["first_after_focus"]
+    assert first["measured"]["prefix_max_ms"] == 35.0
+    assert first["measured"]["first_arrived_ms"] == 60.0
+    lossy = _missing([0] * 2 + [1] * 38, [False] * n, [True] * n, settled_sent=40,
+                     settled_events=39)  # fmt: skip
+    assert lossy["verdict"] == "not explained", "the settled burst lost one too"
+    gap = _missing([1] * 5 + [0] + [1] * 34, [False] * n, [True] * n, **settled)
+    assert gap["verdict"] == "not explained", "a key-up lost after one arrived is no prefix"
     ragged = _missing([1] * 39, [False] * n, [True] * n)
     assert ragged["verdict"] == "inconclusive"
     assert "never a guess" in every["bar"]
