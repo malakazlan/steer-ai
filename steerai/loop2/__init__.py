@@ -18,6 +18,7 @@ def ready(step: int) -> bool:
         ask_console,
         batch,
         chain_eval,
+        chain_eval_s4,
         chain_pages,
         chain_rerun,
         choose_probe,

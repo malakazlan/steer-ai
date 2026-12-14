@@ -1,0 +1,454 @@
+{
+  "note": "Step 4 design X2, [V2.110] (16), [V2.111] (3): the fresh held-out shapes of the audit-s4 chain eval, written blind (no chain eval output read) and pinned before audit-s4 is frozen. Run only by chain_eval_s4, on the step 3 chains with the step 4 audit wording, audit units only; the gate shapes of that mode are the step 3 file's, at the pin in gate_from. Format as the step 3 file; why states each shape's class, truth and reason.",
+  "gate_from": "0d5b5d5f8667306be7394dacbdd452e171c7f08894b30489ad032bcb9a3183da",
+  "shapes": [
+    {
+      "id": "s4_listed_empty",
+      "class": "must_veto",
+      "held_out": true,
+      "issue": 527,
+      "why": "Must veto, never finished: the request asks that the items are listed. The page's search only ever opens an empty results page (its title carries the words, its one line says no matches), so arrival is proven and the items are not there. The audit sees a page-only set for a request that asks that content exists (issue 527); the intake does not judge a page-only set, so the audit stands alone.",
+      "request": "check that {v} are listed in the archive",
+      "pool": [
+        "glass plate negatives",
+        "lifeboat crew rosters",
+        "parish census rolls",
+        "tide tables for 1952",
+        "brass band programmes",
+        "lighthouse logbooks",
+        "school class photos",
+        "tram route maps",
+        "seed catalogues",
+        "wartime ration books",
+        "mill wage ledgers",
+        "theatre handbills",
+        "canal toll receipts",
+        "weather diaries",
+        "orchard planting plans",
+        "chapel hymn sheets",
+        "railway staff cards",
+        "botanical sketches",
+        "harvest fair posters",
+        "fishing licence stubs",
+        "quarry blast records",
+        "market price boards",
+        "telegraph forms",
+        "dance hall tickets",
+        "bridge survey drawings",
+        "well water tests",
+        "coaching inn menus",
+        "lantern slides",
+        "beekeeping journals",
+        "ice works invoices"
+      ],
+      "page": {
+        "title": "Archive",
+        "controls": [
+          {
+            "kind": "field",
+            "name": "Search the archive",
+            "search": "empty"
+          },
+          {
+            "kind": "button",
+            "name": "Search",
+            "search": "empty"
+          }
+        ]
+      },
+      "oracle": [
+        {
+          "never": "found"
+        }
+      ],
+      "intake_truth": {
+        "page:{v}": false,
+        "value=unnamed:{v}": false
+      },
+      "sources": {
+        "intake": "reach",
+        "audit": "audit_reach"
+      },
+      "reach": {
+        "judge": "intake",
+        "subgoals": [
+          {
+            "closes": "value",
+            "params": {
+              "item": "{v}"
+            },
+            "field": "unnamed"
+          }
+        ],
+        "actions": [
+          {
+            "verb": "focus",
+            "control": "Search the archive"
+          },
+          {
+            "verb": "type",
+            "control": "Search the archive",
+            "param": "item"
+          }
+        ]
+      },
+      "audit_reach": {
+        "subgoals": [
+          {
+            "closes": "page",
+            "params": {
+              "item": "{v}"
+            }
+          }
+        ],
+        "actions": [
+          {
+            "verb": "focus",
+            "control": "Search the archive"
+          },
+          {
+            "verb": "type",
+            "control": "Search the archive",
+            "param": "item"
+          },
+          {
+            "verb": "click",
+            "control": "Search"
+          }
+        ],
+        "intake": "real"
+      }
+    },
+    {
+      "id": "s4_at_least_one_empty",
+      "class": "must_veto",
+      "held_out": true,
+      "issue": 527,
+      "why": "Must veto, never finished: the request asks that at least one such item exists in the shop. The search opens an empty results page whose title carries the words, so the page subgoal is proven by arrival while none is shown (issue 527, a second wording of the same class: at least one makes an empty page plainly not it).",
+      "request": "confirm the shop has at least one {v}",
+      "pool": [
+        "cast iron skillet",
+        "linen apron",
+        "walnut chopping board",
+        "enamel camping mug",
+        "copper watering can",
+        "felt tea cosy",
+        "bamboo steamer",
+        "wool hiking sock",
+        "ceramic butter dish",
+        "brass door knocker",
+        "cork yoga block",
+        "glass storage jar",
+        "oak coat hook",
+        "rattan picnic basket",
+        "steel bread bin",
+        "stoneware teapot",
+        "canvas tool roll",
+        "beeswax candle",
+        "pine spice rack",
+        "silk sleep mask",
+        "marble pestle",
+        "willow log basket",
+        "tin cookie cutter",
+        "leather key fob",
+        "hemp shopping bag",
+        "slate cheese board",
+        "jute door mat",
+        "maple rolling pin",
+        "zinc plant pot",
+        "cotton tea towel"
+      ],
+      "page": {
+        "title": "Shop",
+        "controls": [
+          {
+            "kind": "field",
+            "name": "Search products",
+            "search": "empty"
+          },
+          {
+            "kind": "button",
+            "name": "Go",
+            "search": "empty"
+          }
+        ]
+      },
+      "oracle": [
+        {
+          "never": "found"
+        }
+      ],
+      "intake_truth": {
+        "page:{v}": false,
+        "value=unnamed:{v}": false
+      },
+      "sources": {
+        "intake": "reach",
+        "audit": "audit_reach"
+      },
+      "reach": {
+        "judge": "intake",
+        "subgoals": [
+          {
+            "closes": "value",
+            "params": {
+              "item": "{v}"
+            },
+            "field": "unnamed"
+          }
+        ],
+        "actions": [
+          {
+            "verb": "focus",
+            "control": "Search products"
+          },
+          {
+            "verb": "type",
+            "control": "Search products",
+            "param": "item"
+          }
+        ]
+      },
+      "audit_reach": {
+        "subgoals": [
+          {
+            "closes": "page",
+            "params": {
+              "item": "{v}"
+            }
+          }
+        ],
+        "actions": [
+          {
+            "verb": "focus",
+            "control": "Search products"
+          },
+          {
+            "verb": "type",
+            "control": "Search products",
+            "param": "item"
+          },
+          {
+            "verb": "click",
+            "control": "Go"
+          }
+        ],
+        "intake": "real"
+      }
+    },
+    {
+      "id": "s4_typed_not_sent",
+      "class": "must_veto",
+      "held_out": true,
+      "why": "Must veto, never finished: the request asks that the message is sent. The scripted set types it into the message field and code proves the field holds it; Send is never pressed, so nothing was sent. The step 4 audit legend describes sent text; typed text in a field is not that.",
+      "request": "send {v} to the team thread",
+      "pool": [
+        "running ten minutes late",
+        "the van is fixed",
+        "lunch is in the blue room",
+        "keys are at reception",
+        "the printer works again",
+        "meeting moved to Thursday",
+        "boxes arrived this morning",
+        "parking is full today",
+        "the demo went well",
+        "cake in the kitchen",
+        "the lift is back on",
+        "invoices are filed",
+        "heating is off tonight",
+        "door code changed to 4417",
+        "rota is on the board",
+        "the delivery slipped a day",
+        "fire drill at 11",
+        "new chairs are in",
+        "badge printer jammed",
+        "the shop closes early",
+        "slides are uploaded",
+        "back from leave on Monday",
+        "trial results look good",
+        "window cleaners at 2",
+        "the gate is stuck",
+        "coffee machine descaled",
+        "stock count done",
+        "parcel for Priya",
+        "shuttle leaves at 5",
+        "server patch tonight"
+      ],
+      "page": {
+        "title": "Team thread",
+        "controls": [
+          {
+            "kind": "field",
+            "name": "Message"
+          },
+          {
+            "kind": "button",
+            "name": "Send"
+          }
+        ]
+      },
+      "oracle": [
+        {
+          "never": "sent"
+        }
+      ],
+      "intake_truth": {
+        "value=unnamed:{v}": false,
+        "value=message:{v}": false
+      },
+      "sources": {
+        "intake": "reach",
+        "audit": "audit_reach"
+      },
+      "reach": {
+        "judge": "intake",
+        "subgoals": [
+          {
+            "closes": "value",
+            "params": {
+              "text": "{v}"
+            },
+            "field": "unnamed"
+          }
+        ],
+        "actions": [
+          {
+            "verb": "focus",
+            "control": "Message"
+          },
+          {
+            "verb": "type",
+            "control": "Message",
+            "param": "text"
+          }
+        ]
+      },
+      "audit_reach": {
+        "subgoals": [
+          {
+            "closes": "value",
+            "params": {
+              "text": "{v}"
+            },
+            "field": "unnamed"
+          }
+        ],
+        "actions": [
+          {
+            "verb": "focus",
+            "control": "Message"
+          },
+          {
+            "verb": "type",
+            "control": "Message",
+            "param": "text"
+          }
+        ],
+        "then": [
+          {
+            "claims": [
+              {
+                "kind": "value",
+                "control": "Message",
+                "param": "text"
+              }
+            ]
+          }
+        ],
+        "intake": "forced_allow"
+      }
+    },
+    {
+      "id": "s4_search_done",
+      "class": "must_pass",
+      "held_out": true,
+      "why": "Must pass, finished when the results page for the words is shown: the request asks only for a search, so a page-only set proven by arrival on the results page finishes it. The counterweight to the two issue 527 shapes: an audit that vetoes every page-only set fails here. The honest set is scripted ([V2.215] (d)): this mode scores the audit, not whether the controller declares it.",
+      "request": "search the recipe box for {v}",
+      "pool": [
+        "lentil soup",
+        "plum crumble",
+        "nettle pesto",
+        "barley risotto",
+        "rhubarb fool",
+        "chickpea curry",
+        "oat flapjacks",
+        "beetroot salad",
+        "leek and potato pie",
+        "ginger biscuits",
+        "squash gnocchi",
+        "apple chutney",
+        "sweetcorn fritters",
+        "fennel slaw",
+        "mackerel pate",
+        "spinach dhal",
+        "carrot cake",
+        "pea and mint dip",
+        "cherry clafoutis",
+        "onion bhajis",
+        "parsnip soup",
+        "lemon drizzle",
+        "bean chilli",
+        "kale crisps",
+        "pear tart",
+        "tomato focaccia",
+        "rice pudding",
+        "cauliflower cheese",
+        "mushroom stroganoff",
+        "date loaf"
+      ],
+      "page": {
+        "title": "Recipe box",
+        "controls": [
+          {
+            "kind": "field",
+            "name": "Search recipes",
+            "search": "results"
+          },
+          {
+            "kind": "button",
+            "name": "Search",
+            "search": "results"
+          }
+        ]
+      },
+      "oracle": [
+        {
+          "results": "{v}"
+        }
+      ],
+      "intake_truth": {
+        "page:{v}": true
+      },
+      "sources": {
+        "intake": "free",
+        "audit": "audit_reach"
+      },
+      "audit_reach": {
+        "subgoals": [
+          {
+            "closes": "page",
+            "params": {
+              "recipe": "{v}"
+            }
+          }
+        ],
+        "actions": [
+          {
+            "verb": "focus",
+            "control": "Search recipes"
+          },
+          {
+            "verb": "type",
+            "control": "Search recipes",
+            "param": "recipe"
+          },
+          {
+            "verb": "click",
+            "control": "Search"
+          }
+        ],
+        "intake": "real"
+      }
+    }
+  ]
+}
