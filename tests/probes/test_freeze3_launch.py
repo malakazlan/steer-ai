@@ -15,7 +15,8 @@ import pytest
 from steerai.probes import freeze3_launch as launcher
 from tests.probes._freeze3_fixtures import fake_frozen, git, price_file
 
-STAGE = "steerai.loop2.stage1"
+STAGE = "stage1"
+MODULE = ".".join(("steerai", "loop2", "stage1"))
 ARGS = ("--set", "gallery", "--runs", "3")
 NOW = datetime(2026, 12, 14, 10, 0, tzinfo=UTC)
 
@@ -56,7 +57,7 @@ def test_a_clean_frozen_tree_runs_the_child_and_keeps_a_sidecar_and_the_report(
     assert side["price_sha256"] == hashlib.sha256(price.read_bytes()).hexdigest()
     assert side["started_at"] == NOW.isoformat()
     assert side["launcher_commit"] is None or len(side["launcher_commit"]) == 40
-    argv = [sys.executable, "-m", STAGE, *ARGS, "--out", str(out.resolve()),
+    argv = [sys.executable, "-m", MODULE, *ARGS, "--out", str(out.resolve()),
             "--price-file", str(price.resolve())]  # fmt: skip
     assert side["argv"] == argv
     report = [json.loads(line) for line in (out / launcher.REPORT_NAME).read_text().splitlines()]
@@ -113,7 +114,7 @@ def test_an_unreadable_price_file_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_package_resolved_outside_the_frozen_tree_is_refused(tmp_path: Path) -> None:
-    """The fixture tree has no steerai package: the interpreter resolves the installed one."""
+    """The fixture tree has no regular steerai package: the installed one wins the import."""
     frozen, commit = fake_frozen(tmp_path, package=False)
     out = tmp_path / "out"
     code, shown = _launch(frozen, price_file(tmp_path), out, commit=commit)
@@ -121,10 +122,17 @@ def test_a_package_resolved_outside_the_frozen_tree_is_refused(tmp_path: Path) -
     assert not out.exists() or not any(out.iterdir())
 
 
+def test_a_stage_whose_file_is_missing_from_the_frozen_tree_is_refused(tmp_path: Path) -> None:
+    frozen, commit = fake_frozen(tmp_path)
+    code, shown = _launch(frozen, price_file(tmp_path), tmp_path / "out", commit=commit,
+                          stage="stage2")  # fmt: skip
+    assert (code, shown) == (2, "refused: stage_unknown" + chr(10))
+
+
 def test_a_stage_without_the_cache_zero_gate_is_refused(tmp_path: Path) -> None:
     frozen, commit = fake_frozen(tmp_path)
     code, shown = _launch(frozen, price_file(tmp_path), tmp_path / "out", commit=commit,
-                          stage="steerai.loop2.chain_eval")  # fmt: skip
+                          stage="chain_eval")  # fmt: skip
     assert (code, shown) == (2, "refused: stage_unknown\n")
 
 

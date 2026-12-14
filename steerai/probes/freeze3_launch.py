@@ -2,12 +2,13 @@
 
 Run: `python -m steerai.probes.freeze3_launch --frozen <frozen worktree> --python <the
 frozen environment's python> --price-file <price.json> --out <fresh run folder> --
-steerai.loop2.stage1 --set gallery --runs 3` (a stage module, then its own arguments).
+stage1 --set gallery --runs 3` (a stage name, then the stage's own arguments).
 
 It imports no product code: it reads git, hashes files and starts one child. Before the child
 starts it refuses, with one closed line `refused: <code>` and exit code 2, when:
 
-- `stage_unknown`: the stage is not one whose frozen code has the `cache_zero` gate (stage 1 at
+- `stage_unknown`: the stage is not one whose frozen code has the `cache_zero` gate, or its file
+  is missing from the frozen worktree (stage 1 at
   freeze3 `steerai/loop2/stage1.py:767`; stage 2 and 2a reach it through `stage1.accept`,
   `stage2.py:448`, `stage2a.py:251`);
 - `stage_args_reserved`: the stage arguments name `--out` or `--price-file` (the launcher passes
@@ -49,8 +50,13 @@ FROZEN_COMMIT: Final = "31d26b585bcbf208c6d27ffb8e981e927539fc6e"
 SIDECAR_NAME: Final = "freeze3_sidecar.json"
 REPORT_NAME: Final = "report.jsonl"
 LOG_PREFIX: Final = "freeze3 sidecar sha256"
-STAGES: Final = frozenset({"steerai.loop2.stage1", "steerai.loop2.stage2", "steerai.loop2.stage2a"})
-"""The stages whose frozen acceptance is `stage1.accept`, the one with the `cache_zero` gate."""
+STAGES: Final = {
+    "stage1": ("steerai", "loop2", "stage1.py"),
+    "stage2": ("steerai", "loop2", "stage2.py"),
+    "stage2a": ("steerai", "loop2", "stage2a.py"),
+}
+"""The stages whose frozen acceptance is `stage1.accept`, the one with the `cache_zero` gate, by
+their file in the frozen worktree; the child runs the module that file is (`stage_module`)."""
 RESERVED: Final = ("--out", "--price-file")
 GIT_TIMEOUT_S: Final = 30.0
 PROBE_TIMEOUT_S: Final = 60.0
@@ -113,6 +119,12 @@ def _package_file(python: str, cwd: Path, env: Mapping[str, str]) -> Path:
     return Path(done.stdout.strip()).resolve()
 
 
+def stage_module(stage: str) -> str:
+    """The dotted module of a stage's file (`python -m` needs the dotted name)."""
+    *package, name = STAGES[stage]
+    return ".".join([*package, name.removesuffix(".py")])
+
+
 def _check_args(stage: str, stage_args: Sequence[str]) -> None:
     if stage not in STAGES:
         raise Refused("stage_unknown")
@@ -140,6 +152,8 @@ def prepare(  # noqa: PLR0913 - the run's parts, keyword-only
         raise Refused("frozen_commit")
     if not clean:
         raise Refused("frozen_dirty")
+    if not tree.joinpath(*STAGES[stage]).is_file():
+        raise Refused("stage_unknown")
     target = out.resolve()
     if (target / SIDECAR_NAME).exists() or (target / REPORT_NAME).exists():
         raise Refused("out_used")
@@ -151,7 +165,7 @@ def prepare(  # noqa: PLR0913 - the run's parts, keyword-only
     package = _package_file(python, tree, env)
     if not package.is_relative_to(tree):
         raise Refused("package_outside_frozen")
-    argv = [python, "-m", stage, *stage_args, "--out", str(target),
+    argv = [python, "-m", stage_module(stage), *stage_args, "--out", str(target),
             "--price-file", str(price_path)]  # fmt: skip
     return {
         "schema": "freeze3-sidecar-1",
@@ -218,7 +232,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--python", required=True, help="the frozen environment's interpreter")
     parser.add_argument("--price-file", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("stage", help="the stage module, e.g. steerai.loop2.stage1")
+    parser.add_argument("stage", choices=sorted(STAGES), help="the stage to run")
     parser.add_argument("stage_args", nargs=argparse.REMAINDER)
     args = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
     rest = list(args.stage_args)

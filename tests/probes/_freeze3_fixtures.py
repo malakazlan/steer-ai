@@ -33,18 +33,16 @@ def git(repo: Path, *args: str) -> str:
 
 
 def fake_frozen(root: Path, *, package: bool = True) -> tuple[Path, str]:
-    """A committed, clean git repository with a fake `steerai.loop2.stage1`; (path, commit)."""
+    """A committed, clean git repository with a fake stage 1 module; (path, commit)."""
     repo = root / "frozen"
     repo.mkdir()
     git(repo, "init", "-q")
-    if package:
-        loop2 = repo / "steerai" / "loop2"
-        loop2.mkdir(parents=True)
+    loop2 = repo / "steerai" / "loop2"
+    loop2.mkdir(parents=True)
+    (loop2 / "stage1.py").write_bytes(FAKE_STAGE.encode("utf-8"))
+    if package:  # without `__init__.py` the installed regular package wins the import
         (repo / "steerai" / "__init__.py").write_bytes(b"")
         (loop2 / "__init__.py").write_bytes(b"")
-        (loop2 / "stage1.py").write_bytes(FAKE_STAGE.encode("utf-8"))
-    else:
-        (repo / "README").write_bytes(b"no package\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "fixture")
     return repo, git(repo, "rev-parse", "HEAD")
