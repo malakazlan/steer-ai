@@ -423,13 +423,17 @@ def test_ask_text_plain() -> None:
 
 def test_nothing_outside_loop2_imports_loop2() -> None:
     """`steerai/run.py` is the one exception ([V2.11] decision 8): its `--loop v2` branch imports
-    `loop2.ready` inside a function, which `test_v2_isolation.py` checks by AST."""
+    `loop2.ready` inside a function, which `test_v2_isolation.py` checks by AST.
+    `steerai/probes/freeze3_launch.py` is the second ([V2.239] (3)): it never imports loop2; it
+    names the frozen stage modules for a child process (its import closure is held by
+    `tests/probes/test_freeze3_launch.py`)."""
     root = Path(__file__).resolve().parents[2] / "steerai"
+    named = {root / "run.py", root / "probes" / "freeze3_launch.py"}
     offenders = [
         str(p)
         for p in root.rglob("*.py")
         if "loop2" not in p.relative_to(root).parts
-        and p != root / "run.py"
+        and p not in named
         and "steerai.loop2" in p.read_text("utf-8")
     ]
     assert offenders == []
