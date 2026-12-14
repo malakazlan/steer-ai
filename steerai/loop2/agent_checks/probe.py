@@ -79,6 +79,8 @@ RUNGS: Final = ("already", "direct", "input-nudge", "attach-thread-input", "refu
 HOSTS: Final = ("conhost", "windows_terminal")
 TRI: Final = ("true", "false", "unread", "unsupported")
 MASKS: Final = ("plain", "masked", "empty", "unread")
+UNKNOWN_CLASS: Final = "unknown"
+"""The effect class `unknown` on a mid-hold read ([V2.205] DW-01)."""
 OUTCOMES: Final = (
     "refused",
     "clicked_target",
@@ -172,6 +174,7 @@ def _tokens() -> frozenset[str]:
             *WAL_TOKENS,
             *ROLES,
             REDACTED,
+            UNKNOWN_CLASS,
         }
     )
 
@@ -1012,6 +1015,7 @@ def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
                 "mid_unstable",
                 "mid_unknown",
                 "mid_unknown_tokens",
+                "mid_unread_facts",
                 "holds_with_incomplete_mid",
             ),
         ),

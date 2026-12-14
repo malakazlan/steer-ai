@@ -123,8 +123,14 @@ class Fixtures:
             def log_message(self, format: str, *args: object) -> None:  # noqa: A002, ARG002 - stdlib
                 return
 
+        class _Server(http.server.ThreadingHTTPServer):
+            def handle_error(self, request: object, client_address: object) -> None:
+                """A browser that drops a connection (it closes a page, or Chrome is stopped) is
+                not the probe's error: nothing is written to the console for it."""
+                del request, client_address
+
         self._names = frozenset(pages)
-        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._server = _Server(("127.0.0.1", 0), _Handler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
 

@@ -882,7 +882,7 @@ class Checks:  # pragma: no cover - live, Windows only
         from steerai.action.physical import PhysicalAction, PhysicalExecutor  # noqa: PLC0415
 
         b, s = self.s.browser, self.s
-        executor = PhysicalExecutor(uia=s.bindings)
+        executor = PhysicalExecutor(uia=s.bindings, clock=time.monotonic)  # the observer's clock
         cases: dict[str, list[str]] = {}
         details: Counter[str] = Counter()
         mutations = {
@@ -970,11 +970,12 @@ class Checks:  # pragma: no cover - live, Windows only
 
         b, s = self.s.browser, self.s
         times = WorldTimes()
-        executor = PhysicalExecutor(uia=s.bindings)
+        executor = PhysicalExecutor(uia=s.bindings, clock=time.monotonic)  # the observer's clock
         toast = "Message not sent"
         out: dict[str, Any] = {"spacing_ms": [], "popup_opened": {}}
         mid = Counter[str]()
         unknown: Counter[str] = Counter()
+        unread_facts: Counter[str] = Counter()
         bubble: dict[str, Any] = {}
         toast_reads = toast_mid_holds = toast_holds = 0
         plan = [
@@ -1030,10 +1031,13 @@ class Checks:  # pragma: no cover - live, Windows only
                 for r in mids:
                     mid["reads"] += 1
                     unstable = not r.seen.snapshot.stable
-                    tokens = sorted(r.report.unread)
+                    tokens = sorted(
+                        t for t in r.report.tokens if str(t).startswith(pa.UNREAD_PREFIX)
+                    ) + (["unknown"] if "unknown" in r.report.classes else [])
+                    unread_facts.update(str(u) for u in r.report.unread)
                     mid["unstable"] += unstable
                     mid["unknown"] += bool(tokens)
-                    unknown.update(f"unknown:{t}" for t in tokens)
+                    unknown.update(str(t) for t in tokens)
                     incomplete = incomplete or unstable or bool(tokens)
                 mid["incomplete"] += incomplete
                 if not bubble:
@@ -1054,7 +1058,8 @@ class Checks:  # pragma: no cover - live, Windows only
                 "mid_reads": mid["reads"],
                 "mid_unstable": mid["unstable"],
                 "mid_unknown": mid["unknown"],
-                "mid_unknown_tokens": dict(unknown),
+                "mid_unknown_tokens": sorted([t, c] for t, c in unknown.items()),
+                "mid_unread_facts": dict(unread_facts),
                 "holds_with_incomplete_mid": mid["incomplete"],
                 "toast_holds": toast_holds,
                 "toast_seen_reads": toast_reads,
