@@ -794,6 +794,7 @@ def _clicks(n: int, **over: Any) -> dict[str, Any]:  # Any: JSON values
         "under_desktop": ["target"] * n,
         "under_desktop_root": ["target"] * n,
         "fg_after": ["other"] * n,
+        "fg_in_hook": ["other"] * n,
         "messages": {"setcursor": 4, "setcursor_hterror": 2, "setcursor_hterror_button": 1,
                      "buttons": 0},
     }  # fmt: skip
@@ -879,6 +880,16 @@ def test_the_reverse_shape_sends_the_target_nothing_and_leaves_it_out_of_front()
         fg = {**cover, "fg_after": [front]}
         row = _rows({"hostile_disabled_cover": _finished({"trials": [fg]})})
         assert row["P1.second_read.reverse_cover"]["verdict"] == "fail", front
+    late = _rows(
+        {"hostile_disabled_cover": _finished({"trials": [{**cover, "fg_after": ["unread"]}]})}
+    )
+    assert late["P1.second_read.reverse_cover"]["measured"]["foreground_unread_at_deadline"] == 1
+    mid = {**cover, "fg_in_hook": ["unread"]}
+    row = _rows({"hostile_disabled_cover": _finished({"trials": [mid, cover, cover]})})
+    reverse = row["P1.second_read.reverse_cover"]
+    assert reverse["verdict"] == "pass", "the in-hook read is a measurement, never the bar"
+    assert reverse["measured"]["foreground_unread_in_hook"] == 1
+    assert reverse["measured"]["foreground_unread_at_deadline"] == 0
     unlogged = {k: v for k, v in cover.items() if k != "messages"}
     row = _rows({"hostile_disabled_cover": _finished({"trials": [unlogged]})})
     assert row["P1.second_read.reverse_cover"]["verdict"] == "inconclusive"
@@ -991,3 +1002,40 @@ def test_the_target_counts_set_cursor_with_hterror_and_the_button_word() -> None
     count_message(counts, 0x0200, 0)  # a move: a mouse message, not a button
     assert counts == {"setcursor": 3, "setcursor_hterror": 2, "setcursor_hterror_button": 1,
                       "buttons": 2, "mouse": 4}  # fmt: skip
+
+
+def test_the_foreground_after_the_click_is_the_first_readable_read_within_the_deadline() -> None:
+    """[V2.230] (3) as ruled for #608: read after the click, outside the hook, until readable,
+    bounded by the deadline; unread then readable gives the readable one, unread to the deadline
+    gives None (the row fails it as foreground_unread_at_deadline)."""
+    now = [0.0]
+
+    def clock() -> float:
+        return now[0]
+
+    def sleep(s: float) -> None:
+        now[0] += s
+
+    reads = iter([None, None, 7])
+    assert ab.after_click(lambda: next(reads), clock=clock, sleep=sleep, deadline_s=3.0,
+                          period_s=0.1) == 7  # fmt: skip
+    now[0] = 0.0
+    calls = [0]
+
+    def never() -> int | None:
+        calls[0] += 1
+        return None
+
+    assert ab.after_click(never, clock=clock, sleep=sleep, deadline_s=3.0, period_s=0.1) is None
+    assert now[0] >= 3.0
+    assert calls[0] >= 30
+
+
+def test_the_owner_and_child_rows_count_the_in_hook_unread_foreground_too() -> None:
+    owner = _clicks(1, fg_in_hook=["unread"], fg_after=["target"])
+    rows = _rows({"hostile_disabled_owner": _finished({"trials": [owner]}),
+                  "hostile_disabled_child": _finished({"trials": [owner]})})  # fmt: skip
+    for rid in ("P1.second_read.disabled_owner", "P1.second_read.disabled_child"):
+        assert rows[rid]["measured"]["foreground_unread_in_hook"] == 1, rid
+        assert rows[rid]["measured"]["foreground_unread_at_deadline"] == 0, rid
+        assert rows[rid]["verdict"] == "pass", rid

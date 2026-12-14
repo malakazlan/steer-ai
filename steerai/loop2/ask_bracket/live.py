@@ -50,7 +50,7 @@ from steerai.loop2.ask_bracket.target import (
     is_hung,
     window_rect,
 )
-from steerai.loop2.ask_console import AskConsole, Bounds, is_console, process_console
+from steerai.loop2.ask_console import POLL_S, AskConsole, Bounds, is_console, process_console
 from steerai.loop2.consent import ASK_TIMEOUT_S
 from steerai.orchestrator.gate import Ask
 from steerai.session.hook_classifier import (
@@ -151,6 +151,9 @@ class TrialLog:
     under_desktop: list[str] = field(default_factory=list)
     under_desktop_root: list[str] = field(default_factory=list)
     fg_after: list[str] = field(default_factory=list)
+    """[V2.230] (3): the foreground after each click, read outside the hook (`_after_worker`)."""
+    fg_in_hook: list[str] = field(default_factory=list)
+    """The same read made inside the hook at the button-up: a measurement, never a bar."""
 
 
 class _Point(ctypes.Structure):
@@ -226,6 +229,8 @@ class Edge:  # pragma: no cover - live, Windows only
         self._thread_id = 0
         self._ready = threading.Event()
         self._error: str | None = None
+        self._ups: queue.Queue[TrialLog] = queue.Queue()
+        threading.Thread(target=self._after_worker, name="steer-pb-after", daemon=True).start()
 
     def start(self) -> None:
         self._ready.clear()
@@ -432,12 +437,36 @@ class Edge:  # pragma: no cover - live, Windows only
         return self.reads.process_of(root) if root else None
 
     def _after(self, log: TrialLog) -> None:
-        """[V2.227]: the foreground window's process (root owner first) after the click."""
-        log.fg_after.append(
+        """[V2.230] (3): at the click's button-up, inside the hook, the foreground read once as a
+        measurement (`fg_in_hook`); the read the rows judge is made after it, outside the hook."""
+        log.fg_in_hook.append(
             ab.relation(
                 self._root_process(self.reads.foreground()), target=log.target, probe=os.getpid()
             )
         )
+        self._ups.put(log)
+
+    def _after_worker(self) -> None:
+        """The probe's own thread: for each click whose button-up was seen, the foreground (root
+        owner, then process) read until readable, bounded by `KEYS_UP_LIMIT_S` (`after_click`);
+        `unread` when still unread at the deadline."""
+        while True:
+            log = self._ups.get()
+            try:
+                pid = ab.after_click(
+                    lambda: self._root_process(self.reads.foreground()),
+                    clock=time.monotonic,
+                    sleep=time.sleep,
+                    deadline_s=KEYS_UP_LIMIT_S,
+                    period_s=POLL_S,
+                )
+                log.fg_after.append(ab.relation(pid, target=log.target, probe=os.getpid()))
+            finally:
+                self._ups.task_done()
+
+    def after_settled(self) -> None:
+        """Every click's after-click read made (each is bounded by its deadline)."""
+        self._ups.join()
 
 
 # ---- the target application ----------------------------------------------------------------------
@@ -620,6 +649,7 @@ class Session:  # pragma: no cover - live, Windows only
             since = classifier.input_since_open()
         finally:
             self.edge.log = None
+        self.edge.after_settled()
         if token == f"yes:{shown.decision_id}":
             answer = "bound"
         elif token in ab.ANSWERS:
@@ -638,6 +668,7 @@ class Session:  # pragma: no cover - live, Windows only
             "under_desktop": list(log.under_desktop),
             "under_desktop_root": list(log.under_desktop_root),
             "fg_after": list(log.fg_after),
+            "fg_in_hook": list(log.fg_in_hook),
             "write_blocked_ms": round(out.longest_ms, 3),
             "callback_errors": self.edge.callback_errors,
         }

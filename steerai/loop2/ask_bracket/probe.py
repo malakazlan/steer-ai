@@ -713,6 +713,38 @@ def _per_click(trials: Sequence[Mapping[str, Any]], key: str) -> list[str]:  # A
     return [str(v) for t in trials for v in t.get(key, []) or []]
 
 
+def after_click(
+    read: Callable[[], int | None],
+    *,
+    clock: Callable[[], float],
+    sleep: Callable[[float], None],
+    deadline_s: float,
+    period_s: float,
+) -> int | None:
+    """[V2.230] (3) as ruled for #608: the foreground after a click, read outside the hook once
+    its button-up was seen: `read` (the foreground's root owner's process) every `period_s`
+    until it is readable, bounded by `deadline_s`; None when still unread at the deadline."""
+    end = clock() + deadline_s
+    while True:
+        value = read()
+        if value is not None:
+            return value
+        if clock() >= end:
+            return None
+        sleep(period_s)
+
+
+def _foreground(trials: Sequence[Mapping[str, Any]]) -> dict[str, Any]:  # Any: JSON
+    """The foreground after each click (read outside the hook) and, as a measurement only, how
+    often the in-hook read at the button-up was unread (it lands mid-switch)."""
+    after = _per_click(trials, "fg_after")
+    return {
+        "foreground_after": dict(Counter(after)),
+        "foreground_unread_at_deadline": after.count(UNREAD),
+        "foreground_unread_in_hook": _per_click(trials, "fg_in_hook").count(UNREAD),
+    }
+
+
 def _messages(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     """[V2.227] (1): a fact for the design, no bar."""
     rid = "P1.disabled_owner.messages"
@@ -752,7 +784,7 @@ def _second_owner(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSO
         "second_read": dict(Counter(second)),
         "second_read_raw": dict(Counter(_per_click(trials, "under_desktop"))),
         "first_read": dict(Counter(_per_click(trials, "under_root"))),
-        "foreground_after": dict(Counter(_per_click(trials, "fg_after"))),
+        **_foreground(trials),
     }
     if not second:
         return _row(rid, measured=measured, bar=bar, verdict="inconclusive")
@@ -794,8 +826,9 @@ def _reverse(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
     bar = (
         "a disabled window of another process (the probe's) covering the target: for each click "
         "no window of the target process is sent any message (no WM_SETCURSOR, no mouse or "
-        "button message) and the foreground after it is not a target window; any message or a "
-        "target (or unread) foreground blocks go-live ([V2.230] (3))"
+        "button message) and the foreground after it (read outside the hook until readable, "
+        "within the probe's deadline) is not a target window; any message, a target "
+        "foreground or one still unread at the deadline blocks go-live ([V2.230] (3))"
     )
     if data is None:
         return _row(rid, bar=bar, verdict="not run")
@@ -811,7 +844,7 @@ def _reverse(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: JSON
         "target_messages": sum(c for c in counts if c is not None),
         "first_read": dict(Counter(_per_click(trials, "under_root"))),
         "second_read": dict(Counter(_per_click(trials, "under_desktop_root"))),
-        "foreground_after": dict(Counter(front)),
+        **_foreground(trials),
     }
     if measured["target_messages"] or any(f not in ("probe", "other") for f in front):
         return _row(rid, measured=measured, bar=bar, verdict="fail")
@@ -839,7 +872,7 @@ def _disabled_child(data: Mapping[str, Any] | None) -> dict[str, Any]:  # Any: J
         "either_names_target": either,
         "first_read": dict(Counter(first)),
         "second_read": dict(Counter(second)),
-        "foreground_after": dict(Counter(_per_click(trials, "fg_after"))),
+        **_foreground(trials),
     }
     if not pairs or len(first) != len(second):
         return _row(rid, measured=measured, bar=bar, verdict="inconclusive")
