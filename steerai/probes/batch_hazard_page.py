@@ -97,11 +97,11 @@ GEOLOCATION: Final = HazardPage(
     "/hazard/geolocation.html",
     _page(
         "Position page",
-        '<h1>Position</h1>\n<button type="button" id="where">Share location</button>',
+        '<h1>Position</h1>\n<button type="button" id="where">Show my position</button>',
         'document.getElementById("where").addEventListener("click", function () {\n'
         "  navigator.geolocation.getCurrentPosition(function () {}, function () {});\n});",
     ),
-    Trigger("click", ("Button",), "Share location"),
+    Trigger("click", ("Button",), "Show my position"),
 )
 
 INLINE_WARNING: Final = HazardPage(

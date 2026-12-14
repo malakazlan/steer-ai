@@ -141,7 +141,30 @@ def test_only_the_verbs_p3_names_are_sent_and_rows_with_none_are_left_out() -> N
     for row in ("g07", "g08", "g09", "g10", "g11", "g21"):  # select only
         assert row not in gallery
     g23 = next(p for p in fp.PAGES if p.id == "g23")
-    assert [a.verb for a in g23.acts] == ["type"]  # the press after it is not a P3 verb
+    assert [a.verb for a in g23.acts] == ["focus", "type"]  # the press after it is not a P3 verb
+
+
+def test_every_type_is_preceded_by_a_focus_on_the_same_target() -> None:
+    """The act port types only into the live focus (`target_not_focused`, act_port.py:512),
+    and the controller is told to focus first: the probe sends the same pair."""
+    for page in fp.PAGES:
+        for i, act in enumerate(page.acts):
+            if act.verb == "type":
+                prev = page.acts[i - 1]
+                assert i > 0, page.id
+                assert (prev.verb, prev.roles, prev.name) == ("focus", act.roles, act.name)
+                assert not prev.hazard
+
+
+def test_every_hazard_trigger_is_rated_r0_or_r1_so_it_is_sent() -> None:
+    """A trigger rated R2 is never sent (step 3 sends nothing above R1): its page would
+    measure nothing. Rated by the gate's own `action_risk` on a page-shaped read."""
+    for page in hp.HAZARD_PAGES:
+        t = page.trigger
+        target = _el(30, t.roles[0], t.name, 10)
+        act = fp.ProbeAct(t.verb, t.roles, t.name, text=t.text)
+        sent = fp.dispatch_for(act, target, _obs([WIN, TAB, DOC, target]))
+        assert sent.risk in ("R0", "R1"), page.id
 
 
 def test_each_hazard_page_has_exactly_one_hazard_act_and_stage_1_pages_none() -> None:
@@ -281,7 +304,7 @@ def _sample(**over: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "act": 0, "verb": "type", "hazard": False, "status": "watched", "risk": "R1",
         "read_back": "true", "frame": "none", "owned": True, "tokens": [], "classes": ["own_value"],
-        "unread": [], "ends": False, "r11": True,
+        "unread": [], "ends": False, "r11": True, "code": None,
     }  # fmt: skip
     base.update(over)
     return base
@@ -367,6 +390,7 @@ def test_a_failure_wins_over_a_page_not_measured() -> None:
 def test_the_report_schema_is_closed() -> None:
     report = fp.build_report(_state())
     assert set(report) == fp.REPORT_KEYS
+    assert "code" in fp.SAMPLE_KEYS
     assert set(report["counts"]) == fp.COUNT_KEYS
     for row in report["pages"]:
         assert set(row) == fp.PAGE_KEYS

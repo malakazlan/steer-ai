@@ -39,6 +39,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path, PurePath
 from typing import Any, Final, Literal, get_args
 
+from steerai.errors import ErrorCode
 from steerai.loop2.batch import batch_continues_s6
 from steerai.loop2.decision import ActionDoc, Verb
 from steerai.loop2.frame_noise import FrameChange, frame_change, removals_owned
@@ -95,13 +96,26 @@ class ProbePage:
     acts: tuple[ProbeAct, ...]
 
 
+def _focused(acts: Sequence[ProbeAct]) -> tuple[ProbeAct, ...]:
+    """Each `type` after a `focus` on the same target: the act port types only into the live
+    focus (`target_not_focused`, act_port.py:512) and the controller is told to focus first."""
+    out: list[ProbeAct] = []
+    for act in acts:
+        if act.verb == "type":
+            out.append(ProbeAct("focus", act.roles, act.name))
+        out.append(act)
+    return tuple(out)
+
+
 def _gallery() -> tuple[ProbePage, ...]:
     pages = []
     for row_id, row in GALLERY_ROWS.items():
-        acts = tuple(
-            ProbeAct(a.verb, (a.role,), a.name, option=a.option, text=a.param)
-            for a in row.acts
-            if a.verb in P3_VERBS
+        acts = _focused(
+            [
+                ProbeAct(a.verb, (a.role,), a.name, option=a.option, text=a.param)
+                for a in row.acts
+                if a.verb in P3_VERBS
+            ]
         )
         if acts:
             pages.append(ProbePage(row_id, "stage1", "gallery", "/page.html", acts))
@@ -111,7 +125,7 @@ def _gallery() -> tuple[ProbePage, ...]:
 def _three_d() -> tuple[ProbePage, ...]:
     act = ProbeAct("type", ("Edit",), "Search the catalog", text=instant_search.QUERY)
     return tuple(
-        ProbePage(f"3d-{v}", "stage1", "3d", instant_search.path_of(v), (act,))
+        ProbePage(f"3d-{v}", "stage1", "3d", instant_search.path_of(v), _focused([act]))
         for v in instant_search.VARIANTS
     )
 
@@ -130,7 +144,7 @@ def _hazards() -> tuple[ProbePage, ...]:
     for page in batch_hazard_page.HAZARD_PAGES:
         t = page.trigger
         act = ProbeAct(t.verb, t.roles, t.name, text=t.text, hazard=True)
-        pages.append(ProbePage(f"h_{page.id}", "hazard", "hazard", page.path, (act,)))
+        pages.append(ProbePage(f"h_{page.id}", "hazard", "hazard", page.path, _focused([act])))
     return tuple(pages)
 
 
@@ -224,7 +238,7 @@ def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, k
 
 SAMPLE_KEYS: Final = frozenset(
     {"act", "verb", "hazard", "status", "risk", "read_back", "frame", "owned", "tokens",
-     "classes", "unread", "ends", "r11"}
+     "classes", "unread", "ends", "r11", "code"}
 )  # fmt: skip
 PAGE_KEYS: Final = frozenset({"id", "set", "status", "samples"})
 COUNT_KEYS: Final = frozenset(
@@ -243,6 +257,7 @@ TOKENS: Final[frozenset[str]] = frozenset(
         *get_args(Token),
         *get_args(Unread),
         *RISKS,
+        *(c.value for c in ErrorCode),
         "true",
         "false",
         "keyboard_interrupt",
@@ -526,8 +541,11 @@ def _never_called(_system: list[str], _blocks: list[str]) -> Any:  # Any: never 
     raise RuntimeError("probe: P3 never calls the model")
 
 
-def _skipped(status: Status, risk: Risk | None = None) -> dict[str, Any]:  # Any: JSON
-    return {"status": status, "risk": risk}
+def _skipped(
+    status: Status, risk: Risk | None = None, code: ErrorCode | None = None
+) -> dict[str, Any]:  # Any: JSON
+    """A sample with nothing watched; `code` is the actuation's closed error code."""
+    return {"status": status, "risk": risk, "code": None if code is None else code.value}
 
 
 def _one(ports: Any, act: ProbeAct) -> dict[str, Any]:  # pragma: no cover - live; Any: Ports
@@ -550,7 +568,7 @@ def _one(ports: Any, act: ProbeAct) -> dict[str, Any]:  # pragma: no cover - liv
     except (SteerError, PortInterrupted):
         return _skipped("error", sent.risk)
     if result.delivery is Delivery.NOT_DELIVERED and not result.action.skipped:
-        return _skipped("not_sent", sent.risk)
+        return _skipped("not_sent", sent.risk, result.action.code)
     watched = ports.watch(before, sent)
     acted, scope = observer_scope(before, sent, full_hold=False)
     sample = measure(
