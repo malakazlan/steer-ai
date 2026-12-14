@@ -163,16 +163,21 @@ def test_the_cli_exits_zero_only_on_the_pass_line(
     assert shown.getvalue() == "fail: sidecar_altered\n"
 
 
-def test_the_cli_holds_the_freeze_commit_and_refuses_the_uncited_hour_rate(
-    folder: Folder,
-) -> None:
-    """The 1 hour write rate is cited nowhere in the design: the CLI fails closed on it."""
+def test_the_cli_holds_the_freeze_commit_and_the_cited_rates() -> None:
+    """[D1] row "Claude Opus 5", read 2026-12-14 (step-6.md), the 1 hour write by [V2.237]."""
     assert checker.EXPECTED_COMMIT.startswith("31d26b5")
     assert checker.CITED_MODEL == "claude-opus-5"
-    assert checker.CITED_RATES["cache_write_1h"] is None
+    assert checker.CITED_RATES == {
+        "input": 5.0, "output": 25.0, "cache_write_5m": 6.25, "cache_write_1h": 10.0,
+        "cache_read": 0.5,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ORDER)
+def test_a_rate_that_is_not_cited_fails_closed(folder: Folder, name: str) -> None:
     folder.runs([final_line(u) for u in GOOD])
     got = checker.check(folder.out, folder.sha, expected_commit=folder.commit,
-                        cited=checker.CITED_RATES, cited_model=MODEL)  # fmt: skip
+                        cited={**RATES, name: None}, cited_model=MODEL)  # fmt: skip
     assert got == "fail: rate_not_cited"
 
 

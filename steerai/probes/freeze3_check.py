@@ -76,14 +76,14 @@ CITED_RATES: dict[str, float | None] = {
     "input": 5.0,
     "output": 25.0,
     "cache_write_5m": 6.25,
-    "cache_write_1h": None,
+    "cache_write_1h": 10.0,  # [V2.237]: pricing page, row "Claude Opus 5", read 2026-12-14
     "cache_read": 0.5,
 }
 """USD per million tokens for claude-opus-5 as the design cites them: docs/design/phases/
-step-6.md lines 60 and 68-69 ([D1] https://platform.claude.com/docs/en/about-claude/pricing,
-read 2026-12-14), the same four in step-4-finish.md:363 and step-5.md:792. The 1 hour cache
-write rate is cited nowhere in the design or the repo, so it is None and the check fails closed
-(`rate_not_cited`) until the lead records it with its source and date."""
+step-6.md lines 60 and 68-71 ([D1] https://platform.claude.com/docs/en/about-claude/pricing,
+row "Claude Opus 5", read 2026-12-14), the 1 hour write by [V2.237]; the other four also in
+step-4-finish.md:363 and step-5.md:792. An entry that is ever None fails closed
+(`rate_not_cited`): no rate is taken from memory."""
 RATE_NAMES: Final = ("input", "output", "cache_write_5m", "cache_write_1h", "cache_read")
 STATUSES: Final = frozenset({"done", "blocked", "asked", "paused", "stopped", "cannot", "error"})
 """The frozen CLI statuses (stage1.py:124)."""
