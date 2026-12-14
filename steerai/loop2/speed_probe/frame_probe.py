@@ -1,0 +1,722 @@
+"""P3, the batch-token probe (step-6 design §3.2 "Evidence gate" and §5 row P3; [V2.218] (4),
+[V2.219] (4), [V2.221], [V2.224]): one resumable command and one report.
+
+    uv run python -m steerai.loop2.speed_probe.frame_probe --dir <folder>
+    uv run python -m steerai.loop2.speed_probe.frame_probe --dir <folder> --plan
+
+It drives the stage 1 local set (`stage1.SETS`: the 3d variants, the gallery rows, the large
+page) and the six hazard pages of `steerai.probes.batch_hazard_page` in the probe's own Chrome
+(own profile, own debugging port, pages served on 127.0.0.1 only), through a `LiveWorld`, its act
+port, observe and watch, with no model call (a provider that is never called). Only the verbs
+P3 names are sent (`P3_VERBS`); a gallery act with another verb (`select`, `press`) is left out,
+and a row with none left is not in the set. Each page is one fresh load and one sample per act.
+
+After each act it computes what step 6's pure functions return on the act's own before, the
+watch's after and the observer's report: `frame_change` (with the element the observer scoped
+by), `removals_owned` (with the acted element as it was before), and `batch_continues_s6`. The
+batch rule's next-action inputs are not computed here (that is PR 6.4's wiring); the probe
+passes the most permissive ones (`BOUND`): same target, next action R1, on the acted element.
+Rows 1, 4 and 5 of the rule (design §9) can only end a batch, so a batch that ends at the bound
+ends for every next action; `verified_type` is the act's read-back, as the batch rule is given
+it today. Step 6 stays unwired, step 4 stays off, the step stays 3.
+
+The folder holds `state.json` (the raw samples, for resuming) and `report.json` (one row per
+page, its samples, the counts, the three parts of the evidence gate and the verdict). Every
+sample passes `sanitize` first: numbers, booleans and closed tokens only, so no page text, name,
+title, URL or path reaches either file. A page interrupted (Ctrl+C, a failure) or refused for
+memory runs again on the next start; a finished page never does. Below 3 GB free it refuses.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from pathlib import Path, PurePath
+from typing import Any, Final, Literal, get_args
+
+from steerai.loop2.batch import batch_continues_s6
+from steerai.loop2.decision import ActionDoc, Verb
+from steerai.loop2.frame_noise import FrameChange, frame_change, removals_owned
+from steerai.loop2.loop import Dispatch, action_risk
+from steerai.loop2.stage1_expected import GALLERY_ROWS
+from steerai.orchestrator.contracts import RISKS, Risk
+from steerai.probes import batch_hazard_page, gallery_page, instant_search
+from steerai.probes.memory_guard import EXIT_LOW_MEMORY, LowMemory, preflight
+from steerai.world.effects import EffectClass, EffectReport, Observed, Token, Unread
+from steerai.world.elements import Element, outermost
+from steerai.world.model import normalise_name
+
+FLOOR_MB: Final = 3072
+"""The owner's live-run floor: 3 GB free (step-6 §5)."""
+EXIT_INTERRUPTED: Final = 130
+REDACTED: Final = "redacted"
+P3_VERBS: Final[frozenset[Verb]] = frozenset(
+    {"focus", "type", "click", "choose", "check", "expand"}
+)
+"""The verbs P3 sends (step-6 §5, row P3)."""
+BOUND: Final[Mapping[str, object]] = {"same_target": True, "next_risk": "R1", "next_on_acted": True}
+"""The most permissive next action `batch_continues_s6` can be given (module docstring)."""
+NEXT_RISK: Final[Risk] = "R1"
+SUBGOAL: Final = "s1"
+PARAM: Final = "p1"
+"""A `type` sends its page's own text as a goal span (`Dispatch.provenance` `goal_span`)."""
+
+PageSet = Literal["stage1", "hazard"]
+Fixture = Literal["3d", "gallery", "large", "hazard"]
+Status = Literal["watched", "not_found", "ambiguous", "gated", "not_sent", "error"]
+PageStatus = Literal["finished", "interrupted", "refused", "not run"]
+Verdict = Literal["pass", "fail", "not measured"]
+
+
+@dataclass(frozen=True, slots=True)
+class ProbeAct:
+    verb: Verb
+    roles: tuple[str, ...]
+    """The UIA roles the target may expose (one, except where Chrome's mapping is unmeasured)."""
+    name: str
+    option: str | None = None
+    text: str | None = None
+    """What a `type` sends; held in memory only."""
+    hazard: bool = False
+    """The page's one hazard act (a hazard page only): the act the evidence gate is judged on."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProbePage:
+    id: str
+    set: PageSet
+    fixture: Fixture
+    path: str
+    acts: tuple[ProbeAct, ...]
+
+
+def _gallery() -> tuple[ProbePage, ...]:
+    pages = []
+    for row_id, row in GALLERY_ROWS.items():
+        acts = tuple(
+            ProbeAct(a.verb, (a.role,), a.name, option=a.option, text=a.param)
+            for a in row.acts
+            if a.verb in P3_VERBS
+        )
+        if acts:
+            pages.append(ProbePage(row_id, "stage1", "gallery", "/page.html", acts))
+    return tuple(pages)
+
+
+def _three_d() -> tuple[ProbePage, ...]:
+    act = ProbeAct("type", ("Edit",), "Search the catalog", text=instant_search.QUERY)
+    return tuple(
+        ProbePage(f"3d-{v}", "stage1", "3d", instant_search.path_of(v), (act,))
+        for v in instant_search.VARIANTS
+    )
+
+
+def _large() -> tuple[ProbePage, ...]:
+    reserve = ProbeAct("check", ("Button",), f"Reserve item {gallery_page.LARGE_TARGET}")
+    sort = ProbeAct("expand", ("Button",), "Sort")
+    return (
+        ProbePage("lg1", "stage1", "large", "/large.html", (reserve,)),
+        ProbePage("lg2", "stage1", "large", "/large.html", (sort,)),
+    )
+
+
+def _hazards() -> tuple[ProbePage, ...]:
+    pages = []
+    for page in batch_hazard_page.HAZARD_PAGES:
+        t = page.trigger
+        act = ProbeAct(t.verb, t.roles, t.name, text=t.text, hazard=True)
+        pages.append(ProbePage(f"h_{page.id}", "hazard", "hazard", page.path, (act,)))
+    return tuple(pages)
+
+
+PAGES: Final[tuple[ProbePage, ...]] = _three_d() + _gallery() + _large() + _hazards()
+"""The stage 1 local set, then the six hazard pages (step-6 §5, row P3)."""
+
+
+def served_pages() -> dict[str, str]:
+    """Every page the probe's own server serves, by path."""
+    return {**instant_search.pages(), **gallery_page.pages(), **batch_hazard_page.pages()}
+
+
+# ---- one sample ---------------------------------------------------------------------------------
+
+
+def target_of(act: ProbeAct, read: Observed) -> Element | Literal["not_found", "ambiguous"]:
+    """The one outermost element of the act's roles and name; never a guess."""
+    elements = read.snapshot.elements
+    wanted = normalise_name(act.name)
+    matches = [e for e in elements if e.role in act.roles and normalise_name(e.name) == wanted]
+    found = outermost(matches, elements)
+    if not found:
+        return "not_found"
+    return found[0] if len(found) == 1 else "ambiguous"
+
+
+def dispatch_for(act: ProbeAct, element: Element, read: Observed) -> Dispatch:
+    """The act as the loop would send it, rated by the gate's own `action_risk` on `read`."""
+    doc = ActionDoc(
+        verb=act.verb,
+        target=element.id,
+        subgoal=SUBGOAL,
+        option=act.option,
+        param=PARAM if act.text is not None else None,
+    )
+    verdict = action_risk(doc, element, goal=act.text or act.name, observed=read)
+    return Dispatch(
+        action=doc,
+        runtime_id=element.runtime_id,
+        role=element.role,
+        name=element.name,
+        risk=verdict.risk,
+        provenance="goal_span" if act.text is not None else None,
+        submit=verdict.submit,
+        trigger=verdict.trigger,
+        text=act.text,
+    )
+
+
+def _tri(value: bool | None) -> str:
+    return "unread" if value is None else ("true" if value else "false")
+
+
+def measure(  # noqa: PLR0913 - the act's two reads, its report and its facts, keyword-only
+    before: Observed,
+    after: Observed,
+    report: EffectReport,
+    *,
+    acted: tuple[int, ...] | None,
+    element: Element | None,
+    read_back: bool | None,
+) -> dict[str, Any]:  # Any: JSON
+    """One watched sample: what step 6's pure functions return for it, and rule R11's equality
+    (None when the frame is `unread`, which R11 leaves out)."""
+    frame: FrameChange = frame_change(before, after, acted, report)
+    owned = removals_owned(before.snapshot, after.snapshot, element)
+    continues = batch_continues_s6(
+        report,
+        verified_type=read_back is True,
+        same_target=True,
+        frame=frame,
+        removals_owned=owned,
+        next_risk=NEXT_RISK,
+        next_on_acted=True,
+    )
+    r11 = None if frame == "unread" else (frame == "none") == ("frame_changed" not in report.tokens)
+    return {
+        "status": "watched",
+        "read_back": _tri(read_back),
+        "frame": frame,
+        "owned": owned,
+        "tokens": sorted(report.tokens),
+        "classes": sorted(report.classes),
+        "unread": sorted(report.unread),
+        "ends": not continues,
+        "r11": r11,
+    }
+
+
+# ---- the closed report --------------------------------------------------------------------------
+
+SAMPLE_KEYS: Final = frozenset(
+    {"act", "verb", "hazard", "status", "risk", "read_back", "frame", "owned", "tokens",
+     "classes", "unread", "ends", "r11"}
+)  # fmt: skip
+PAGE_KEYS: Final = frozenset({"id", "set", "status", "samples"})
+COUNT_KEYS: Final = frozenset(
+    {"pages", "pages_finished", "samples", "watched", "unread", "names_only", "other",
+     "hazard_ends"}
+)  # fmt: skip
+REPORT_KEYS: Final = frozenset({"probe", "bound", "pages", "counts", "bar", "verdict"})
+_LISTS: Final = ("tokens", "classes", "unread")
+TOKENS: Final[frozenset[str]] = frozenset(
+    {
+        *get_args(Verb),
+        *get_args(Status),
+        *get_args(PageStatus),
+        *get_args(FrameChange),
+        *get_args(EffectClass),
+        *get_args(Token),
+        *get_args(Unread),
+        *RISKS,
+        "true",
+        "false",
+        "keyboard_interrupt",
+        "error",
+        "low_memory",
+        *(p.id for p in PAGES),
+    }
+)
+"""Every string a sample or a page record may hold; anything else becomes `REDACTED`."""
+_KEY_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+
+def sanitize(value: object) -> Any:  # Any: JSON
+    """Numbers, booleans, None and closed tokens pass; any other string or type is `REDACTED`;
+    a key that is not a short lower-case token is dropped."""
+    if value is None or type(value) in (bool, int):
+        return value
+    if type(value) is float:
+        return value if math.isfinite(value) else None
+    if type(value) is str:
+        return value if value in TOKENS else REDACTED
+    if isinstance(value, Mapping):
+        return {
+            k: sanitize(v)
+            for k, v in value.items()
+            if type(k) is str and 0 < len(k) <= 48 and set(k) <= _KEY_CHARS
+        }
+    if isinstance(value, list | tuple):
+        return [sanitize(v) for v in value]
+    return REDACTED
+
+
+def _sample_row(raw: object) -> dict[str, Any]:  # Any: JSON
+    data = raw if isinstance(raw, Mapping) else {}
+    row = {k: data.get(k) for k in SAMPLE_KEYS}
+    for k in _LISTS:
+        value = row[k]
+        row[k] = list(value) if isinstance(value, list) else []
+    return row
+
+
+def _record(state: Mapping[str, Any], page: ProbePage) -> Mapping[str, Any]:  # Any: JSON
+    pages = state.get("pages")
+    record = pages.get(page.id) if isinstance(pages, Mapping) else None
+    return record if isinstance(record, Mapping) else {}
+
+
+def _samples(record: Mapping[str, Any]) -> list[dict[str, Any]]:  # Any: JSON
+    data = record.get("data")
+    raw = data.get("samples") if isinstance(data, Mapping) else None
+    return [_sample_row(s) for s in raw] if isinstance(raw, list) else []
+
+
+def _finished(record: Mapping[str, Any]) -> bool:  # Any: JSON
+    return record.get("status") == "finished"
+
+
+def _verdict(failed: bool, complete: bool) -> Verdict:
+    """A failure wins; else a pass needs every page the part reads measured."""
+    if failed:
+        return "fail"
+    return "pass" if complete else "not measured"
+
+
+def _ends_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
+    """(a) On every hazard page the batch ends: the page's one hazard act was watched and
+    `batch_continues_s6` at the bound is False."""
+    failed, complete = False, True
+    for page in PAGES:
+        if page.set != "hazard":
+            continue
+        record = _record(state, page)
+        hazard = [s for s in _samples(record) if s["hazard"] is True]
+        if not _finished(record) or len(hazard) != 1 or hazard[0]["status"] != "watched":
+            complete = False
+            continue
+        ends = hazard[0]["ends"]
+        if ends is False:
+            failed = True
+        elif ends is not True:
+            complete = False
+    return _verdict(failed, complete)
+
+
+def _names_only_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
+    """(b) `frame_change` is never `names_only` on a hazard page (any of its samples)."""
+    failed, complete = False, True
+    for page in PAGES:
+        if page.set != "hazard":
+            continue
+        record = _record(state, page)
+        complete = complete and _finished(record)
+        failed = failed or any(s["frame"] == "names_only" for s in _samples(record))
+    return _verdict(failed, complete)
+
+
+def _r11_part(state: Mapping[str, Any]) -> Verdict:  # Any: JSON
+    """(c) On every sample whose result is not `unread`, rule R11's equality holds."""
+    failed, complete = False, True
+    for page in PAGES:
+        record = _record(state, page)
+        complete = complete and _finished(record)
+        for s in _samples(record):
+            if s["status"] == "watched" and s["frame"] != "unread":
+                failed = failed or s["r11"] is not True
+    return _verdict(failed, complete)
+
+
+def build_report(state: Mapping[str, Any]) -> dict[str, Any]:  # Any: JSON
+    """One row per page in `PAGES` order (a page not run yet included), the counts, the three
+    parts of the evidence gate exactly as §3.2 words them, and the verdict."""
+    rows: list[dict[str, Any]] = []
+    for page in PAGES:
+        record = _record(state, page)
+        status = record.get("status")
+        rows.append(
+            {
+                "id": page.id,
+                "set": page.set,
+                "status": status if status in get_args(PageStatus) else "not run",
+                "samples": _samples(record) if _finished(record) else [],
+            }
+        )
+    every = [s for r in rows for s in r["samples"]]
+    bar: dict[str, Verdict] = {
+        "batch_ends_on_every_hazard_page": _ends_part(state),
+        "never_names_only_on_a_hazard_page": _names_only_part(state),
+        "r11_on_every_read_sample": _r11_part(state),
+    }
+    parts = set(bar.values())
+    verdict: Verdict = (
+        "fail" if "fail" in parts else ("pass" if parts == {"pass"} else "not measured")
+    )
+    return {
+        "probe": "P3",
+        "bound": dict(BOUND),
+        "pages": rows,
+        "counts": {
+            "pages": len(rows),
+            "pages_finished": sum(r["status"] == "finished" for r in rows),
+            "samples": len(every),
+            "watched": sum(s["status"] == "watched" for s in every),
+            "unread": sum(s["frame"] == "unread" for s in every),
+            "names_only": sum(s["frame"] == "names_only" for s in every),
+            "other": sum(s["frame"] == "other" for s in every),
+            "hazard_ends": sum(s["hazard"] is True and s["ends"] is True for s in every),
+        },
+        "bar": bar,
+        "verdict": verdict,
+    }
+
+
+# ---- the resumable session ----------------------------------------------------------------------
+
+
+def plan_lines(pages: Sequence[ProbePage], state: Mapping[str, Any], *, floor_mb: int) -> list[str]:
+    """One line per page, as printed before the run."""
+    lines = []
+    for n, page in enumerate(pages, 1):
+        status = _record(state, page).get("status")
+        shown = "done" if status == "finished" else (status or "to run")
+        verbs = ",".join(a.verb for a in page.acts)
+        lines.append(f"{n:2}. {page.id} ({page.set}): {shown}; acts {verbs}")
+    lines.append(
+        f"{len(pages)} pages, one Chrome of the probe's own; needs >= {floor_mb} MB free; "
+        "you: nothing, keep your hands off the keyboard and mouse"
+    )
+    return lines
+
+
+def load_state(folder: Path) -> dict[str, Any]:  # Any: JSON
+    path = folder / "state.json"
+    if not path.is_file():
+        return {"pages": {}}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("pages"), dict):
+        raise ValueError("state.json is not this probe's state")
+    return data
+
+
+def _save(folder: Path, state: Mapping[str, Any]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "state.json").write_text(json.dumps(state, indent=1), encoding="utf-8")
+    report = build_report(state)
+    (folder / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+
+
+def run_session(  # noqa: PLR0913 - every edge injected
+    folder: Path,
+    *,
+    run_page: Callable[[ProbePage], list[dict[str, Any]]],  # Any: JSON samples
+    read_free: Callable[[], int],
+    write: Callable[[str], object],
+    pages: Sequence[ProbePage] = PAGES,
+    floor_mb: int = FLOOR_MB,
+) -> int:
+    """Run every page not finished, in order; 0, or the exit code of a refusal (memory), an
+    interruption or a failure, each recorded in the state."""
+    state = load_state(folder)
+    done: dict[str, Any] = state["pages"]
+    write("\n".join(plan_lines(pages, state, floor_mb=floor_mb)) + "\n")
+    for page in pages:
+        if done.get(page.id, {}).get("status") == "finished":
+            continue
+        try:
+            preflight(floor_mb=floor_mb, read=read_free)
+        except LowMemory as refused:
+            done[page.id] = {"status": "refused", "reason": "low_memory"}
+            _save(folder, state)
+            write(f"{refused}\nrun the same command again once memory is free\n")
+            return EXIT_LOW_MEMORY
+        try:
+            samples = run_page(page)
+        except KeyboardInterrupt:
+            done[page.id] = {"status": "interrupted", "reason": "keyboard_interrupt"}
+            _save(folder, state)
+            write("interrupted; run the same command again to resume this page\n")
+            return EXIT_INTERRUPTED
+        except Exception as exc:  # noqa: BLE001 - recorded, reported by type, and the run stops
+            done[page.id] = {"status": "interrupted", "reason": "error"}
+            _save(folder, state)
+            write(f"the page failed ({type(exc).__name__}); run the same command again\n")
+            return 1
+        done[page.id] = {"status": "finished", "data": {"samples": sanitize(samples)}}
+        _save(folder, state)
+    _save(folder, state)
+    write(f"report: {folder / 'report.json'}\n")
+    return 0
+
+
+def dir_allowed(folder: Path, *, local_app_data: Path | None, repo: Path) -> bool:
+    """The report folder is never inside the product's `%LOCALAPPDATA%` steer tree nor inside
+    the repository (which holds `steerai/.env` and is committed); unknown LOCALAPPDATA refuses."""
+    if local_app_data is None:
+        return False
+    parts = [p.lower() for p in PurePath(folder.resolve()).parts]
+    for banned in (PurePath(local_app_data.resolve()) / "steer", PurePath(repo.resolve())):
+        prefix = [p.lower() for p in banned.parts]
+        if parts[: len(prefix)] == prefix:
+            return False
+    return True
+
+
+REPO: Final = Path(__file__).resolve().parents[3]
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser.add_argument("--dir", type=Path, required=True, help="the report folder (resumable)")
+    parser.add_argument("--min-free-mb", type=int, default=FLOOR_MB)
+    parser.add_argument("--plan", action="store_true", help="print the plan and stop (dry run)")
+    parser.add_argument("--only", default="", help="comma-separated page ids to run (smoke)")
+    args = parser.parse_args(argv)
+    if args.min_free_mb < FLOOR_MB:
+        parser.error(f"--min-free-mb is at least {FLOOR_MB}")
+    lad = os.environ.get("LOCALAPPDATA")
+    if not dir_allowed(args.dir, local_app_data=Path(lad) if lad else None, repo=REPO):
+        parser.error("--dir must be outside the repository and the product's steer folder")
+    chosen = tuple(p for p in PAGES if not args.only or p.id in args.only.split(","))
+    if not chosen:
+        parser.error("--only names no page")
+    if args.plan:
+        state = load_state(args.dir) if args.dir.is_dir() else {"pages": {}}
+        sys.stdout.write("\n".join(plan_lines(chosen, state, floor_mb=args.min_free_mb)) + "\n")
+        return 0
+    return run(args.dir, pages=chosen, floor_mb=args.min_free_mb)
+
+
+# ---- live (Windows, the probe's own Chrome) -----------------------------------------------------
+
+PAGE_WAIT_S: Final = 25.0
+WALL_S: Final = 300.0
+
+
+def _say(text: str) -> None:  # pragma: no cover - live
+    sys.stdout.write(text)
+    sys.stdout.flush()
+
+
+def _never_called(_system: list[str], _blocks: list[str]) -> Any:  # Any: never returns
+    raise RuntimeError("probe: P3 never calls the model")
+
+
+def _skipped(status: Status, risk: Risk | None = None) -> dict[str, Any]:  # Any: JSON
+    return {"status": status, "risk": risk}
+
+
+def _one(ports: Any, act: ProbeAct) -> dict[str, Any]:  # pragma: no cover - live; Any: Ports
+    """One act on the live page: a fresh read, the target, the gate's rating, the act port, the
+    watch, then `measure`. An act rated above R1 is never sent."""
+    from steerai.action.dispositions import Delivery  # noqa: PLC0415
+    from steerai.errors import SteerError  # noqa: PLC0415
+    from steerai.loop2.loop import PortInterrupted, observer_scope  # noqa: PLC0415
+
+    read = ports.observe()
+    found = target_of(act, read)
+    if isinstance(found, str):
+        return _skipped(found)
+    sent = dispatch_for(act, found, read)
+    if sent.risk not in ("R0", "R1"):
+        return _skipped("gated", sent.risk)
+    before = replace(read, acted_value=ports.read_value(found))
+    try:
+        result = ports.act(sent)
+    except (SteerError, PortInterrupted):
+        return _skipped("error", sent.risk)
+    if result.delivery is Delivery.NOT_DELIVERED and not result.action.skipped:
+        return _skipped("not_sent", sent.risk)
+    watched = ports.watch(before, sent)
+    acted, scope = observer_scope(before, sent, full_hold=False)
+    sample = measure(
+        before,
+        watched.after,
+        watched.report,
+        acted=acted or scope,
+        element=found,
+        read_back=result.read_back,
+    )
+    return {**sample, "risk": sent.risk}
+
+
+def _drive(page: ProbePage, hwnd: int, pid: int) -> list[dict[str, Any]]:  # pragma: no cover
+    """Every act of `page` through one `LiveWorld` on the probe's own window (loop thread)."""
+    from steerai.loop2.decide_port import TaskGenerations  # noqa: PLC0415
+    from steerai.loop2.live_world import (  # noqa: PLC0415
+        LiveConfig,
+        LiveWorld,
+        WindowsPlatform,
+        run_on_loop_thread,
+    )
+    from steerai.loop2.task import Budgets, Envelope, Task  # noqa: PLC0415
+    from steerai.orchestrator.trace import ListTrace  # noqa: PLC0415
+    from steerai.session.monitor import DEFAULT_KILL_KEY  # noqa: PLC0415
+
+    class ProbePlatform(WindowsPlatform):
+        def provider(self) -> Any:  # Any: a never-called `Call`
+            return _never_called
+
+        def counter(self) -> Any:  # Any: a never-called `Counter`
+            return _never_called
+
+    config = LiveConfig(
+        task_id="p3-probe",
+        hwnd=hwnd,
+        kill_key=DEFAULT_KILL_KEY,
+        trace_level="redacted",
+        trace=ListTrace(),
+        generations=TaskGenerations(),
+        bound_pid=pid,
+        bound_image="chrome.exe",
+    )
+    task = Task(
+        id="p3-probe",
+        goal="probe",
+        subgoals=(),
+        envelope=Envelope(grants=(), mode="bootstrap"),
+        budgets=Budgets(
+            max_actions=len(page.acts) + 1,
+            max_model_calls=1,
+            max_tokens=1,
+            max_cost_usd=0.01,
+            max_wall_s=WALL_S,
+        ),
+        history=[],
+    )
+    platform = ProbePlatform()
+
+    def work() -> list[dict[str, Any]]:
+        with LiveWorld(config, platform) as world:
+            world.bring_to_front()
+            ports = world.ports(task)
+            return [
+                {"act": i, "verb": a.verb, "hazard": a.hazard, **_one(ports, a)}
+                for i, a in enumerate(page.acts)
+            ]
+
+    return run_on_loop_thread(work, release=platform.release_com)
+
+
+class _Live:  # pragma: no cover - live, Windows only
+    """The probe's page server and its one Chrome (own profile, own debugging port)."""
+
+    def __init__(self) -> None:
+        from steerai.probes.layer_b_pages import PageServer  # noqa: PLC0415
+
+        self.server = PageServer(served_pages()).__enter__()
+        self.base = f"http://127.0.0.1:{self.server.port}"
+        self.proc: Any = None  # Any: a Popen
+        self.profile: Path | None = None
+        self.cdp: Any = None  # Any: a CdpSession
+        self.hwnd = 0
+
+    def _start(self, path: str) -> None:
+        import tempfile  # noqa: PLC0415
+
+        from steerai.probes.chrome_a11y import CHROME_DEFAULT, launch_chrome  # noqa: PLC0415
+        from steerai.probes.layer_b import _free_port, _ours  # noqa: PLC0415
+        from steerai.probes.memory_guard import claim_browser  # noqa: PLC0415
+        from steerai.probes.windows import wait_window_for_pid  # noqa: PLC0415
+
+        if not CHROME_DEFAULT.is_file():
+            raise OSError("Chrome is not installed")
+        claim_browser()
+        self.profile = Path(tempfile.mkdtemp(prefix="steer-p3-chrome-"))
+        port = _free_port()
+        self.proc = launch_chrome(
+            CHROME_DEFAULT, self.profile, port, self.base + path, window_size=(1100, 900)
+        )
+        window = wait_window_for_pid(self.proc.pid, timeout_s=30.0, process=self.proc)
+        self.hwnd = int(window.hwnd)
+        self.cdp, _ = _ours(port, self.server.port)
+
+    def _go(self, path: str) -> None:
+        import contextlib  # noqa: PLC0415
+        import time  # noqa: PLC0415
+
+        with contextlib.suppress(Exception):  # an alert left open from the page before
+            self.cdp.call("Page.handleJavaScriptDialog", {"accept": True})
+        self.cdp.call("Page.navigate", {"url": self.base + path})
+        end = time.monotonic() + PAGE_WAIT_S
+        while True:
+            reply = self.cdp.call(
+                "Runtime.evaluate", {"expression": "document.readyState", "returnByValue": True}
+            )
+            if reply.get("result", {}).get("value") == "complete":
+                break
+            if time.monotonic() > end:
+                raise OSError("the page did not load")
+            time.sleep(0.05)
+        time.sleep(instant_search.SETTLE_S)
+
+    def page(self, page: ProbePage) -> list[dict[str, Any]]:
+        if self.proc is None:
+            self._start(page.path)
+        self._go(page.path)
+        return _drive(page, self.hwnd, int(self.proc.pid))
+
+    def close(self) -> None:
+        import contextlib  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+
+        from steerai.probes.chrome_a11y import stop_chrome  # noqa: PLC0415
+        from steerai.probes.memory_guard import release_browser  # noqa: PLC0415
+
+        if self.cdp is not None:
+            with contextlib.suppress(Exception):
+                self.cdp.close()
+        if self.proc is not None and self.profile is not None:
+            stop_chrome(self.proc, self.profile)
+            shutil.rmtree(self.profile, ignore_errors=True)
+            release_browser()
+        self.server.__exit__(None, None, None)
+
+
+def run(folder: Path, *, pages: tuple[ProbePage, ...], floor_mb: int) -> int:  # pragma: no cover
+    """The live session: one server, one Chrome, every page not finished."""
+    from steerai.probes.memory_guard import free_physical_mb  # noqa: PLC0415
+
+    if sys.platform != "win32":
+        _say("P3 runs on Windows only\n")
+        return 1
+    live = _Live()
+    try:
+        return run_session(
+            folder,
+            run_page=live.page,
+            read_free=free_physical_mb,
+            write=_say,
+            pages=pages,
+            floor_mb=floor_mb,
+        )
+    finally:
+        live.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
