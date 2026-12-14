@@ -159,6 +159,9 @@ EXPECTED_ROWS = {
     "P2",
     "P3h",
     "P4",
+    "P4.background_keyups",
+    "P4.pointer_move",
+    "P4.missing_keyups",
     "P9",
     "P10",
     "P12.write_ahead",
@@ -174,6 +177,8 @@ EXPECTED_ROWS = {
     "V2.214.raw_empty",
     "D2.password_masked",
     "H1.bubble_shape",
+    "H1.composer_empty",
+    "H1.bubble_evidence",
     "H1.toast_in_hold",
     "H1.hold_read_spacing",
     "H1.popup_blocker",
@@ -237,6 +242,144 @@ def test_p4_passes_when_no_probe_event_reaches_the_page_with_a_live_control() ->
     assert "Q8" in seen["on_fail"]
     blind = _rows(_finished(p4={**base, "probe_events": 0, "control_events": 0}))["P4"]
     assert blind["verdict"] == "inconclusive"
+
+
+P4_BACKGROUND = {
+    "bg_probe_sent": 40,
+    "bg_probe_events": 0,
+    "bg_control_sent": 10,
+    "bg_control_events": 0,
+    "bg_after_control_sent": 10,
+    "bg_after_control_events": 10,
+}
+
+
+def test_p4_background_passes_when_no_key_up_reaches_the_page_behind_the_probe_window() -> None:
+    """[V2.222]: with the probe's own second window in front, 0 of 40 tagged 0x0E key-ups reach
+    the page; the control key-ups after Chrome is back in front prove the page still listened."""
+    ok = _rows(_finished(p4=P4_BACKGROUND))["P4.background_keyups"]
+    assert ok["verdict"] == "pass"
+    assert ok["measured"]["bg_probe_events"] == 0
+    assert "0 of 40" in ok["bar"]
+    one = _rows(_finished(p4={**P4_BACKGROUND, "bg_probe_events": 1}))["P4.background_keyups"]
+    assert one["verdict"] == "fail"
+    deaf = {**P4_BACKGROUND, "bg_after_control_events": 0}
+    assert _rows(_finished(p4=deaf))["P4.background_keyups"]["verdict"] == "inconclusive"
+    short = {**P4_BACKGROUND, "bg_probe_sent": 39}
+    assert _rows(_finished(p4=short))["P4.background_keyups"]["verdict"] == "inconclusive"
+    old = {"probe_sent": 40, "probe_events": 0, "control_sent": 10, "control_events": 10}
+    assert _rows(_finished(p4=old))["P4.background_keyups"]["verdict"] == "not run"
+
+
+P4_POINTER = {
+    "ptr_sent": 40,
+    "ptr_mousemove": 0,
+    "ptr_pointermove": 0,
+    "ptr_cursor_on_page": True,
+    "ptr_control_events": 2,
+    "ptr_hook_saw": 40,
+}
+
+
+def test_p4_pointer_move_passes_only_with_no_move_event_on_the_page() -> None:
+    """[V2.222]: the probe's tagged pointer move produces no mousemove or pointermove; a fail
+    blocks go-live again; a control move that the page did not see makes the row inconclusive."""
+    ok = _rows(_finished(p4=P4_POINTER))["P4.pointer_move"]
+    assert ok["verdict"] == "pass"
+    assert "go-live" in ok["on_fail"]
+    for kind in ("ptr_mousemove", "ptr_pointermove"):
+        seen = _rows(_finished(p4={**P4_POINTER, kind: 1}))["P4.pointer_move"]
+        assert seen["verdict"] == "fail", kind
+    deaf = {**P4_POINTER, "ptr_control_events": 0}
+    assert _rows(_finished(p4=deaf))["P4.pointer_move"]["verdict"] == "inconclusive"
+    off = {**P4_POINTER, "ptr_cursor_on_page": False}
+    assert _rows(_finished(p4=off))["P4.pointer_move"]["verdict"] == "inconclusive"
+    seen_anyway = {**P4_POINTER, "ptr_mousemove": 1, "ptr_control_events": 0}
+    assert _rows(_finished(p4=seen_anyway))["P4.pointer_move"]["verdict"] == "fail"
+    unseen = {**P4_POINTER, "ptr_hook_saw": 0}
+    assert _rows(_finished(p4=unseen))["P4.pointer_move"]["verdict"] == "inconclusive"
+
+
+def _missing(
+    arrived: list[int], hidden: list[bool], focused: list[bool], **more: Any
+) -> dict[str, Any]:
+    p4 = {
+        "probe_arrived": arrived,
+        "probe_hidden_at_send": hidden,
+        "probe_focused_at_send": focused,
+        "probe_ms_after_focus": [10.0 + 25 * i for i in range(len(arrived))],
+        **more,
+    }
+    row: dict[str, Any] = _rows(_finished(p4=p4))["P4.missing_keyups"]
+    return row
+
+
+def test_p4_missing_key_ups_are_explained_only_by_a_measured_state() -> None:
+    """[V2.222]: why key-ups did not arrive, decided by code from the state read before each
+    send; never a guess."""
+    n = 40
+    every = _missing([1] * n, [False] * n, [True] * n)
+    assert every["verdict"] == "not reproduced"
+    assert every["measured"]["missing"] == 0
+    hidden = _missing([0] * 12 + [1] * 28, [True] * 12 + [False] * 28, [True] * n)
+    assert hidden["verdict"] == "explained"
+    assert hidden["measured"]["cause"] == ["page_hidden"]
+    assert hidden["measured"]["missing_hidden"] == 12
+    unfocused = _missing([0] * 3 + [1] * 37, [False] * n, [False] * 3 + [True] * 37)
+    assert unfocused["verdict"] == "explained"
+    assert unfocused["measured"]["cause"] == ["page_unfocused"]
+    odd = _missing([0] * 2 + [1] * 38, [False] * n, [True] * n)
+    assert odd["verdict"] == "not explained"
+    assert odd["measured"]["missing_unexplained"] == 2
+    leaky = _missing([0] + [1] * 39, [True] * 2 + [False] * 38, [True] * n)
+    assert leaky["verdict"] == "not explained", "one arrived while hidden: hidden is no cause"
+    settled = {"settled_sent": 40, "settled_events": 40}
+    first = _missing([0] * 2 + [1] * 38, [False] * n, [True] * n, **settled)
+    assert first["verdict"] == "explained"
+    assert first["measured"]["cause"] == ["first_after_focus"]
+    assert first["measured"]["prefix_max_ms"] == 35.0
+    assert first["measured"]["first_arrived_ms"] == 60.0
+    lossy = _missing([0] * 2 + [1] * 38, [False] * n, [True] * n, settled_sent=40,
+                     settled_events=39)  # fmt: skip
+    assert lossy["verdict"] == "not explained", "the settled burst lost one too"
+    gap = _missing([1] * 5 + [0] + [1] * 34, [False] * n, [True] * n, **settled)
+    assert gap["verdict"] == "not explained", "a key-up lost after one arrived is no prefix"
+    ragged = _missing([1] * 39, [False] * n, [True] * n)
+    assert ragged["verdict"] == "inconclusive"
+    assert "never a guess" in every["bar"]
+
+
+def test_the_emptied_composer_must_read_exactly_empty() -> None:
+    """H1 ([V2.222]): after the page's send the composer's raw value has length zero; a newline,
+    a zero-width space or anything else fails."""
+    ok = _rows(_finished(send_pages={"composer_kinds": ["empty"] * 5}))["H1.composer_empty"]
+    assert ok["verdict"] == "pass"
+    for bad in ("newline", "zero_width", "whitespace", "text", "unread"):
+        row = _rows(_finished(send_pages={"composer_kinds": ["empty", bad]}))["H1.composer_empty"]
+        assert row["verdict"] == "fail", bad
+        assert row["measured"]["kinds"] == {"empty": 1, bad: 1}
+    none = _rows(_finished(send_pages={"composer_kinds": []}))["H1.composer_empty"]
+    assert none["verdict"] == "inconclusive"
+    other = {"composer_kinds": ["empty"] * 5, "composer_other_kinds": {"popup_window": ["text"]}}
+    row = _rows(_finished(send_pages=other))["H1.composer_empty"]
+    assert row["verdict"] == "pass", "a must-not-prove variant's composer is reported, not judged"
+    assert row["measured"]["other_variants"] == {"popup_window": ["text"]}
+
+
+def test_the_new_bubble_must_match_the_verdicts_evidence_rule() -> None:
+    good = {"evidence": 1, "roles": ["Text"], "tokens": []}
+    rows = _rows(_finished(send_pages={"bubble_evidence": [good] * 5}))
+    assert rows["H1.bubble_evidence"]["verdict"] == "pass"
+    for bad in (
+        {**good, "evidence": 0, "roles": [], "tokens": ["no_match"]},
+        {**good, "tokens": ["container_not_in_before"]},
+        {**good, "evidence": 2, "roles": ["Text", "Text"]},
+        {**good, "roles": ["Custom"]},
+    ):
+        rows = _rows(_finished(send_pages={"bubble_evidence": [good, bad]}))
+        assert rows["H1.bubble_evidence"]["verdict"] == "fail", bad
+    none = _rows(_finished(send_pages={"bubble_evidence": []}))["H1.bubble_evidence"]
+    assert none["verdict"] == "inconclusive"
 
 
 def test_p9_passes_only_when_every_moved_target_refuses() -> None:
