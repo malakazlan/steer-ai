@@ -702,6 +702,7 @@ def test_the_probe_never_switches_step_4_on_calls_a_model_or_opens_the_real_ledg
         "goal_provider",
         "default_root",
         "open_ledger",
+        "LedgerStart",
         "product_reads",
         "LOCALAPPDATA\\steer",
     )
