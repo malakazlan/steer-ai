@@ -319,7 +319,32 @@ class StopCapture:
 
 
 STOP_CAPTURE = StopCapture()
-"""The one hook conftest installs on Windows (an audit hook cannot be removed)."""
+"""The one capture conftest feeds on Windows."""
+_POPEN = "subprocess.Popen"
+
+
+def audit_hook(event: str, args: tuple[object, ...]) -> None:
+    """The installed hook: one string compare and a return for every event but
+    `subprocess.Popen` (about 4.6 million audited events in one offline suite run)."""
+    if event == _POPEN:
+        STOP_CAPTURE(event, args)
+
+
+_installed: list[bool] = []
+
+
+def install_once(
+    add: Callable[[Callable[[str, tuple[object, ...]], None]], None],
+    installed: list[bool] = _installed,
+) -> bool:
+    """Install `audit_hook` the first time a Windows test runs (an audit hook cannot be removed,
+    so a run with no Windows test, such as the offline suite, never pays for it). True when this
+    call installed it."""
+    if installed:
+        return False
+    add(audit_hook)
+    installed.append(True)
+    return True
 
 
 # ---------------------------------------------------------------- Windows calls

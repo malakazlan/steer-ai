@@ -21,8 +21,10 @@ from tests._failure_diag import (
     Sample,
     StopCapture,
     _signature_version,
+    audit_hook,
     defender_present,
     describe,
+    install_once,
     is_uia_timeout,
     machine_state,
     read_signature,
@@ -433,6 +435,21 @@ def test_the_hook_never_raises() -> None:
     with pytest.raises(SteerError):
         _stop_while_failing(stop, SteerError(ErrorCode.PERCEPTION_TIMEOUT, "x"))
     assert capture.take() == "diagnostic failed: RuntimeError"
+
+
+def test_the_installed_hook_passes_only_popen_events_on() -> None:
+    STOP_CAPTURE.take()
+    audit_hook("open", ("x", "r", 0))
+    audit_hook("exec", (None,))
+    assert STOP_CAPTURE.take() is None
+
+
+def test_the_hook_is_installed_once() -> None:
+    added: list[object] = []
+    installed: list[bool] = []
+    assert install_once(added.append, installed) is True
+    assert install_once(added.append, installed) is False
+    assert added == [audit_hook]
 
 
 @pytest.mark.windows

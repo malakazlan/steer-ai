@@ -11,13 +11,10 @@ import pytest
 
 import steerai.session.monitor  # noqa: F401 - imported before any trap: it copies `_send`
 from steerai.probes.chrome_a11y import CHROME_DEFAULT, ColdStart, measure_cold_start
-from tests._failure_diag import SECTION, STOP_CAPTURE, section_for
+from tests._failure_diag import SECTION, STOP_CAPTURE, install_once, section_for
 from tests._leaks import leaked_threads
 
 COLD_START = pytest.StashKey[ColdStart]()
-if sys.platform == "win32":
-    # #602: sample while the test's browser is alive, as its `finally` stops it (taskkill)
-    sys.addaudithook(STOP_CAPTURE)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -144,7 +141,12 @@ def warm_chrome(pytestconfig: pytest.Config) -> None:
 @pytest.fixture(autouse=True)
 def _no_hook_survives_a_windows_test(request: pytest.FixtureRequest) -> Iterator[None]:
     """[V2.80]: after every Windows test no hook, hot key or monitor thread remains (a leaked
-    kill chord fails the next test's `RegisterHotKey` with error 1409, far from its cause)."""
+    kill chord fails the next test's `RegisterHotKey` with error 1409, far from its cause).
+    #602: the first Windows test also installs the stop-time audit hook, so the browser a live
+    test stops in its own `finally` is sampled while alive; a run of no Windows test never
+    installs it."""
+    if "windows" in request.node.keywords and sys.platform == "win32":
+        install_once(sys.addaudithook)
     yield
     if "windows" in request.node.keywords:
         left = leaked_threads()
