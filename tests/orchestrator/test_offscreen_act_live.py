@@ -6,6 +6,7 @@ adds, never counting the lazily loaded rows as the click's effect."""
 
 from __future__ import annotations
 
+import json
 import tempfile
 import time
 from pathlib import Path
@@ -123,7 +124,8 @@ def test_an_offscreen_button_on_a_lazy_feed_is_scrolled_waited_clicked_and_verif
 ) -> None:
     result, was_offscreen = run_load_more(tmp_path)
     assert was_offscreen, "the premise: the button starts below the fold"
-    assert result.ok is True, result.to_dict()
+    # a str message prints whole; pytest shortens a dict to '...' (#602)
+    assert result.ok is True, json.dumps(result.to_dict())
     assert result.evidence["scrolls"] >= 1, "scrolled before the gate"
     # #311: the scroll's 400 ms readback is a delivery fact, not the step's proof. Here the
     # button reads on screen from about 16 ms after ScrollIntoView until the lazy rows land
