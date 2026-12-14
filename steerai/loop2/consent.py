@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 import unicodedata
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -67,10 +68,14 @@ EndReason = Literal[
     "takeover",
     "other_steer_input",
     "keys_held",
+    "monitor_lost",
 ]
-"""`keys_held` ([V2.97] (2), [V2.99] (1)): a key was still down when the wait after the yes ran
-out, so the window was not raised and nothing was dispatched; a refusal (world) the first time,
-the task's end the second time in a row."""
+"""`monitor_lost` ([V2.240] (3) (i)): the after-yes key-up was sent and no valid record came by
+the deadline; the monitor latched itself as lost, as a hook that misses its probe does, and the
+task ends stopped with the reason a lost monitor has today. `keys_held` ([V2.97] (2), [V2.99]
+(1)): a key was still down when the wait after the yes ran out, so the window was not raised
+and nothing was dispatched; a refusal (world) the first time, the task's end the second time in
+a row."""
 InputClass = Literal["takeover", "other_steer_input"]
 """[V2.58] (2): who made an input, as the monitor classes it (`hook_classifier.TAKEOVER_TOKENS`)."""
 INPUT_CLASSES: Final[frozenset[str]] = frozenset({"takeover", "other_steer_input"})
@@ -103,6 +108,19 @@ ASK_TIMEOUT_S: Final = 120.0
 (the wait it bounds is outside `max_wall_s` at step 4). Unmeasured: the console ask's ruled
 value, set by the 4c.5 probe of the ask bracket."""
 UNKNOWN_ATTEMPT: Final = "unknown"
+KeyboardProof = Literal["alive", "unproven", "target_in_front", "foreground_unread", "not_sent"]
+"""[V2.222] (1), [V2.240]: the after-yes keyboard proof's outcome
+(`session.helper_monitor.KeyProof`, pinned equal by a test)."""
+HookCause = Literal["no_record", "target_in_front", "foreground_unread", "not_sent", "stale"]
+"""[V2.240] (3): why the keyboard hook was unproven, counted as `hook_unproven:<cause>` in the
+trace and the step 4 final line only, never in the model's wording."""
+HOOK_PROOF_MAX_AGE_S: Final[float | None] = None
+"""[V2.240] (1): the longest the after-yes keyboard proof may stand before the dispatch call (a
+keyboard hook cannot be re-proven once the target is in front); older, the act is refused
+`hook_unproven:stale`. Set by the owner session from P10 (an entry of `SESSION_SET`). Pre-session
+None, no bound yet: no comparable "just now" bound exists in the code to take it from (the act
+port's `_proven_just_now` proves and sends with none); the refusal path is tested with an
+injected value."""
 """§8.4: the `previous_attempt` an ask shows after an unknown or uncertain outcome (`confirm`)."""
 
 
@@ -493,6 +511,14 @@ class GateSteps:
     [V2.88] L4: every call, the retry included, acts only on the element the after-yes recheck
     matched (the same runtime id); it never re-observes or re-resolves a target (unlike v1's
     `_retry_target`, #89). A missing element is a `not_delivered` result, never another one."""
+    prove_keyboard: Callable[[], KeyboardProof] = lambda: "not_sent"
+    """[V2.222] (1), [V2.225], [V2.240] (1): the keyboard hook proven by one tagged key-up after
+    `keys_released` and before the input read and the raise, sent only while the foreground is not
+    the target (`HelperMonitor.prove_keyboard_after_yes`). Unwired, nothing is proven: every gated
+    act is refused (fail closed)."""
+    proof_clock: Callable[[], float] = time.monotonic
+    """[V2.240] (1): the clock the proof's age is read on (read once at the proof and once at each
+    last check before a dispatch call)."""
 
 
 @dataclass(frozen=True)
@@ -506,6 +532,9 @@ class GateEnd:
     result: ActionResult | None = None
     """The last dispatch's result, for the caller to close the record with its delivery token;
     None when the dispatch was never called."""
+    hook_unproven: HookCause | None = None
+    """[V2.240] (3): the keyboard hook was not proven, and why; for the trace and the step 4
+    final line only (counted by the caller, G1c), never shown to the model."""
 
 
 @dataclass(frozen=True)
@@ -591,16 +620,22 @@ def _unanswered(answer: str, decision_id: str) -> GateEnd:
 
 
 def _after_yes(
-    request: GateRequest, steps: GateSteps, *, in_front: bool
+    request: GateRequest, steps: GateSteps, *, in_front: bool, proved: list[float]
 ) -> RefusalToken | GateEnd | None:
-    """[V2.97] (2): every key up first (`keys_held` otherwise); [V2.88] L4: the raise (only
-    when the window was in front before the ask, once), then the fresh observe; any difference
-    from what the ask showed is `screen_changed_during_ask`. [V2.210] (2): keys released is the
-    all-up scan FOLLOWED by a read of no counted input since the close, immediately before the
-    raise: input of any class ends the task stopped with that class, never relabelled; an
-    unread read or a bracket error is a takeover."""
+    """[V2.97] (2): every key up first (`keys_held` otherwise); [V2.240] (1): then the keyboard
+    proof; [V2.88] L4: the raise (only when the window was in front before the ask, once), then
+    the fresh observe; any difference from what the ask showed is `screen_changed_during_ask`.
+    [V2.210] (2): keys released is the all-up scan FOLLOWED by a read of no counted input since
+    the close, immediately before the raise and after the proof returns (hook events reach the
+    helper in order, so the proof's record means every earlier event is counted): input of any
+    class ends the task stopped with that class, never relabelled; an unread read or a bracket
+    error is a takeover."""
     if not steps.keys_released(KEYS_UP_WAIT_S):
         return "keys_held"
+    unproven = _keyboard_unproven(steps)
+    if unproven is not None:
+        return unproven
+    proved.append(steps.proof_clock())  # [V2.240] (1): the proof's age counts from here
     if in_front:
         who = _input_before_raise(steps)
         if who is not None:
@@ -613,24 +648,54 @@ def _after_yes(
     return fresh
 
 
-def _after_yes_end(
+def _after_yes_end(  # noqa: PLR0913 - the pass's facts, keyword-only
     request: GateRequest,
     steps: GateSteps,
     consents: Consents,
     *,
     decision_id: str,
     in_front: bool,
+    proved: list[float],
 ) -> GateEnd | None:
     """The after-yes steps; on a failure the yes is withdrawn and the pass ends: with the input's
     class when input came before the raise ([V2.210] (2), nothing written), else as
     `_failed_after_yes` rules. None: go on to the write-ahead."""
-    failed = _after_yes(request, steps, in_front=in_front)
+    failed = _after_yes(request, steps, in_front=in_front, proved=proved)
     if failed is None:
         return None
     consents.withdraw(decision_id)
     if isinstance(failed, GateEnd):
         return failed
     return _failed_after_yes(failed, steps, again=consents._keys_held_last)
+
+
+def _keyboard_unproven(steps: GateSteps) -> GateEnd | None:
+    """[V2.240] (2), (3): None when the after-yes key-up's record proved the keyboard hook. Sent
+    with no valid record: the monitor latched itself lost and the task ends stopped
+    `monitor_lost`. Never sent (the target in front, the foreground unread, not sent): no other
+    proof is substituted; the consent is void through the same end and closed reason as input
+    after the answer (its class when there was input, else `takeover`), no latch."""
+    proof = steps.prove_keyboard()
+    if proof == "alive":
+        return None
+    if proof == "unproven":
+        return GateEnd("ended", "monitor_lost", "stopped", hook_unproven="no_record")
+    return _as_input_after_answer(steps, _NOT_SENT.get(proof, "not_sent"))
+
+
+_NOT_SENT: Final[Mapping[str, HookCause]] = {
+    "target_in_front": "target_in_front",
+    "foreground_unread": "foreground_unread",
+    "not_sent": "not_sent",
+}
+"""[V2.240] (2): the proof outcomes for which no key-up was sent; any other outcome than `alive`
+and `unproven` reads as not sent (fail closed)."""
+
+
+def _as_input_after_answer(steps: GateSteps, cause: HookCause) -> GateEnd:
+    """[V2.240] (3) (ii): the end input after the answer has, with the cause beside it."""
+    who = _input_before_raise(steps) or "takeover"
+    return GateEnd("ended", who, "stopped", hook_unproven=cause)
 
 
 def _input_before_raise(steps: GateSteps) -> InputClass | None:
@@ -659,12 +724,17 @@ def _failed_after_yes(failed: RefusalToken, steps: GateSteps, *, again: bool) ->
     return GateEnd("refused", failed, None)
 
 
-def _last_check(steps: GateSteps) -> GateEnd | None:
+def _last_check(steps: GateSteps, proved_at: float) -> GateEnd | None:
     """[V2.92] W4, W5, [V2.93] Q7: right before a dispatch call, the input (the takeover
-    counter), then the foreground window handle, then the kill flag. None: dispatch."""
+    counter), then [V2.240] (1) the keyboard proof's age (older than `HOOK_PROOF_MAX_AGE_S`:
+    refused `hook_unproven:stale`, as input after the answer ends), then the foreground window
+    handle, then the kill flag. None: dispatch."""
     who = steps.input_since_answer()
     if who is not None:
         return GateEnd("ended", who, "stopped")
+    bound = HOOK_PROOF_MAX_AGE_S
+    if bound is not None and steps.proof_clock() - proved_at > bound:
+        return GateEnd("ended", "takeover", "stopped", hook_unproven="stale")
     if not steps.same_foreground():
         return GateEnd("refused", "not_foreground", None)
     if steps.killed():
@@ -749,7 +819,9 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     answer = steps.ask(ask)
     if not consents.grant(decision_id=decision_id, action_key=request.action_key, answer=answer):
         return _unanswered(answer, decision_id)
-    after = _after_yes_end(request, steps, consents, decision_id=decision_id, in_front=in_front)
+    proved: list[float] = []
+    after = _after_yes_end(request, steps, consents, decision_id=decision_id, in_front=in_front,
+                           proved=proved)  # fmt: skip
     if after is not None:
         return after
     if not consents.spend(decision_id=decision_id, action_key=request.action_key):
@@ -766,19 +838,19 @@ def _gate_pass(  # noqa: PLR0911 - one return per way §3.4 ends, in its order
     if not steps.ledger.mark_acting(decision):
         steps.ledger.void(decision)  # [V2.145] (3): nothing was dispatched; one void attempt
         return GateEnd("ended", "wal_unavailable", "blocked")
-    return _dispatch(decision, steps)
+    return _dispatch(decision, steps, proved[0])
 
 
-def _dispatch(decision: GateDecision, steps: GateSteps) -> GateEnd:
+def _dispatch(decision: GateDecision, steps: GateSteps, proved_at: float) -> GateEnd:
     """From the acting record: the last check (a failure voids the record in-process), the
     dispatch, and v1's one local retry after the same last check (nothing voided then)."""
-    stopped = _last_check(steps)
+    stopped = _last_check(steps, proved_at)
     if stopped is not None:
         steps.ledger.void(decision)
         return stopped
     result = steps.dispatch(decision)
     if retry_allowed(result):
-        stopped = _last_check(steps)
+        stopped = _last_check(steps, proved_at)
         if stopped is not None:
             return dataclasses.replace(stopped, result=result)
         result = steps.dispatch(decision)

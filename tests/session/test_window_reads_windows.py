@@ -96,6 +96,12 @@ def test_the_window_under_a_point_far_off_screen_is_none() -> None:
     assert Win32WindowReads(load_user32()).window_at(-(1 << 30), -(1 << 30)) is None
 
 
+def test_the_second_read_far_off_screen_is_none() -> None:
+    """[V2.227]: `ChildWindowFromPointEx` returns NULL for a point outside the parent (Microsoft
+    Learn); a point far outside the desktop window is one, read through the real declarations."""
+    assert Win32WindowReads(load_user32()).top_window_at(-(1 << 30), -(1 << 30)) is None
+
+
 _DPI = r"""
 import ctypes
 from steerai.session.window_reads import load_user32, per_monitor_v2

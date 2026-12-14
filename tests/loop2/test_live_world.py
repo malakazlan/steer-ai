@@ -86,6 +86,7 @@ class Monitor:
         self.last = 0.0
         self.who = "takeover"
         self.probes = 0
+        self.pointer_only = 0
         self.seen = True
         self.timed: tuple[int, int | None, int | None] = (0, None, None)
         self.raises: Exception | None = None
@@ -110,8 +111,9 @@ class Monitor:
     def takeover_token(self) -> str:
         return self.who
 
-    def probe_now(self) -> None:
+    def probe_now(self, *, hooks: str = "both") -> None:
         self.probes += 1
+        self.pointer_only += hooks == "mouse"
 
     def probe_seen(self) -> bool:
         return self.seen
@@ -1888,6 +1890,20 @@ def test_the_desk_proves_both_hooks_with_a_fresh_probe() -> None:
     world.desk.prove_hooks()
     assert platform.monitor.probes == at_start + 1
     assert world.interrupted() is None
+    assert platform.monitor.pointer_only == 0, "both halves: step 3 unchanged"
+
+
+def test_the_desks_gated_proof_is_the_pointer_probe_alone() -> None:
+    """[V2.240] (6): one sender and one reader moved together: the gated act port's proof goes
+    through the same wait and loss rules with the pointer half alone."""
+    world, platform = _world()
+    at_start = platform.monitor.probes
+    world.desk.prove_pointer()
+    assert (platform.monitor.probes, platform.monitor.pointer_only) == (at_start + 1, 1)
+    assert world.interrupted() is None
+    platform.monitor.seen = False
+    with pytest.raises(PortInterrupted, match="monitor_lost"):
+        world.desk.prove_pointer()
 
 
 def test_a_probe_not_seen_by_both_hooks_in_time_is_a_lost_monitor() -> None:
@@ -2043,7 +2059,8 @@ def test_a_probe_that_could_not_be_sent_is_lost_at_once() -> None:
     world, platform = _world()
     platform.monitor.seen = False
 
-    def failed() -> None:
+    def failed(*, hooks: str = "both") -> None:
+        del hooks
         platform.monitor.probes += 1
         platform.monitor.ok = False
 
@@ -2171,8 +2188,8 @@ def test_a_person_active_during_an_unproven_first_probe_is_a_separate_trace_fact
     monitor.seen = False
     real = monitor.probe_now
 
-    def probe_now() -> None:
-        real()
+    def probe_now(*, hooks: str = "both") -> None:
+        real(hooks=hooks)
         monitor.last = config.clock()  # the person moved the mouse as the probe went
 
     monitor.probe_now = probe_now  # type: ignore[method-assign]

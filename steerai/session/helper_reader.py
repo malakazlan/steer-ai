@@ -6,8 +6,9 @@ The order of every read (§5.4):
 1. `kill` first: when set, the read is `killed`, whatever else is wrong (K4).
 2. The rest, each a fault when broken: the helper exited; the state is not ready; the nonce or
    the pid does not match; a monotonic word went down since *this reader's* last read; a QPC word
-   is past now plus one tick; the heartbeat is older than the deadline; a callback error; a gap
-   over the hook timeout since this reader's last read.
+   is past now plus one tick; the heartbeat is older than the deadline less one tick
+   (`QPC_TICK`, [V2.222] (5)); a callback error; a gap over the hook timeout since this reader's
+   last read.
 
 `qpc_now` is taken after the words are read (HH-10). The last-read values live in a
 `ReaderState` each reader thread owns (rev 2a): the loop thread and the watchdog never share one,
@@ -33,6 +34,16 @@ from steerai.session.hook_layout import (
     unpack_bracket_input,
     unpack_last_user,
 )
+
+QPC_TICK: Final = 1
+"""[V2.222] (5): one tick of the clock both sides stamp the helper's words with, in counts:
+QueryPerformanceCounter (the helper stamps each callback's `entry_qpc`, `hook_helper`; Steer reads
+it through `helper_monitor.qpc_clock`). One count is 1/QueryPerformanceFrequency s, and that
+frequency "is fixed at system boot and is consistent across all processors" (Microsoft Learn,
+QueryPerformanceFrequency, read 2026-12-14). Wherever a helper stamp is compared with a port stamp
+on this clock the comparison takes this margin in the direction that fails closed. The port's
+other clock, `time.monotonic` (GetTickCount64), ticks at `helper_monitor.CLOCK_RESOLUTION_S`, and
+a helper stamp placed on it carries that tick toward later (`last_user_seconds`, §5.3)."""
 
 MONOTONIC: Final = (
     "heartbeat_count",
@@ -138,7 +149,7 @@ def _fault(  # noqa: PLR0911, PLR0913 - one return per rule, in the stated order
         value = _time(words[name]) if name == "last_user" else words[name]
         if value > now + 1:
             return f"future:{name}"
-    if now - words["heartbeat_qpc"] > deadline_s * freq:
+    if now - words["heartbeat_qpc"] + QPC_TICK > deadline_s * freq:  # [V2.222] (5)
         return "stale"
     if words["callback_errors"]:
         return "callback_errors"

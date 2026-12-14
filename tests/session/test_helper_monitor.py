@@ -806,6 +806,8 @@ _AFTER_CLOSE: dict[str, tuple[tuple[object, ...], object]] = {
     "mark_ask_open": ((0x0001_0A2C,), SteerError),  # [V2.190] (3): typed, nothing written
     "mark_ask_closed": ((), None),
     "input_since_answer": ((), SteerError),  # [V2.193] (2): a closed monitor cannot vouch
+    "prove_keyboard_after_yes": ((), "not_sent"),
+    "end_gated_act": ((), None),  # [V2.225]: nothing sent, nothing proven
 }
 
 

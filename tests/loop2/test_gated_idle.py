@@ -91,7 +91,11 @@ def _rig(*, last_input: float, gated: bool) -> tuple[ActPort, Pressing, FakeInpu
         gap_clock=clock,
     )
     desk = GuardDesk(
-        guard, last_input=lambda: last["t"], takeover_token=lambda: "takeover", prove=lambda: None
+        guard,
+        last_input=lambda: last["t"],
+        takeover_token=lambda: "takeover",
+        prove=lambda: None,
+        prove_pointer=lambda: None,  # [V2.240] (6): a gated act proves the pointer alone
     )
     physical = Pressing(guard, clock, last)
     keys: GateKeys | None = None

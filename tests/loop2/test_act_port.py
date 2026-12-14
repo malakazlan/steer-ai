@@ -139,6 +139,8 @@ class Desk:
         self.last = last_input
         self.who = "takeover"
         self.proofs = 0
+        self.pointer_proofs = 0
+        """[V2.240] (6): the gated act port's pointer-only proofs, apart from `proofs` (both)."""
         self.lost = False
         self.taps = 0
         self.current: frozenset[tuple[int, ...]] | None = None
@@ -161,6 +163,11 @@ class Desk:
 
     def prove_hooks(self) -> None:
         self.proofs += 1
+        if self.lost:
+            raise PortInterrupted("monitor_lost")
+
+    def prove_pointer(self) -> None:
+        self.pointer_proofs += 1
         if self.lost:
             raise PortInterrupted("monitor_lost")
 

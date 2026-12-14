@@ -459,6 +459,7 @@ GATE_ENDS: Final[Mapping[str, Reason]] = {
     "takeover": Reason("takeover"),
     "other_steer_input": Reason("other_steer_input"),
     "keys_held": Reason("keys_held"),
+    "monitor_lost": Reason("monitor_lost"),
 }
 """Packet c2b O14: a gate pass that ends the task, by its end token, as the task's reason (each a
 literal, so the step 4 ending table is checked against it). `killed` is not here: the runner
@@ -3063,6 +3064,8 @@ class _Run:
             same_foreground=lambda: step4.same_foreground(hwnd),
             killed=lambda: self.ports.interrupted() is not None,
             dispatch=dispatch,
+            prove_keyboard=step4.prove_keyboard,  # [V2.240] (1)
+            proof_clock=self.ports.clock,
         )
 
     def _input_checked(self, pass_: _GatePass) -> InputClass | None:
@@ -3917,6 +3920,7 @@ class _Run:
                 return self._after_act(sent, found, read, key, before=before, act=act, gated=pass_)
         finally:
             step4.gate_key.disarm()  # [V2.154] (1): whatever the close or the settle did
+            step4.gated_act_ended()  # [V2.240] (5): the periodic probe's key-up again
             self._count_pass(pass_)
             self.step4.idle_passes += not pass_.close.events  # [V2.159] (5)
             if route == "state_verb_deny" and self.step4.asks > asks:

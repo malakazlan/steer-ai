@@ -96,6 +96,10 @@ class Script:
     raised: bool = True
     keys_up: bool = True
     """[V2.97] (2): every key was up within the wait after the yes."""
+    proof: str = "alive"
+    """[V2.240] (1): the after-yes keyboard proof's outcome (`consent.KeyboardProof`)."""
+    clock: list[float] = field(default_factory=list)
+    """[V2.240] (1): each read of the proof's clock in turn; 0.0 once these are used up."""
     known_ids: set[str] = field(default_factory=set)
     """[V2.97] (5): the decision ids the ledger already holds."""
     waits: list[float] = field(default_factory=list)
@@ -150,6 +154,13 @@ class Script:
         self.events.append("keys_up")
         self.waits.append(wait_s)
         return self.keys_up
+
+    def _prove(self) -> str:
+        self.events.append("keyboard_proof")
+        return self.proof
+
+    def _clock(self) -> float:
+        return self.clock.pop(0) if self.clock else 0.0
 
     def known(self, decision_id: str) -> bool:
         self.events.append("id_check")
@@ -206,6 +217,8 @@ class Script:
             same_foreground=self._foreground,
             killed=self._killed,
             dispatch=self._dispatch,
+            prove_keyboard=self._prove,  # type: ignore[arg-type]  # a scripted closed token
+            proof_clock=self._clock,
         )
 
 
@@ -232,6 +245,7 @@ ORDER = [
     "foreground_at_ask",
     "ask",
     "keys_up",
+    "keyboard_proof",
     "input_check",
     "raise_window",
     "after_yes",
@@ -511,8 +525,8 @@ def test_a_yes_raises_the_window_once_before_the_recheck() -> None:
     script = Script()
     run(script)
     assert script.events.count("raise_window") == 1
-    assert script.events.index("input_check") == script.events.index("keys_up") + 1  # [V2.210]
-    assert script.events.index("raise_window") == script.events.index("keys_up") + 2
+    assert script.events.index("input_check") == script.events.index("keys_up") + 2  # [V2.210]
+    assert script.events.index("raise_window") == script.events.index("keys_up") + 3
     assert script.events.index("raise_window") < script.events.index("after_yes")
 
 
@@ -849,6 +863,13 @@ def test_the_new_decision_id_is_checked_against_the_ledger_before_the_ask() -> N
 
 
 class _Known(Script):
+    def _prove(self) -> str:
+        self.events.append("keyboard_proof")
+        return self.proof
+
+    def _clock(self) -> float:
+        return self.clock.pop(0) if self.clock else 0.0
+
     def known(self, decision_id: str) -> bool:
         self.events.append("id_check")
         self.known_ids.add(decision_id)

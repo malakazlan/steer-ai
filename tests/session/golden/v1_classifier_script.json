@@ -1,0 +1,1849 @@
+{
+ "v1": [
+  {
+   "bracket_open": false,
+   "counts": {
+    "user": 1
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    10.0,
+    10.0
+   ],
+   "last_steer": 10.0,
+   "last_user": 20.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    10.0,
+    10.0
+   ],
+   "last_steer": 10.0,
+   "last_user": 21.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    10.0,
+    10.0
+   ],
+   "last_steer": 10.0,
+   "last_user": 22.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "steer": 1,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 22.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 1,
+    "user": 2
+   },
+   "last_kind": "other_steer_input",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 24.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 1,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 25.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 2,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 25.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 2,
+    "user": 3
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 27.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 2,
+    "user": 4
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 28.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 2,
+    "user": 5
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 28.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 2,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 1,
+    "steer": 2,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 7
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 34.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 35.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 5,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 36.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 5,
+    "other_steer": 1,
+    "steer": 4,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 36.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 5,
+    "other_steer": 2,
+    "steer": 4,
+    "user": 8
+   },
+   "last_kind": "other_steer_input",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 38.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 5,
+    "other_steer": 2,
+    "steer": 4,
+    "user": 9
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 39.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 6,
+    "other_steer": 2,
+    "steer": 4,
+    "user": 9
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 40.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 6,
+    "other_steer": 2,
+    "steer": 4,
+    "user": 10
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 41.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 6,
+    "other_steer": 2,
+    "steer": 4,
+    "user": 11
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 42.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 6,
+    "other_steer": 2,
+    "steer": 4,
+    "user": 12
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 43.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  }
+ ],
+ "v2_bracket_mode_closed": [
+  {
+   "bracket_open": false,
+   "counts": {
+    "user": 1
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    10.0,
+    10.0
+   ],
+   "last_steer": 10.0,
+   "last_user": 20.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    10.0,
+    10.0
+   ],
+   "last_steer": 10.0,
+   "last_user": 21.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "steer": 1,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    22.0,
+    10.0
+   ],
+   "last_steer": 22.0,
+   "last_user": 21.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "steer": 2,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 21.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "other_steer": 1,
+    "steer": 2,
+    "user": 2
+   },
+   "last_kind": "other_steer_input",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 24.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 2,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 25.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 25.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 3
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 27.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 4
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 28.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 5
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 28.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 4,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    31.0
+   ],
+   "last_steer": 31.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 7
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 34.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 35.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 36.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 1,
+    "steer": 6,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 36.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 8
+   },
+   "last_kind": "other_steer_input",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 38.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 9
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 39.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 9
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 40.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 10
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 41.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 11
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 42.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 12
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 43.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  }
+ ],
+ "v2_probe_tags": [
+  {
+   "bracket_open": false,
+   "counts": {
+    "user": 1
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    10.0,
+    10.0
+   ],
+   "last_steer": 10.0,
+   "last_user": 20.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    10.0,
+    10.0
+   ],
+   "last_steer": 10.0,
+   "last_user": 21.0,
+   "opened": false,
+   "proof": [
+    0,
+    0
+   ],
+   "proof_at": [
+    0.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "steer": 1,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    22.0,
+    10.0
+   ],
+   "last_steer": 22.0,
+   "last_user": 21.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "steer": 2,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 21.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "other_steer": 1,
+    "steer": 2,
+    "user": 2
+   },
+   "last_kind": "other_steer_input",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 24.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 2,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    23.0,
+    10.0
+   ],
+   "last_steer": 23.0,
+   "last_user": 25.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 2
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 25.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 3
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 27.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 4
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 28.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 5
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 28.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 3,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    10.0
+   ],
+   "last_steer": 26.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    0
+   ],
+   "proof_at": [
+    22.0,
+    0.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 4,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    31.0
+   ],
+   "last_steer": 31.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 1,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 6
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 30.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 7
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 34.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 2,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 35.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 1,
+    "steer": 5,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    32.0
+   ],
+   "last_steer": 32.0,
+   "last_user": 36.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 1,
+    "steer": 6,
+    "user": 8
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 36.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 8
+   },
+   "last_kind": "other_steer_input",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 38.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 3,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 9
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 39.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 9
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 40.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 10
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 41.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 11
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 42.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  },
+  {
+   "bracket_open": false,
+   "counts": {
+    "injected_other": 4,
+    "other_steer": 2,
+    "steer": 6,
+    "user": 12
+   },
+   "last_kind": "takeover",
+   "last_own": [
+    26.0,
+    37.0
+   ],
+   "last_steer": 37.0,
+   "last_user": 43.0,
+   "opened": false,
+   "proof": [
+    858980353,
+    858980353
+   ],
+   "proof_at": [
+    22.0,
+    31.0
+   ],
+   "since": null
+  }
+ ]
+}

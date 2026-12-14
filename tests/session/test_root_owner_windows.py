@@ -139,6 +139,10 @@ class _RealReads:
         del x, y
         return self._under
 
+    def top_window_at(self, x: int, y: int) -> int | None:
+        del x, y
+        return self._under
+
     def root_owner(self, window: int) -> int | None:
         return _root_owner(window) or None
 
@@ -230,7 +234,7 @@ def test_the_pure_rule_over_real_handles_binds_and_reads_the_host(
     reads = _RealReads(front=owned, under=child)
     assert resolve_process(reads, child) == os.getpid()
     seen = read_seen(reads, message=WM_LBUTTONDOWN, pt=(0, 0), lag_ms=0)
-    assert seen == Seen(None, os.getpid(), 0)
+    assert seen == Seen(None, os.getpid(), 0, os.getpid())
     assert read_seen(reads, message=None, pt=(0, 0), lag_ms=0) == Seen(os.getpid(), None, 0)
 
 

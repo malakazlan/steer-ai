@@ -74,6 +74,10 @@ class Reads:
         self.calls.append(f"window_at:{x},{y}")
         return self.under
 
+    def top_window_at(self, x: int, y: int) -> int | None:
+        self.calls.append(f"top_window_at:{x},{y}")
+        return self.under
+
     def root_owner(self, window: int) -> int | None:
         self.calls.append(f"root_owner:{window:#x}")
         return ROOTS.get(window, window)
@@ -239,7 +243,10 @@ def test_a_click_on_the_target_reads_the_window_under_its_point_and_is_a_takeove
     _mouse(core, message=WM_MOUSEMOVE)
     assert reads.calls == []
     _mouse(core)
-    assert reads.calls == ["window_at:40,60", f"root_owner:{TARGET:#x}"]
+    assert reads.calls == [
+        "window_at:40,60", f"root_owner:{TARGET:#x}",
+        "top_window_at:40,60", f"root_owner:{TARGET:#x}",
+    ]  # fmt: skip
     assert rig.monitor.input_since_answer() == TAKEOVER
 
 

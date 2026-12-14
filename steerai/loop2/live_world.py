@@ -161,9 +161,13 @@ class Monitor(Protocol):
     def maintain(self) -> None: ...
     def last_user_input(self) -> float: ...
     def takeover_token(self) -> str: ...
-    def probe_now(self) -> None: ...
+    def probe_now(self, *, hooks: Literal["both", "mouse"] = "both") -> None:
+        """A fresh probe to both hooks, or ([V2.240] (6)) the pointer half alone."""
+        ...
+
     def probe_seen(self) -> bool:
-        """[V2.57] LW-01, [V2.81]: both hooks saw the last probe's own tag, within its deadline."""
+        """[V2.57] LW-01, [V2.81]: every hook the last probe was sent to saw its own tag, within
+        its deadline."""
         ...
 
     def latency(self) -> tuple[int, int | None, int | None]:
@@ -997,6 +1001,7 @@ class LiveWorld:
             last_input=self._monitor.last_user_input,
             takeover_token=self._monitor.takeover_token,
             prove=self._prove_hooks,
+            prove_pointer=self._prove_pointer,
         )
         self.semantic = Executor(
             uia=ToggleGuard(control_types=bindings.control_types, interfaces=bindings.interfaces),
@@ -1280,13 +1285,24 @@ class LiveWorld:
         """[V2.57] LW-01: just before each send, a fresh probe both hooks must see within the
         derived deadline ([V2.59]) on the world's clock, waited out kill-aware; else the monitor
         is lost and the send never happens."""
+        self._prove("both")
+
+    def _prove_pointer(self) -> None:
+        """[V2.240] (6): the gated act's proof just before the executor: the pointer probe alone,
+        under the same deadline and loss rules; its key-up was the gate's after-yes proof."""
+        self._prove("mouse")
+
+    def _prove(self, hooks: Literal["both", "mouse"]) -> None:
         monitor = self._monitor
         token = self._kill_token()  # #364 H3: the kill wins at every point
         if token is not None:
             raise PortInterrupted(token)
         if self._lost:  # #364 H1: a hook that answers again after a loss is not trusted
             raise PortInterrupted("monitor_lost")
-        monitor.probe_now()
+        if hooks == "both":
+            monitor.probe_now()  # step 3 and every ungated act: exactly as on main
+        else:
+            monitor.probe_now(hooks=hooks)
         started = self._config.clock()
         while True:
             token = self._kill_token()

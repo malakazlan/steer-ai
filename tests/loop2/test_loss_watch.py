@@ -151,8 +151,8 @@ class _Echo(Monitor):
         self.sent_at: float | None = None
         self.order: list[str] = []
 
-    def probe_now(self) -> None:
-        super().probe_now()
+    def probe_now(self, *, hooks: str = "both") -> None:
+        super().probe_now(hooks=hooks)
         self.order.append("probe_now")
         self.sent_at = self.clock()
 
@@ -325,7 +325,8 @@ def test_r2_run_only_joins_and_a_watch_that_outruns_the_join_is_closed_by_it(
     release = threading.Event()
 
     class Stuck(_Echo):
-        def probe_now(self) -> None:
+        def probe_now(self, *, hooks: str = "both") -> None:
+            del hooks
             release.wait(timeout=5)
 
     monitor = Stuck(clock, None)

@@ -24,7 +24,7 @@ import threading
 import time
 from collections.abc import Callable
 from ctypes import wintypes
-from typing import Any
+from typing import Any, Literal
 
 from steerai.action.keyboard import MODIFIERS, chord_signature, is_blocked_combo, is_routed_combo
 from steerai.errors import ErrorCode, SteerError
@@ -60,7 +60,7 @@ from steerai.session.hook_classifier import (
     resolve_process,
     tick_lag,
 )
-from steerai.session.probe_ledger import PROBE_DEADLINE_S, PROBE_PERIOD_S, ProbeLedger
+from steerai.session.probe_ledger import PROBE_DEADLINE_S, PROBE_PERIOD_S, ProbeHooks, ProbeLedger
 
 __all__ = [
     "DEAD_BAND_PX",
@@ -324,10 +324,10 @@ class MonitorCore:
         """LW-01: the hooks that have not seen the last probe past its deadline, in order."""
         return self._ledger.lost_hooks(now=now, counts=self._classifier)
 
-    def probe_sent(self, *, now: float) -> int:
+    def probe_sent(self, *, now: float, hooks: ProbeHooks = "both") -> int:
         """[V2.81] #492: the tag this probe's events must carry (0 in v1, which sends the run's
-        tag and proves nothing by a probe tag)."""
-        return self._ledger.probe_sent(now=now, begin=self._begin_probe)
+        tag and proves nothing by a probe tag); `hooks`: the hooks it is sent to ([V2.240] (6))."""
+        return self._ledger.probe_sent(now=now, begin=self._begin_probe, hooks=hooks)
 
     def _begin_probe(self) -> int:
         """A fresh tag, registered with the classifier before the probe is injected."""
@@ -552,7 +552,12 @@ class HookMonitor:
         if self._core.probe_due(now=self._monotonic()):
             self.probe_now()
 
-    def probe_now(self) -> None:
+    def probe_now(self, *, hooks: Literal["both", "mouse"] = "both") -> None:
+        """A probe to both hooks; ([V2.240] (6), v2 only) `hooks="mouse"` sends the pointer half
+        alone, the gated act port's proof before the executor."""
+        if hooks == "mouse":
+            self._pointer_probe()
+            return
         try:
             tag = self._core.probe_sent(now=self._monotonic())
             # [V2.81]: v2 sends this probe's own tag on both hooks; v1 the monitor's own tag,
@@ -566,8 +571,17 @@ class HookMonitor:
         except (OSError, RuntimeError):  # a failed send, or no tag could be drawn
             self._core.on_probe_failed()  # fails closed: the next boundary stops (D4)
 
+    def _pointer_probe(self) -> None:
+        try:
+            if not self._per_hook:
+                raise RuntimeError("v1 has no pointer-only probe")  # fails closed below
+            tag = self._core.probe_sent(now=self._monotonic(), hooks="mouse")
+            nudge_in_place(tag=tag)
+        except (OSError, RuntimeError):  # a failed send, or no tag could be drawn
+            self._core.on_probe_failed()
+
     def probe_seen(self) -> bool:
-        """LW-01: both hooks saw the last probe's own tag, within its deadline."""
+        """LW-01: every hook the last probe was sent to saw its own tag, within its deadline."""
         return self._core.probe_seen()
 
     def latency(self) -> tuple[int, int | None, int | None]:

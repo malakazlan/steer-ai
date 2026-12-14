@@ -23,7 +23,9 @@ the process of the target window's root owner (resolved by the monitor at the op
 read is normalised to its root owner before its process is taken ([V2.194]): the target at the open,
 the foreground window and the window under the pointer; a failed ancestor read is unread. While it
 is open these are a takeover: a key while the foreground window's process is the target's; a click
-whose window under the pointer is the target's process's; a wheel when either is; any injected event
+whose window under the pointer, or the first top-level window at the point with disabled windows
+included ([V2.227], [V2.230]: the second read), is the target's process's; a wheel when the
+foreground or either of those two under-pointer reads is ([V2.240] (4)); any injected event
 that is not the outstanding probe (a key, click or wheel); an event carrying this run's own tag that
 is not the probe (Steer sends nothing else while an ask is open); and any event whose reads are
 unread (missing, zero or negative, a read that raised, a failed ancestor read, or a callback later
@@ -105,6 +107,11 @@ class WindowReads(Protocol):
         """The window under a screen point."""
         ...
 
+    def top_window_at(self, x: int, y: int) -> int | None:
+        """[V2.227], [V2.230]: the first top-level window at a screen point with disabled
+        windows included (the second read of a click inside an open bracket)."""
+        ...
+
     def root_owner(self, window: int) -> int | None:
         """The root owner of `window`: the ancestor walk through parents and owners
         (`GetAncestor(GA_ROOTOWNER)`, which returns NULL on failure); None or 0 is a failed read."""
@@ -118,12 +125,15 @@ class WindowReads(Protocol):
 @dataclass(frozen=True)
 class Seen:
     """What the edge read for one event inside an open bracket: the processes of the foreground
-    window and of the window under the pointer (None: unread or not read for this event), and
-    the callback's lag after the event's own time in ms (None: unread)."""
+    window and of the window under the pointer (None: unread or not read for this event), the
+    callback's lag after the event's own time in ms (None: unread), and for a click the process of
+    the first top-level window at the point with disabled windows included ([V2.227], [V2.230];
+    None: unread or not read)."""
 
     foreground: int | None = None
     under: int | None = None
     lag_ms: int | None = None
+    top: int | None = None
 
 
 def tick_lag(event_ms: int, entry_ms: int) -> int:
@@ -174,8 +184,11 @@ def read_seen(
 ) -> Seen | None:
     """The `Seen` an event carries into an open bracket ([V2.193], [V2.194]): for a key (`message`
     None) the process of the foreground's root owner; for a click that of the root owner of the
-    window under `pt`; for a wheel both; a bare move reads nothing. No reader: None (every key,
-    click and wheel is then unread)."""
+    window under `pt` and, the second read ([V2.227], [V2.230]), that of the root owner of the
+    first top-level window at `pt` with disabled windows included; for a wheel the foreground and
+    both under-pointer reads ([V2.240] (4)); a bare move reads nothing. No reader: None (every
+    key, click and wheel is then unread). Called only while a
+    bracket is open, so outside one the second read is never made (v1 never opens one)."""
     if reads is None:
         return None
     if message == WM_MOUSEMOVE:
@@ -186,6 +199,7 @@ def read_seen(
         foreground=_process(reads, reads.foreground) if front else None,
         under=_process(reads, lambda: reads.window_at(*pt)) if under else None,
         lag_ms=lag_ms,
+        top=_process(reads, lambda: reads.top_window_at(*pt)) if under else None,
     )
 
 
@@ -554,9 +568,10 @@ class Classifier:
         proof: int | None,
         seen: Seen | None,
     ) -> None:
-        """A mouse event inside an open bracket: a bare move is never a takeover; a click on the
-        target's application, or a wheel when the pointer's or the foreground's application is
-        the target's, is a takeover; so is a foreign click or wheel."""
+        """A mouse event inside an open bracket: a bare move is never a takeover; a click whose
+        either under-pointer read (the window under the pointer, the first top-level window at
+        the point) is the target's application, or a wheel when either of those or the
+        foreground is ([V2.240] (4)), is a takeover; so is a foreign click or wheel."""
         if message == WM_MOUSEMOVE:
             # a bare move is never a takeover, injected or tagged or not: it activates nothing
             # (#566 ruling under [V2.193]); the probe's own move still proves the hook
@@ -569,7 +584,7 @@ class Classifier:
         injected = bool(flags & LLMHF_INJECTED)
         if self._bracket_foreign(now, extra=extra, proof=proof, injected=injected, hook="mouse"):
             return
-        if self._aimed(target, seen, front=message in WHEEL_MESSAGES, under=True):
+        if self._aimed(target, seen, front=message in WHEEL_MESSAGES, under=True, top=True):
             self._takeover(now, injected=False)
             return
         self._count("answer")
@@ -592,12 +607,19 @@ class Classifier:
             return True
         return False
 
-    def _aimed(self, target: int, seen: Seen | None, *, front: bool, under: bool) -> bool:
-        """Whether a read the event needs is the target's process, or unread ([V2.193]: None,
-        not a positive id, or a callback later than `BRACKET_LAG_MS`)."""
+    def _aimed(
+        self, target: int, seen: Seen | None, *, front: bool, under: bool, top: bool = False
+    ) -> bool:
+        """Whether ANY read the event needs is the target's process, or unread ([V2.193]: None,
+        not a positive id, or a callback later than `BRACKET_LAG_MS`); `top`: a click's second
+        read ([V2.227], [V2.230]: either read naming the target, or failing, is a takeover)."""
         if seen is None or seen.lag_ms is None or seen.lag_ms > BRACKET_LAG_MS:
             return True
-        reads = ((seen.foreground,) if front else ()) + ((seen.under,) if under else ())
+        reads = (
+            ((seen.foreground,) if front else ())
+            + ((seen.under,) if under else ())
+            + ((seen.top,) if top else ())
+        )
         return any(not valid_id(r) or r == target for r in reads)
 
     def _held_up(self, vk: int, *, up: bool, injected: bool) -> bool:
