@@ -435,10 +435,15 @@ def _imports_frame_noise(path: Path) -> bool:
 
 
 def test_only_ready_and_the_batch_rule_import_frame_noise() -> None:
-    """PR 6.3 wires nothing: the module is reached only by `ready()` and `batch.py` until 6.4."""
+    """PR 6.3 wires nothing: the module is reached only by `ready()`, `batch.py` and probe P3
+    (PR 6.0b, imported by nothing in the product) until 6.4."""
     importers = sorted(
         str(p.relative_to(ROOT)).replace("\\", "/")
         for p in (ROOT / "steerai").rglob("*.py")
         if _imports_frame_noise(p)
     )
-    assert importers == ["steerai/loop2/__init__.py", "steerai/loop2/batch.py"]
+    assert importers == [
+        "steerai/loop2/__init__.py",
+        "steerai/loop2/batch.py",
+        "steerai/loop2/speed_probe/frame_probe.py",
+    ]
